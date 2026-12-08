@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { Lead, Message, DeliveryStatus } from '../../types';
 import { api } from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
 
 interface WhatsAppViewProps {
   leads: Lead[];
@@ -62,13 +63,24 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
   onStartCall,
   onOpenDetail
 }) => {
+  const { currentUser } = useAuth();
+  const isManager = ['owner', 'cto', 'it', 'tl', 'tl_head', 'Admin'].includes(currentUser?.role || '');
+
   const activeLead = leads.find((l) => l.id === selectedLeadId) || leads[0];
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputText, setInputText] = useState('');
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [sendErrorCode, setSendErrorCode] = useState<string | null>(null);
   const [failedPendingText, setFailedPendingText] = useState<string | null>(null);
+  const [complianceStatus, setComplianceStatus] = useState<{
+    allowed: boolean;
+    code?: string;
+    reason?: string;
+  } | null>(null);
+  const [managerOverrideEnabled, setManagerOverrideEnabled] = useState(false);
+  const [isCheckingCompliance, setIsCheckingCompliance] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [mobileShowChat, setMobileShowChat] = useState(false);
   const [messageHealth, setMessageHealth] = useState<{
@@ -84,7 +96,10 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
   const fetchChatMessages = async (leadId: string) => {
     try {
       const msgs = await api.getMessages(leadId);
-      setMessages(msgs);
+      const sorted = [...msgs].sort(
+        (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+      );
+      setMessages(sorted);
     } catch (e) {
       console.error('Error fetching WhatsApp messages:', e);
     }
@@ -93,24 +108,52 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
   const fetchHealthStats = async () => {
     try {
       const health = await api.getMessageHealth();
-      if (health) setMessageHealth(health);
+      if (health && typeof health.totalOutbound === 'number') {
+        setMessageHealth(health);
+      }
     } catch (e) {
       console.error('Error fetching WhatsApp health:', e);
+    }
+  };
+
+  const fetchLeadCompliance = async (leadId: string) => {
+    setIsCheckingCompliance(true);
+    try {
+      const res = await api.checkCompliance(leadId, 'WhatsApp');
+      setComplianceStatus(res);
+      if (res && !res.allowed && res.code === 'QUIET_HOURS' && isManager) {
+        setManagerOverrideEnabled(true);
+      }
+    } catch {
+      setComplianceStatus(null);
+    } finally {
+      setIsCheckingCompliance(false);
     }
   };
 
   // Poll / fetch on active lead change
   useEffect(() => {
     fetchHealthStats();
-    if (!activeLead) return;
-    setIsLoadingMessages(true);
-    fetchChatMessages(activeLead.id).finally(() => setIsLoadingMessages(false));
+    setSendError(null);
+    setSendErrorCode(null);
+    setFailedPendingText(null);
+    setManagerOverrideEnabled(false);
 
-    // Poll periodically to catch the simulated async queue progression (Queued -> Sent -> Delivered/Retrying)
+    if (!activeLead) {
+      setComplianceStatus(null);
+      return;
+    }
+    setIsLoadingMessages(true);
+    Promise.all([
+      fetchChatMessages(activeLead.id),
+      fetchLeadCompliance(activeLead.id)
+    ]).finally(() => setIsLoadingMessages(false));
+
+    // Poll periodically to catch the async queue progression
     const interval = setInterval(() => {
       fetchChatMessages(activeLead.id);
       fetchHealthStats();
-    }, 1200);
+    }, 3000);
 
     return () => clearInterval(interval);
   }, [activeLead?.id]);
@@ -120,26 +163,55 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
+  const isOverridableCode = (code?: string | null) =>
+    code === 'QUIET_HOURS' ||
+    code === 'FREQUENCY_CAP' ||
+    code === 'FATIGUE_CAP_EXCEEDED' ||
+    code === 'PAUSED' ||
+    code === 'CHANNEL_RESTRICTED';
+
+  const isHardBlocked = Boolean(
+    complianceStatus &&
+    !complianceStatus.allowed &&
+    (!isManager || !isOverridableCode(complianceStatus.code))
+  );
+
+  const isSoftBlockedWithoutOverride = Boolean(
+    complianceStatus &&
+    !complianceStatus.allowed &&
+    isManager &&
+    isOverridableCode(complianceStatus.code) &&
+    !managerOverrideEnabled
+  );
+
+  const isComposerBlocked = isCheckingCompliance || isHardBlocked || isSoftBlockedWithoutOverride;
+
   const handleSendMessage = async (e?: React.FormEvent, override: boolean = false) => {
     if (e) e.preventDefault();
+    const useOverride = override || managerOverrideEnabled;
+    if (isCheckingCompliance || isHardBlocked) return;
+    if (!override && isSoftBlockedWithoutOverride) return;
+
     const textToSend = override ? (failedPendingText || inputText.trim()) : inputText.trim();
     if (!textToSend || !activeLead || isSending) return;
 
     if (!override) setInputText('');
     setSendError(null);
+    setSendErrorCode(null);
     setIsSending(true);
 
     try {
-      // API adds with 'Queued' status, progresses to 'Sent', and simulates ~10% transient retry before 'Delivered'
-      const newMsg = await api.sendMessage(activeLead.id, textToSend, 'outbound', override);
+      const newMsg = await api.sendMessage(activeLead.id, textToSend, 'outbound', useOverride);
       setMessages((prev) => [...prev, newMsg]);
       setFailedPendingText(null);
       fetchHealthStats();
+      fetchLeadCompliance(activeLead.id);
     } catch (e: any) {
       console.warn('WhatsApp message not sent:', e?.message || e);
       setFailedPendingText(textToSend);
       if (!override) setInputText(textToSend);
       setSendError(e?.message || 'Failed to send WhatsApp message');
+      setSendErrorCode(e?.code || e?.data?.code || null);
     } finally {
       setIsSending(false);
     }
@@ -155,9 +227,10 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
     }
   };
 
-  const renderStatusTicks = (status: DeliveryStatus, retryCount?: number) => {
-    switch (status) {
-      case 'Delivered':
+  const renderStatusTicks = (status?: DeliveryStatus | string, retryCount?: number) => {
+    const normalized = (status || '').toLowerCase();
+    switch (normalized) {
+      case 'delivered':
         return (
           <span className="flex items-center space-x-1 text-sky-400" title="Delivered to WhatsApp recipient">
             <CheckCheck className="w-3.5 h-3.5 inline text-sky-400" />
@@ -168,27 +241,28 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
             ) : null}
           </span>
         );
-      case 'Sent':
+      case 'sent':
         return (
           <span className="flex items-center text-slate-300" title="Sent to WhatsApp Server">
             <Check className="w-3.5 h-3.5 inline text-slate-300" />
           </span>
         );
-      case 'Queued':
+      case 'queued':
         return (
-          <span className="flex items-center space-x-1 text-amber-500 dark:text-amber-300 animate-pulse font-semibold" title="Queued in outbound pipeline">
+          <span className="flex items-center space-x-1 text-amber-500 dark:text-amber-300 font-semibold" title="Queued in outbound pipeline">
             <Clock className="w-3 h-3 inline text-amber-400" />
             <span className="text-[9px]">Queued</span>
           </span>
         );
-      case 'Failed-Retrying':
+      case 'failed-retrying':
+      case 'retrying':
         return (
-          <span className="flex items-center space-x-1 text-amber-500 dark:text-amber-300 font-bold bg-amber-500/20 px-1.5 py-0.5 rounded border border-amber-500/30 animate-pulse" title="Simulated transient network failure - auto recovering">
+          <span className="flex items-center space-x-1 text-amber-500 dark:text-amber-300 font-bold bg-amber-500/20 px-1.5 py-0.5 rounded border border-amber-500/30" title="Simulated transient network failure - auto recovering">
             <RotateCw className="w-3 h-3 inline animate-spin text-amber-400" />
-            <span className="text-[9px]">Failed · Retrying (1/3)</span>
+            <span className="text-[9px]">Retrying</span>
           </span>
         );
-      case 'Failed':
+      case 'failed':
       default:
         return (
           <span className="flex items-center space-x-1 text-rose-400 text-[10px] font-bold" title="Delivery failure">
@@ -437,6 +511,37 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
             <div ref={chatBottomRef} />
           </div>
 
+          {/* Proactive Compliance Notice (Quiet Hours / Opt-out / Caps) */}
+          {complianceStatus && !complianceStatus.allowed && !sendError && (
+            <div
+              className={`px-3 sm:px-4 py-2 border-t flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 ${
+                isHardBlocked
+                  ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-900/50 text-rose-800 dark:text-rose-200'
+                  : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-900/50 text-amber-900 dark:text-amber-200'
+              }`}
+            >
+              <div className="flex items-center space-x-2 min-w-0">
+                {isHardBlocked ? (
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                ) : (
+                  <Clock className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                )}
+                <span className="break-words">{complianceStatus.reason}</span>
+              </div>
+              {isManager && isOverridableCode(complianceStatus.code) && (
+                <label className="inline-flex items-center gap-2 cursor-pointer shrink-0 select-none font-medium text-amber-950 dark:text-amber-100">
+                  <input
+                    type="checkbox"
+                    checked={managerOverrideEnabled}
+                    onChange={(e) => setManagerOverrideEnabled(e.target.checked)}
+                    className="w-4 h-4 rounded border-amber-400 text-[#00695C] focus:ring-[#00695C]"
+                  />
+                  <span className="whitespace-nowrap">Enable Manager Override</span>
+                </label>
+              )}
+            </div>
+          )}
+
           {/* Error Banner */}
           {sendError && (
             <div className="px-3 sm:px-4 py-2 bg-rose-50 dark:bg-rose-950/60 border-t border-rose-200 dark:border-rose-900/50 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300 shrink-0">
@@ -445,18 +550,29 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
                 <span className="break-words">{sendError}</span>
               </div>
               <div className="flex items-center space-x-2 shrink-0">
-                {(sendError.toLowerCase().includes('cap') || sendError.includes('429')) && (
-                  <button
-                    type="button"
-                    onClick={() => handleSendMessage(undefined, true)}
-                    className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-[11px] font-semibold transition-colors min-h-[34px]"
-                  >
-                    Send with Manager Override
-                  </button>
-                )}
+                {isManager &&
+                  sendErrorCode !== 'LEAD_OPTED_OUT' &&
+                  sendErrorCode !== 'LEAD_BLOCKED' &&
+                  (isOverridableCode(sendErrorCode) ||
+                    sendError.toLowerCase().includes('cap') ||
+                    sendError.toLowerCase().includes('quiet') ||
+                    sendError.includes('429')) && (
+                    <button
+                      type="button"
+                      onClick={() => handleSendMessage(undefined, true)}
+                      disabled={isSending}
+                      className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-lg text-[11px] font-semibold transition-colors min-h-[36px] whitespace-nowrap"
+                    >
+                      Send with Manager Override
+                    </button>
+                  )}
                 <button
                   type="button"
-                  onClick={() => { setSendError(null); setFailedPendingText(null); }}
+                  onClick={() => {
+                    setSendError(null);
+                    setSendErrorCode(null);
+                    setFailedPendingText(null);
+                  }}
                   className="text-rose-500 hover:text-rose-700 dark:hover:text-rose-200 font-bold text-xs p-2"
                   aria-label="Dismiss error"
                 >
@@ -474,17 +590,24 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
             <input
               id="input-whatsapp-message"
               type="text"
-              placeholder={`Message ${activeLead.name}...`}
+              disabled={isHardBlocked}
+              placeholder={
+                isHardBlocked
+                  ? `Messaging blocked for ${activeLead.name}`
+                  : isSoftBlockedWithoutOverride
+                    ? 'Enable Manager Override above to send...'
+                    : `Message ${activeLead.name}...`
+              }
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              className="flex-1 min-w-0 min-h-[44px] px-4 sm:px-5 py-2.5 bg-[#F1F5F4] dark:bg-[#1E293B] border-none rounded-full text-base sm:text-xs text-[#0F172A] dark:text-[#F1F5F9] focus:outline-none focus:ring-2 focus:ring-[#00695C]"
+              className="flex-1 min-w-0 min-h-[44px] px-4 sm:px-5 py-2.5 bg-[#F1F5F4] dark:bg-[#1E293B] border-none rounded-full text-base sm:text-xs text-[#0F172A] dark:text-[#F1F5F9] focus:outline-none focus:ring-2 focus:ring-[#00695C] disabled:opacity-60 disabled:cursor-not-allowed"
             />
             <button
               id="btn-send-whatsapp-message"
               type="submit"
-              disabled={isSending || !inputText.trim()}
-              className="w-11 h-11 rounded-full bg-[#00695C] hover:bg-[#005449] disabled:opacity-50 text-white flex items-center justify-center shadow-xs transition-colors flex-shrink-0"
-              title="Send WhatsApp message"
+              disabled={isSending || !inputText.trim() || isComposerBlocked}
+              className="w-11 h-11 rounded-full bg-[#00695C] hover:bg-[#005449] disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center shadow-xs transition-colors flex-shrink-0"
+              title={isComposerBlocked ? (complianceStatus?.reason || 'Blocked by compliance rules') : 'Send WhatsApp message'}
               aria-label="Send WhatsApp message"
             >
               <Send className="w-4 h-4" />

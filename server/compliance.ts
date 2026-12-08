@@ -323,20 +323,38 @@ export async function checkCompliance(
   }
 ): Promise<ComplianceCheckResult> {
   const targetDate = options?.timestamp || new Date();
-  const rules = await getComplianceRules();
+  let rules = { ...DEFAULT_FREQUENCY_RULES };
+  try {
+    rules = await compliancePolicyRepository.getEffectivePolicy(lead.tenantId || 'tenant-apex');
+  } catch {
+    try {
+      rules = await getComplianceRules();
+    } catch {
+      rules = { ...DEFAULT_FREQUENCY_RULES };
+    }
+  }
 
-  // Count recent interactions
-  const callWindowMs = (rules.callCapDays || 7) * 24 * 60 * 60 * 1000;
-  const callCutoff = new Date(targetDate.getTime() - callWindowMs).toISOString();
-  const callRes = await db.select({ count: sql<number>`count(*)` }).from(calls)
-    .where(and(eq(calls.leadId, lead.id), gte(calls.timestamp, callCutoff)));
-  const recentCallCount = callRes[0]?.count || 0;
+  let recentCallCount = 0;
+  try {
+    const callWindowMs = (rules.callCapDays || 7) * 24 * 60 * 60 * 1000;
+    const callCutoff = new Date(targetDate.getTime() - callWindowMs).toISOString();
+    const callRes = await db.select({ count: sql<number>`count(*)` }).from(calls)
+      .where(and(eq(calls.leadId, lead.id), gte(calls.timestamp, callCutoff)));
+    recentCallCount = Number(callRes[0]?.count || 0);
+  } catch {
+    recentCallCount = 0;
+  }
 
-  const msgWindowMs = (rules.whatsAppCapDays || 30) * 24 * 60 * 60 * 1000;
-  const msgCutoff = new Date(targetDate.getTime() - msgWindowMs).toISOString();
-  const msgRes = await db.select({ count: sql<number>`count(*)` }).from(messages)
-    .where(and(eq(messages.leadId, lead.id), eq(messages.direction, 'outbound'), gte(messages.timestamp, msgCutoff)));
-  const recentMessageCount = msgRes[0]?.count || 0;
+  let recentMessageCount = 0;
+  try {
+    const msgWindowMs = (rules.whatsAppCapDays || 30) * 24 * 60 * 60 * 1000;
+    const msgCutoff = new Date(targetDate.getTime() - msgWindowMs).toISOString();
+    const msgRes = await db.select({ count: sql<number>`count(*)` }).from(messages)
+      .where(and(eq(messages.leadId, lead.id), eq(messages.direction, 'outbound'), gte(messages.timestamp, msgCutoff)));
+    recentMessageCount = Number(msgRes[0]?.count || 0);
+  } catch {
+    recentMessageCount = 0;
+  }
 
   const recentSmsCount = lead.contactAttempts7d?.sms || 0;
 

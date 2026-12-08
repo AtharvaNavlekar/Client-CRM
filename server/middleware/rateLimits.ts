@@ -761,9 +761,11 @@ export async function createRateLimiters(
         reason: 'redis_unavailable_at_boot',
         environment: config.environment
       });
+      const fallbackSeverity =
+        config.environment === 'development' || config.environment === 'test' ? 'MEDIUM' : 'HIGH';
       emitRateLimitAlert(
         'RATE_LIMIT_STARTUP_MEMORY_FALLBACK',
-        'HIGH',
+        fallbackSeverity,
         'Redis unavailable at startup; falling back to per-instance MemoryStore (non-distributed).',
         { environment: config.environment }
       );

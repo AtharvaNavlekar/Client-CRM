@@ -82,7 +82,8 @@ export async function checkLeadCompliance(
   lead: Lead,
   channel: 'Call' | 'WhatsApp' | 'SMS',
   securityContext: SecurityContext,
-  tenantId?: string
+  tenantId?: string,
+  options?: { timestamp?: Date }
 ): Promise<ComplianceCheckResult> {
   // Resolve effective tenant ID
   const effectiveTenantId = tenantId || securityContext.tenantId || lead.tenantId || 'tenant-apex';
@@ -107,6 +108,7 @@ export async function checkLeadCompliance(
     recentCallCount: effectiveCallCount,
     recentMessageCount: effectiveMsgCount,
     recentSmsCount,
+    timestamp: options?.timestamp,
   });
 }
 

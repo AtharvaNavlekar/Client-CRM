@@ -471,6 +471,16 @@ async function runTests() {
       : 'Failed: Function incorrectly allowed outreach to opted-out lead.'
   });
 
+  // Clean up ephemeral test leads created during Category 4
+  for (const tempId of [optedOutLeadId, cappedLeadId]) {
+    if (tempId) {
+      await httpRequest(`/api/leads/${tempId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` }
+      }).catch(() => {});
+    }
+  }
+
   // --------------------------------------------------------------------------
   // Summary & Reporting
   // --------------------------------------------------------------------------

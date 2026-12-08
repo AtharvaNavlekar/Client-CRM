@@ -1,6 +1,6 @@
 import { runMigrations } from './migrate';
 import { provisionDevelopmentData } from './provisionDev';
-import { db } from './client';
+import { activateEmbeddedPostgres, db } from './client';
 import { sql } from 'drizzle-orm';
 
 import { execSync } from 'child_process';
@@ -24,9 +24,22 @@ function ensurePostgresRunning() {
 export async function initializeDatabase(): Promise<void> {
   try {
     ensurePostgresRunning();
-    // 1. Verify connection
-    await db.execute(sql`SELECT 1 as connected`);
-    console.log('[DB] PostgreSQL connection established.');
+
+    // 1. Verify connection (with automatic embedded PostgreSQL fallback in non-production)
+    try {
+      await db.execute(sql`SELECT 1 as connected`);
+      console.log('[DB] PostgreSQL connection established.');
+    } catch (connErr: any) {
+      if (process.env.NODE_ENV === 'production') {
+        throw connErr;
+      }
+      console.warn(
+        `[DB] External PostgreSQL unreachable (${connErr?.cause?.code || connErr?.code || connErr?.message || 'connection failed'}); starting persistent embedded PostgreSQL (PGlite) in data/pgdata...`
+      );
+      await activateEmbeddedPostgres();
+      await db.execute(sql`SELECT 1 as connected`);
+      console.log('[DB] Embedded PostgreSQL (PGlite) connection established.');
+    }
 
     // 2. Run Drizzle migrations
     await runMigrations();
@@ -42,3 +55,4 @@ export async function initializeDatabase(): Promise<void> {
     }
   }
 }
+

@@ -1161,7 +1161,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!leads.length) return res.status(404).json({ error: 'Lead not found' });
     const lead = leads[0];
 
-    const compliance = await checkCompliance(lead as any, 'Call', { timestamp: timestamp ? new Date(timestamp) : new Date() });
+    const compliance = await complianceService.checkLeadCompliance(
+      lead as any,
+      'Call',
+      req.securityContext!,
+      req.securityContext?.tenantId || lead.tenantId || 'tenant-apex',
+      { timestamp: timestamp ? new Date(timestamp) : new Date() }
+    );
     if (!compliance.allowed) {
       return res.status(compliance.statusCode || 403).json({
         error: compliance.reason,
@@ -1223,8 +1229,60 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   });
 
   targetApp.get('/api/messages/health', async (req, res) => {
-    // Legacy placeholder
-    res.json({ status: 'ok', provider: 'whatsapp-cloud' });
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId && !req.securityContext?.isPlatformStaff) {
+      return res.status(403).json({ error: 'Tenant context required' });
+    }
+
+    const conditions = [eq(schema.messages.direction, 'outbound')];
+    if (tenantId) conditions.push(eq(schema.messages.tenantId, tenantId));
+
+    const scope = await getScope(req.securityContext!);
+    if (scope === 'TEAM' && req.securityContext!.actorTeamId) {
+      conditions.push(eq(schema.messages.teamId, req.securityContext!.actorTeamId));
+    } else if (scope === 'ALL_TEAMS' && req.securityContext!.actorManagesTeamIds?.length) {
+      conditions.push(inArray(schema.messages.teamId, req.securityContext!.actorManagesTeamIds));
+    } else if (scope === 'SELF') {
+      conditions.push(eq(schema.messages.repId, req.securityContext!.actorUserId));
+    }
+
+    const outboundRows = await db
+      .select({
+        deliveryStatus: schema.messages.deliveryStatus,
+        status: schema.messages.status
+      })
+      .from(schema.messages)
+      .where(and(...conditions));
+
+    let delivered = 0;
+    let queued = 0;
+    let retrying = 0;
+    let failed = 0;
+
+    for (const row of outboundRows) {
+      const ds = (row.deliveryStatus || row.status || '').toLowerCase();
+      if (ds === 'delivered' || ds === 'sent') {
+        delivered += 1;
+      } else if (ds === 'queued') {
+        queued += 1;
+      } else if (ds === 'failed-retrying' || ds === 'retrying') {
+        retrying += 1;
+      } else if (ds === 'failed') {
+        failed += 1;
+      }
+    }
+
+    const totalOutbound = outboundRows.length;
+    const deliveryRate = totalOutbound > 0 ? Math.round((delivered / totalOutbound) * 100) : 100;
+
+    res.json({
+      totalOutbound,
+      delivered,
+      queued,
+      retrying,
+      failed,
+      deliveryRate
+    });
   });
 
   targetApp.post(
@@ -1247,16 +1305,33 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     if (direction === 'outbound') {
       const isManager = ['owner', 'cto', 'it', 'tl', 'tl_head', 'Admin'].includes(req.user?.role || '');
-      const shouldOverride = Boolean(overrideCompliance && isManager);
-      if (!shouldOverride) {
-        const compliance = await checkCompliance(lead as any, channel === 'sms' ? 'SMS' : 'WhatsApp', { timestamp: new Date() });
-        if (!compliance.allowed) {
+      const compliance = await complianceService.checkLeadCompliance(
+        lead as any,
+        channel === 'sms' ? 'SMS' : 'WhatsApp',
+        req.securityContext!,
+        tenantId || lead.tenantId || 'tenant-apex'
+      );
+
+      if (!compliance.allowed) {
+        const isHardDnc = compliance.code === 'LEAD_OPTED_OUT' || compliance.code === 'LEAD_BLOCKED';
+        const canOverride = Boolean(overrideCompliance && isManager && !isHardDnc);
+
+        if (!canOverride) {
           return res.status(compliance.statusCode || 403).json({
             error: compliance.reason,
             code: compliance.code,
             details: compliance.details
           });
         }
+
+        adapterLogAudit(
+          req,
+          'COMPLIANCE_OVERRIDE',
+          `Manager ${req.user!.name} overrode ${compliance.code} for ${channel || 'whatsapp'} message to ${leadId}`,
+          req.user,
+          getClientIp(req),
+          { ruleViolated: compliance.code, leadId }
+        );
       }
     }
 
@@ -1271,7 +1346,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       text: text.trim(),
       timestamp: new Date().toISOString(),
       status: 'sent',
-      deliveryStatus: 'sent'
+      deliveryStatus: 'Delivered'
     };
 
     await db.insert(schema.messages).values(newMsg);
@@ -1281,12 +1356,23 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   });
 
   targetApp.post('/api/messages/simulate-reply', async (req, res) => {
-    const { leadId, text } = req.body;
-    if (!leadId || !text) return res.status(400).json({ error: 'Lead ID and text required' });
+    const { leadId, text, customText } = req.body;
+    if (!leadId) return res.status(400).json({ error: 'Lead ID required' });
 
     const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, leadId)).limit(1);
     if (!leads.length) return res.status(404).json({ error: 'Lead not found' });
     const lead = leads[0];
+
+    const tenantId = req.securityContext?.tenantId;
+    if (lead.tenantId && tenantId && lead.tenantId !== tenantId && !req.securityContext?.isPlatformStaff) {
+      return res.status(403).json({ error: 'Forbidden: Lead belongs to another tenant', code: 'FORBIDDEN' });
+    }
+
+    const replyText = String(
+      text ||
+      customText ||
+      `Hi, thanks for sharing the details! Could you send the updated brochure and schedule a quick call tomorrow?`
+    ).trim();
 
     const replyMsg = {
       id: `msg-${Date.now()}`,
@@ -1296,10 +1382,10 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       teamId: lead.teamId,
       direction: 'inbound',
       channel: 'whatsapp',
-      text: text.trim(),
+      text: replyText,
       timestamp: new Date().toISOString(),
       status: 'delivered',
-      deliveryStatus: 'delivered'
+      deliveryStatus: 'Delivered'
     };
 
     await db.insert(schema.messages).values(replyMsg as any);
@@ -1363,23 +1449,40 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   });
 
   targetApp.get('/api/compliance/check', async (req, res) => {
-    const { entityType, entityId } = req.query;
-    if (!entityType || !entityId) return res.status(400).json({ error: 'Missing parameters' });
+    const { entityType, entityId, leadId, channel } = req.query;
+    const resolvedType = entityType ? String(entityType) : (leadId ? 'lead' : '');
+    const resolvedId = entityId ? String(entityId) : (leadId ? String(leadId) : '');
+    const resolvedChannel: 'Call' | 'WhatsApp' | 'SMS' =
+      channel === 'WhatsApp' || channel === 'SMS' || channel === 'Call' ? channel : 'Call';
+
+    if (!resolvedType || !resolvedId) {
+      return res.status(400).json({ error: 'Missing parameters' });
+    }
 
     let dataObj = null;
-    if (entityType === 'call') {
-      const calls = await db.select().from(schema.calls).where(eq(schema.calls.id, String(entityId))).limit(1);
+    if (resolvedType === 'call') {
+      const calls = await db.select().from(schema.calls).where(eq(schema.calls.id, resolvedId)).limit(1);
       dataObj = calls[0];
-    } else if (entityType === 'lead') {
-      const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, String(entityId))).limit(1);
+    } else if (resolvedType === 'lead') {
+      const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, resolvedId)).limit(1);
       dataObj = leads[0];
     }
 
     if (!dataObj) return res.status(404).json({ error: 'Entity not found' });
-    
+
+    const tenantId = req.securityContext?.tenantId;
+    if ((dataObj as any).tenantId && tenantId && (dataObj as any).tenantId !== tenantId && !req.securityContext?.isPlatformStaff) {
+      return res.status(403).json({ error: 'Forbidden', code: 'FORBIDDEN' });
+    }
+
     let evaluation;
-    if (entityType === 'lead') {
-      evaluation = await complianceService.checkLeadCompliance(dataObj as Lead, 'Call', req.securityContext!, req.securityContext!.tenantId);
+    if (resolvedType === 'lead') {
+      evaluation = await complianceService.checkLeadCompliance(
+        dataObj as Lead,
+        resolvedChannel,
+        req.securityContext!,
+        tenantId || (dataObj as any).tenantId || 'tenant-apex'
+      );
     } else {
       evaluation = { allowed: true, note: 'Compliance check bypassed for non-lead entity' };
     }
