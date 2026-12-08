@@ -5,8 +5,9 @@ import { jobRepository } from '../repositories/jobRepository';
 import { JobType, JobPayload } from './types';
 import { SecurityContext } from '../../src/types';
 import { AppError } from '../middleware/errorHandler';
+import { CRM_QUEUE_NAME } from './config';
 
-export const CRM_QUEUE_NAME = process.env.BULLMQ_QUEUE_NAME?.trim() || 'crm-jobs';
+export { CRM_QUEUE_NAME };
 
 let cachedQueue: Queue | null = null;
 let cachedClient: Redis | null = null;

@@ -116,12 +116,34 @@ export function getActiveDrizzleDb(): ActiveDb {
 }
 
 export async function closeDatabaseConnections(): Promise<void> {
+  const wasEmbedded = dbHolder.usingEmbedded;
+  const errors: Error[] = [];
+
   if (dbHolder.embeddedClient) {
-    await dbHolder.embeddedClient.close();
-    dbHolder.embeddedClient = null;
-    dbHolder.usingEmbedded = false;
+    try {
+      await dbHolder.embeddedClient.close();
+    } catch (err: any) {
+      errors.push(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      dbHolder.embeddedClient = null;
+      dbHolder.usingEmbedded = false;
+    }
   }
-  await queryClient.end({ timeout: 1 }).catch(() => {});
+
+  try {
+    await queryClient.end({ timeout: 5 });
+  } catch (err: any) {
+    if (!wasEmbedded) {
+      errors.push(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  if (errors.length > 0) {
+    throw new AggregateError(
+      errors,
+      `Failed to close database connections cleanly: ${errors.map((e) => e.message).join('; ')}`
+    );
+  }
 }
 
 export const db: PostgresJsDatabase<typeof schema> = new Proxy(

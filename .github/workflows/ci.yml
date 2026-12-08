@@ -307,22 +307,43 @@ jobs:
           fi
 
       - name: Run live Redis/BullMQ integration suite (R01-R19)
+        timeout-minutes: 3
         run: |
           bun run test:integration:redis
-          kill -0 "$(cat /tmp/ci-redis-app.pid)"
-          kill -0 "$(cat /tmp/ci-redis-worker.pid)"
+          if ! kill -0 "$(cat /tmp/ci-redis-app.pid)" 2>/dev/null; then
+            echo "[CI DIAGNOSTIC] API server process terminated abnormally during Redis integration suite."
+            exit 1
+          fi
+          if ! kill -0 "$(cat /tmp/ci-redis-worker.pid)" 2>/dev/null; then
+            echo "[CI DIAGNOSTIC] BullMQ worker process terminated abnormally during Redis integration suite."
+            exit 1
+          fi
 
       - name: Run comprehensive distributed Redis rate-limiting suite
+        timeout-minutes: 3
         run: |
           bun run test:rate-limit
-          kill -0 "$(cat /tmp/ci-redis-app.pid)"
-          kill -0 "$(cat /tmp/ci-redis-worker.pid)"
+          if ! kill -0 "$(cat /tmp/ci-redis-app.pid)" 2>/dev/null; then
+            echo "[CI DIAGNOSTIC] API server process terminated abnormally during distributed rate-limiting suite."
+            exit 1
+          fi
+          if ! kill -0 "$(cat /tmp/ci-redis-worker.pid)" 2>/dev/null; then
+            echo "[CI DIAGNOSTIC] BullMQ worker process terminated abnormally during distributed rate-limiting suite."
+            exit 1
+          fi
 
       - name: Run full security test harness (including BullMQ job enqueue/status)
+        timeout-minutes: 5
         run: |
           bun run test:security
-          kill -0 "$(cat /tmp/ci-redis-app.pid)"
-          kill -0 "$(cat /tmp/ci-redis-worker.pid)"
+          if ! kill -0 "$(cat /tmp/ci-redis-app.pid)" 2>/dev/null; then
+            echo "[CI DIAGNOSTIC] API server process terminated abnormally during security test harness."
+            exit 1
+          fi
+          if ! kill -0 "$(cat /tmp/ci-redis-worker.pid)" 2>/dev/null; then
+            echo "[CI DIAGNOSTIC] BullMQ worker process terminated abnormally during security test harness."
+            exit 1
+          fi
 
       - name: Clean up background processes
         if: always()
@@ -338,14 +359,15 @@ jobs:
               rm -f "$PIDFILE"
             fi
           done
-          if [ "${{ job.status }}" = "failure" ]; then
+          if [ "${{ job.status }}" != "success" ]; then
+            echo "=== CI job ended with status=${{ job.status }} ==="
             if [ -f /tmp/ci-redis-app.log ]; then
               echo "=== Sanitized API log tail ==="
-              tail -n 60 /tmp/ci-redis-app.log | sed -E 's/(Bearer |password|secret|token)[=: ]+[^ ,"'\'']+/\1=[REDACTED]/gi'
+              tail -n 60 /tmp/ci-redis-app.log | sed -E 's/(Bearer |password|secret|token)[=: ]+[^ ,"'\'']+/\1=[REDACTED]/gi; s#(postgres(ql)?|rediss?)://[^ ,"'\'']+#[REDACTED_URL]#gi'
             fi
             if [ -f /tmp/ci-redis-worker.log ]; then
               echo "=== Sanitized Worker log tail ==="
-              tail -n 60 /tmp/ci-redis-worker.log | sed -E 's/(Bearer |password|secret|token)[=: ]+[^ ,"'\'']+/\1=[REDACTED]/gi'
+              tail -n 60 /tmp/ci-redis-worker.log | sed -E 's/(Bearer |password|secret|token)[=: ]+[^ ,"'\'']+/\1=[REDACTED]/gi; s#(postgres(ql)?|rediss?)://[^ ,"'\'']+#[REDACTED_URL]#gi'
             fi
           fi
           rm -f /tmp/ci-redis-app.log /tmp/ci-redis-worker.log "$WORKER_READY_FILE"

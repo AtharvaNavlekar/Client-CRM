@@ -18,7 +18,7 @@ dotenv.config();
 import { db, closeDatabaseConnections } from '../server/db/client';
 import * as schema from '../server/db/schema';
 import { jobRepository } from '../server/repositories/jobRepository';
-import { CRM_QUEUE_NAME } from '../server/jobs/queue';
+import { CRM_QUEUE_NAME } from '../server/jobs/config';
 
 const BASE_URL = process.env.TEST_BASE_URL || process.env.TEST_URL || 'http://127.0.0.1:3000';
 const REDIS_URL = process.env.REDIS_URL?.trim() || '';
@@ -133,6 +133,15 @@ async function pollJobInDb(
   );
 }
 
+function sanitizeDiagnostic(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw
+    .replace(/postgres(?:ql)?:\/\/\S+/gi, '[REDACTED_URL]')
+    .replace(/rediss?:\/\/\S+/gi, '[REDACTED_URL]')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .slice(0, 300);
+}
+
 async function main() {
   console.log('\x1b[1m\x1b[36m======================================================================\x1b[0m');
   console.log('\x1b[1m\x1b[36m  DIALPULSE CRM — LIVE REDIS & BULLMQ INTEGRATION SUITE (R01-R19)\x1b[0m');
@@ -140,7 +149,11 @@ async function main() {
 
   if (!REDIS_URL) {
     console.error('\x1b[31mFATAL: REDIS_URL must be configured to run live Redis integration tests.\x1b[0m');
-    process.exit(1);
+    await closeDatabaseConnections().catch((err) => {
+      console.error(`[CLEANUP ERROR] closeDatabaseConnections: ${sanitizeDiagnostic(err)}`);
+    });
+    process.exitCode = 1;
+    return;
   }
 
   const redisClient = new Redis(REDIS_URL, {
@@ -611,17 +624,65 @@ async function main() {
       return 'Inspected 5 live job responses — zero stack traces, URLs, tokens, or PII exposed';
     });
   } finally {
+    const cleanupErrors: string[] = [];
+
     if (controlQueue) {
-      await controlQueue.resume().catch(() => {});
-      await controlQueue.close().catch(() => {});
+      if (redisClient.status === 'ready') {
+        try {
+          if (await controlQueue.isPaused()) {
+            await controlQueue.resume();
+          }
+        } catch (err) {
+          cleanupErrors.push(`controlQueue.resume: ${sanitizeDiagnostic(err)}`);
+        }
+      }
+      try {
+        await controlQueue.close();
+      } catch (err) {
+        cleanupErrors.push(`controlQueue.close: ${sanitizeDiagnostic(err)}`);
+      }
+      controlQueue = null;
     }
+
     if (createdLeadIds.length > 0) {
-      await db.delete(schema.leads).where(inArray(schema.leads.id, createdLeadIds)).catch(() => {});
+      try {
+        await db.delete(schema.leads).where(inArray(schema.leads.id, createdLeadIds));
+      } catch (err) {
+        cleanupErrors.push(`delete created leads: ${sanitizeDiagnostic(err)}`);
+      }
     }
-    await redisClient.quit().catch(() => {
+
+    if (redisClient.status === 'ready' || redisClient.status === 'connect') {
+      try {
+        await redisClient.quit();
+      } catch (err) {
+        cleanupErrors.push(`redisClient.quit: ${sanitizeDiagnostic(err)}`);
+        redisClient.disconnect(false);
+      }
+    } else if (redisClient.status !== 'end') {
       redisClient.disconnect(false);
-    });
-    await closeDatabaseConnections().catch(() => {});
+    }
+
+    try {
+      await closeDatabaseConnections();
+    } catch (err) {
+      cleanupErrors.push(`closeDatabaseConnections: ${sanitizeDiagnostic(err)}`);
+    }
+
+    if (typeof process.getActiveResourcesInfo === 'function') {
+      const benign = new Set(['PipeWrap', 'TTYWrap', 'SignalWrap', 'FSReqCallback']);
+      const lingering = process.getActiveResourcesInfo().filter((r) => !benign.has(r));
+      if (lingering.length > 0) {
+        console.warn(`[CLEANUP DIAGNOSTIC] Remaining active resources after shutdown: ${lingering.join(', ')}`);
+      }
+    }
+
+    if (cleanupErrors.length > 0) {
+      for (const msg of cleanupErrors) {
+        console.error(`\x1b[31m[CLEANUP ERROR]\x1b[0m ${msg}`);
+      }
+      process.exitCode = 1;
+    }
   }
 
   const passed = results.filter((r) => r.passed).length;
@@ -632,11 +693,11 @@ async function main() {
   console.log('\x1b[1m\x1b[36m======================================================================\x1b[0m');
 
   if (failed > 0) {
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
 main().catch((err) => {
-  console.error('Fatal Redis integration suite error:', err);
-  process.exit(1);
+  console.error(`Fatal Redis integration suite error: ${sanitizeDiagnostic(err)}`);
+  process.exitCode = 1;
 });
