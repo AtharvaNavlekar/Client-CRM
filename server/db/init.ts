@@ -1,12 +1,26 @@
 import { runMigrations } from './migrate';
 import { provisionDevelopmentData } from './provisionDev';
-import { activateEmbeddedPostgres, db } from './client';
+import { activateEmbeddedPostgres, db, resolveEmbeddedPostgresDataDir } from './client';
 import { sql } from 'drizzle-orm';
 
 import { execSync } from 'child_process';
 import fs from 'fs';
 
+let databaseInitialized = false;
+let lastInitError: string | null = null;
+
+export function isDatabaseInitialized(): boolean {
+  return databaseInitialized;
+}
+
+export function getDatabaseInitError(): string | null {
+  return lastInitError;
+}
+
 function ensurePostgresRunning() {
+  if (process.env.NODE_ENV === 'production') {
+    return;
+  }
   if (fs.existsSync('/app/pgdata')) {
     try {
       execSync('mkdir -p /var/run/postgresql && chown -R postgres:postgres /var/run/postgresql', { stdio: 'ignore' });
@@ -20,39 +34,57 @@ function ensurePostgresRunning() {
 /**
  * Initializes the database on server startup.
  * Ensures connectivity, executes pending migrations, and runs idempotent dev provisioning.
+ * Fails loudly on connectivity or migration errors instead of silently degrading.
  */
 export async function initializeDatabase(): Promise<void> {
-  try {
-    ensurePostgresRunning();
+  databaseInitialized = false;
+  lastInitError = null;
 
-    // 1. Verify connection (with automatic embedded PostgreSQL fallback in non-production)
-    try {
-      await db.execute(sql`SELECT 1 as connected`);
-      console.log('[DB] PostgreSQL connection established.');
-    } catch (connErr: any) {
-      if (process.env.NODE_ENV === 'production') {
-        throw connErr;
-      }
-      console.warn(
-        `[DB] External PostgreSQL unreachable (${connErr?.cause?.code || connErr?.code || connErr?.message || 'connection failed'}); starting persistent embedded PostgreSQL (PGlite) in data/pgdata...`
-      );
-      await activateEmbeddedPostgres();
+  try {
+    const forceEmbedded =
+      process.env.NODE_ENV !== 'production' &&
+      (process.env.USE_EMBEDDED_POSTGRES === 'true' || Boolean(process.env.PGLITE_DATA_DIR?.trim()));
+
+    if (forceEmbedded) {
+      const dataDir = resolveEmbeddedPostgresDataDir();
+      await activateEmbeddedPostgres(dataDir);
       await db.execute(sql`SELECT 1 as connected`);
       console.log('[DB] Embedded PostgreSQL (PGlite) connection established.');
+    } else {
+      ensurePostgresRunning();
+
+      // 1. Verify connection (with automatic embedded PostgreSQL fallback in non-production)
+      try {
+        await db.execute(sql`SELECT 1 as connected`);
+        console.log('[DB] PostgreSQL connection established.');
+      } catch (connErr: any) {
+        if (process.env.NODE_ENV === 'production') {
+          throw new Error('Failed to connect to PostgreSQL in production.');
+        }
+        const safeCode = connErr?.cause?.code || connErr?.code || 'CONNECTION_FAILED';
+        console.warn(
+          `[DB] External PostgreSQL unreachable (${safeCode}); starting persistent embedded PostgreSQL (PGlite)...`
+        );
+        await activateEmbeddedPostgres();
+        await db.execute(sql`SELECT 1 as connected`);
+        console.log('[DB] Embedded PostgreSQL (PGlite) connection established.');
+      }
     }
 
     // 2. Run Drizzle migrations
     await runMigrations();
 
-    // 3. Run development provisioning if in development mode
-    if (process.env.NODE_ENV === 'development' || !process.env.NODE_ENV) {
+    // 3. Run development provisioning if in development mode and not explicitly skipped
+    const skipProvisioning = process.env.SKIP_DEV_PROVISIONING === 'true';
+    if (!skipProvisioning && (process.env.NODE_ENV === 'development' || !process.env.NODE_ENV)) {
       await provisionDevelopmentData();
     }
+
+    databaseInitialized = true;
   } catch (err: any) {
-    console.error('[DB INIT ERROR]: Failed to initialize database:', err);
-    if (process.env.NODE_ENV === 'development') {
-      console.warn('[DB INIT WARNING]: Server continuing with degraded database connectivity.');
-    }
+    databaseInitialized = false;
+    lastInitError = err?.message || 'Database initialization failed';
+    console.error('[DB INIT ERROR]: Database initialization failed:', lastInitError);
+    throw err;
   }
 }
-

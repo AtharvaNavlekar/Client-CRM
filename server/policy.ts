@@ -1,10 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
-import { SecurityContext, Action, RolePermission } from '../src/types';
-import { db } from './db/client';
-import { rolePermissions } from './db/schema';
-import { eq } from 'drizzle-orm';
+import { SecurityContext, Action, RolePermission, ViewScope } from '../src/types';
+import { tenantConfigService, normalizeRoleName } from './services/tenantConfigService';
 
-// Temporary mapping for Phase 2 Dual-Execution
 const actionMap: Record<Action, Action> = {
   'users:create': 'MANAGE_USERS',
   'users:impersonate_tenant': 'PLATFORM_IMPERSONATE',
@@ -22,7 +19,7 @@ const actionMap: Record<Action, Action> = {
   'compliance:manage': 'MANAGE_COMPLIANCE_RULES',
   'platform:manage': 'PLATFORM_ADMIN',
   'ai:use': 'EDIT',
-  
+
   // Identity mappings for backward compatibility
   'VIEW': 'VIEW',
   'EDIT': 'EDIT',
@@ -36,73 +33,99 @@ const actionMap: Record<Action, Action> = {
   'PLATFORM_IMPERSONATE': 'PLATFORM_IMPERSONATE'
 };
 
-export async function getRolePermission(role: string): Promise<RolePermission | undefined> {
-  const records = await db.select().from(rolePermissions).where(eq(rolePermissions.role, role)).limit(1);
-  return records[0] as RolePermission | undefined;
+const PLATFORM_ACTIONS = new Set<string>([
+  'PLATFORM_ADMIN',
+  'PLATFORM_IMPERSONATE',
+  'platform:manage',
+  'users:impersonate_tenant'
+]);
+
+export async function getRolePermission(role: string, tenantId?: string): Promise<RolePermission | undefined> {
+  return tenantConfigService.getEffectiveRolePermission(role, tenantId);
 }
 
 export async function can(
   context: SecurityContext,
   action: Action,
-  resource: { tenantId?: string; teamId?: string; ownerId?: string } = {}
+  resource: { tenantId?: string; teamId?: string | null; ownerId?: string } = {}
 ): Promise<boolean> {
-  let normalizedRole = context.actorRole as string;
-  if (normalizedRole === 'Admin') normalizedRole = 'owner';
-  else if (normalizedRole === 'Team Lead') normalizedRole = 'tl';
-  else if (normalizedRole === 'Rep') normalizedRole = 'telecaller';
-
-  const perm = await getRolePermission(normalizedRole);
-  const legacyAction = actionMap[action] || action;
-
-  const actionsList: string[] = perm ? ((perm.actions as string[]) || (perm as any).permissions || []) : [];
-
-  if (actionsList.includes('all')) {
-    // Role has wildcard / full permissions
-  } else if (!actionsList.includes(legacyAction) && !actionsList.includes(action)) {
+  if (!context || !context.actorUserId || !context.actorRole) {
     return false;
   }
 
-  // 1. PLATFORM Scope
-  if (perm.scope === 'PLATFORM' || context.isPlatformStaff) {
-    if (['PLATFORM_ADMIN', 'PLATFORM_IMPERSONATE'].includes(legacyAction)) {
-      return true;
-    }
-    // Impersonating platform staff acts with full tenant access for the impersonated tenant
-    if (context.impersonating && context.tenantId) {
-      if (resource.tenantId && resource.tenantId !== context.tenantId) return false;
-      return true; // Impersonator has full access to the tenant they impersonate
-    }
-    // Non-impersonating platform staff
-    if (!resource.tenantId) {
-      return true;
-    }
-    return true; 
+  const normalizedRole = normalizeRoleName(context.actorRole as string);
+  const perm = await getRolePermission(normalizedRole, context.tenantId);
+
+  // Fail closed when role has no valid permission record
+  if (!perm) {
+    return false;
   }
 
-  // 2. Strict Tenant Boundary Check
-  if (resource.tenantId && context.tenantId) {
-    if (resource.tenantId !== context.tenantId) {
+  const legacyAction = actionMap[action] || action;
+  const actionsList: string[] = (perm.actions as string[]) || [];
+
+  // Platform actions are exclusively reserved for verified platform staff
+  if (PLATFORM_ACTIONS.has(action) || PLATFORM_ACTIONS.has(legacyAction)) {
+    if (!context.isPlatformStaff || perm.scope !== 'PLATFORM') {
       return false;
     }
+    return actionsList.includes(legacyAction) || actionsList.includes(action);
   }
 
-  // 3. Intra-tenant Hierarchical Scope Check
+  if (!actionsList.includes(legacyAction) && !actionsList.includes(action)) {
+    return false;
+  }
+
+  // 1. PLATFORM Scope (Platform Staff)
+  if (perm.scope === 'PLATFORM' || context.isPlatformStaff) {
+    // Platform staff can ONLY access tenant data during an active, scoped impersonation session
+    if (context.impersonating && context.tenantId) {
+      if (resource.tenantId && resource.tenantId !== context.tenantId) {
+        return false;
+      }
+      return true;
+    }
+    // Fail closed for unscoped non-impersonating platform staff trying to perform tenant actions
+    return false;
+  }
+
+  // 2. Strict Tenant Boundary Check (Tenant Users)
+  if (!context.tenantId) {
+    return false;
+  }
+  if (resource.tenantId && resource.tenantId !== context.tenantId) {
+    return false;
+  }
+
+  const isRecordLevelCheck =
+    resource.ownerId !== undefined ||
+    resource.teamId !== undefined ||
+    resource.tenantId !== undefined;
+
+  // 3. Intra-tenant Hierarchical Scope Check (Fail Closed)
   switch (perm.scope) {
     case 'SELF':
       if (resource.ownerId !== undefined) {
         return resource.ownerId === context.actorUserId;
       }
-      return true;
+      // If a record-level check was invoked without an ownerId, fail closed
+      return !isRecordLevelCheck;
     case 'TEAM':
-      if (resource.teamId !== undefined) {
-        return Boolean(context.actorTeamId && resource.teamId === context.actorTeamId);
+      if (!context.actorTeamId) {
+        return false;
       }
-      return true;
+      if (resource.teamId !== undefined) {
+        return Boolean(resource.teamId && resource.teamId === context.actorTeamId);
+      }
+      return !isRecordLevelCheck;
     case 'ALL_TEAMS':
-      if (resource.teamId !== undefined) {
-        return Boolean(resource.teamId && context.actorManagesTeamIds?.includes(resource.teamId));
+      if (!context.actorManagesTeamIds || context.actorManagesTeamIds.length === 0) {
+        return false;
       }
-      return true;
+      if (resource.teamId !== undefined) {
+        return Boolean(resource.teamId && context.actorManagesTeamIds.includes(resource.teamId));
+      }
+      return !isRecordLevelCheck;
     case 'SYSTEM':
     case 'COMPANY':
       return true; // Tenant isolation already verified above
@@ -111,20 +134,65 @@ export async function can(
   }
 }
 
-export async function getScope(context: SecurityContext) {
-  let normalizedRole = context.actorRole as string;
-  if (normalizedRole === 'Admin') normalizedRole = 'owner';
-  else if (normalizedRole === 'Team Lead') normalizedRole = 'tl';
-  else if (normalizedRole === 'Rep') normalizedRole = 'telecaller';
+export async function getScope(context: SecurityContext): Promise<ViewScope | 'DENY'> {
+  if (!context || !context.actorRole) {
+    return 'DENY';
+  }
+  const normalizedRole = normalizeRoleName(context.actorRole as string);
+  const perm = await getRolePermission(normalizedRole, context.tenantId);
+  if (!perm) {
+    return 'DENY';
+  }
 
-  const perm = await getRolePermission(normalizedRole);
-  return perm ? perm.scope : 'DENY';
+  // Fail closed if role scope requires team context that is absent
+  if (perm.scope === 'TEAM' && !context.actorTeamId) {
+    return 'DENY';
+  }
+  if (perm.scope === 'ALL_TEAMS' && (!context.actorManagesTeamIds || context.actorManagesTeamIds.length === 0)) {
+    return 'DENY';
+  }
+
+  return perm.scope;
+}
+
+/**
+ * Verifies whether the actor has supervisory authority to assign/reassign leads to a target user.
+ */
+export async function canManageAssignee(
+  context: SecurityContext,
+  targetUser: { id: string; tenantId?: string | null; teamId?: string | null }
+): Promise<boolean> {
+  if (!context || !context.tenantId) {
+    return false;
+  }
+  if (!targetUser.tenantId || targetUser.tenantId !== context.tenantId) {
+    return false;
+  }
+
+  if (context.isPlatformStaff && context.impersonating) {
+    return true;
+  }
+
+  const scope = await getScope(context);
+  switch (scope) {
+    case 'COMPANY':
+    case 'SYSTEM':
+      return true;
+    case 'ALL_TEAMS':
+      return Boolean(targetUser.teamId && context.actorManagesTeamIds?.includes(targetUser.teamId));
+    case 'TEAM':
+      return Boolean(context.actorTeamId && targetUser.teamId === context.actorTeamId);
+    case 'SELF':
+      return targetUser.id === context.actorUserId;
+    default:
+      return false;
+  }
 }
 
 // Express Middleware for Policy Enforcement
 export function requirePolicy(
-  action: Action, 
-  getResource?: (req: Request) => Promise<{ tenantId?: string; teamId?: string; ownerId?: string } | undefined>
+  action: Action,
+  getResource?: (req: Request) => Promise<{ tenantId?: string; teamId?: string | null; ownerId?: string } | undefined>
 ) {
   return async (req: Request, res: Response, next: NextFunction) => {
     if (!req.securityContext) {
@@ -133,9 +201,8 @@ export function requirePolicy(
 
     try {
       const resource = getResource ? await getResource(req) : {};
-      
       const allowed = await can(req.securityContext, action, resource || {});
-      
+
       if (!allowed) {
         return res.status(403).json({
           error: `Forbidden: Current role '${req.securityContext.actorRole}' lacks permission to perform '${action}'.`,

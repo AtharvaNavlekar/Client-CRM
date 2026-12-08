@@ -1,6 +1,6 @@
 import { evaluateCompliance } from './server/compliance';
 import { generateOpaqueRefreshToken, hashToken } from './server/auth';
-import { db } from './server/db/client';
+import { db, closeDatabaseConnections } from './server/db/client';
 import { auditService } from './server/services/auditService';
 import { AuditEvents, AuditOutcomes } from './server/constants/auditEvents';
 import { sessions, impersonationSessions } from './server/db/schema';
@@ -8,7 +8,13 @@ import { eq, sql, and, desc, or, ilike, inArray } from 'drizzle-orm';
 import * as schema from './server/db/schema';
 import express from 'express';
 import 'express-async-errors';
-import { can, getScope } from './server/policy';
+import { can, getScope, canManageAssignee } from './server/policy';
+import {
+  tenantConfigService,
+  validateLeadCustomFieldValues,
+  normalizeRoleName
+} from './server/services/tenantConfigService';
+import { leadRepository } from './server/repositories/lead.repository';
 import path from 'path';
 import crypto from 'crypto';
 import helmet from 'helmet';
@@ -250,7 +256,6 @@ export async function configureApp(
   targetApp: express.Express = app,
   options: ConfigureAppOptions = {}
 ) {
-  const TEAMS: any[] = [];
   const rlConfig = options.rateLimiterOptions?.config ?? loadRateLimitConfig();
 
   // Trust proxy strictly validated (never permissive 'true')
@@ -416,11 +421,15 @@ export async function configureApp(
   // 4. General Authenticated API Rate Limiter (runs after verified tenant/user context)
   targetApp.use('/api', rateLimiters.authenticatedApi);
 
-  // Apply impersonation enforcement for raw data routes
+  // Apply impersonation enforcement for raw tenant data and configuration routes
   targetApp.use('/api/leads', enforceImpersonationForRawData);
   targetApp.use('/api/calls', enforceImpersonationForRawData);
   targetApp.use('/api/messages', enforceImpersonationForRawData);
   targetApp.use('/api/tickets', enforceImpersonationForRawData);
+  targetApp.use('/api/teams', enforceImpersonationForRawData);
+  targetApp.use('/api/reports', enforceImpersonationForRawData);
+  targetApp.use('/api/settings', enforceImpersonationForRawData);
+  targetApp.use('/api/jobs', enforceImpersonationForRawData);
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
   const list: Record<string, string> = {};
@@ -468,17 +477,39 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    // Verify tenant is active (unless global platform staff without tenant)
-    if (user.tenantId) {
+    // Verify tenant exists and is active/trial (unless global platform staff)
+    const isPlatformUser = Boolean(
+      user.isPlatformStaff ||
+      ['platform_admin', 'platform_support', 'platform_security'].includes(user.role)
+    );
+    if (!isPlatformUser) {
+      if (!user.tenantId) {
+        return res.status(403).json({
+          error: 'Access denied: User is not associated with a tenant.',
+          code: 'NO_TENANT_SCOPE'
+        });
+      }
       try {
         const tenantData = await db.select().from(schema.tenants).where(eq(schema.tenants.id, user.tenantId)).limit(1);
         const tenant = tenantData[0];
-        if (tenant && tenant.status === 'suspended' && !user.isPlatformStaff) {
+        if (!tenant) {
+          return res.status(403).json({
+            error: 'Access denied: Tenant organization not found.',
+            code: 'TENANT_NOT_FOUND'
+          });
+        }
+        if (tenant.status === 'suspended') {
           return res.status(403).json({
             error: `Access Suspended: The tenant organization "${tenant.name}" has been suspended.`,
             code: 'TENANT_SUSPENDED',
             suspensionReason: tenant.suspensionReason || 'Account compliance review required.',
             suspendedAt: tenant.suspendedAt
+          });
+        }
+        if (tenant.status !== 'active' && tenant.status !== 'trial') {
+          return res.status(403).json({
+            error: `Access Denied: Tenant organization "${tenant.name}" is currently ${tenant.status}.`,
+            code: 'TENANT_INACTIVE'
           });
         }
       } catch (tenantErr: any) {
@@ -536,8 +567,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     let rolePermission = null;
     try {
-      const permsData = await db.select().from(schema.rolePermissions).where(eq(schema.rolePermissions.role, user.role)).limit(1);
-      rolePermission = permsData[0] || null;
+      rolePermission = (await tenantConfigService.getEffectiveRolePermission(user.role, user.tenantId || undefined)) || null;
     } catch (permErr: any) {
       console.warn(`[AUTH_ROLE_PERMS_WARN] requestId=${requestId}`, permErr?.message);
     }
@@ -624,8 +654,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const user = usersData[0];
     if (!user) return res.status(404).json({ error: 'User not found' });
 
-    const permsData = await db.select().from(schema.rolePermissions).where(eq(schema.rolePermissions.role, user.role)).limit(1);
-    const rolePermission = permsData[0] || null;
+    const effectiveTenantId = req.securityContext?.tenantId || user.tenantId || undefined;
+    const rolePermission = (await tenantConfigService.getEffectiveRolePermission(user.role, effectiveTenantId)) || null;
 
     res.json({
       user: sanitizeUser(user as any),
@@ -692,45 +722,103 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     res.json({ success: true });
   });
 
-  // Switch user (Privilege Escalation Protected: Owner / CTO only)
+  // Switch user (Privilege Escalation Protected: Owner / CTO within same tenant only)
   targetApp.post('/api/auth/switch-user', rateLimiters.sensitiveAdmin, async (req, res) => {
-    let role = req.user?.role as string;
-    if (role === 'Admin') role = 'owner';
+    const role = normalizeRoleName(String(req.user?.role || ''));
     if (role !== 'owner' && role !== 'cto') {
       return res.status(403).json({ error: 'Forbidden: Admin authorization required', code: 'FORBIDDEN' });
     }
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
     const { userId } = req.body;
-    if (!userId) return res.status(400).json({ error: 'User ID is required' });
-    const targetUsers = await db.select().from(schema.users).where(eq(schema.users.id, userId)).limit(1);
-    if (!targetUsers.length) return res.status(404).json({ error: 'User not found' });
+    if (!userId || typeof userId !== 'string') {
+      return res.status(400).json({ error: 'User ID is required' });
+    }
+    const targetUsers = await db
+      .select()
+      .from(schema.users)
+      .where(and(eq(schema.users.id, userId), eq(schema.users.tenantId, tenantId)))
+      .limit(1);
+    if (!targetUsers.length) {
+      return res.status(404).json({ error: 'User not found in tenant' });
+    }
     const targetUser = targetUsers[0];
-    const sessionId = req.securityContext?.sessionId || crypto.randomUUID();
-    const token = signAccessToken({ id: targetUser.id, email: targetUser.email, role: targetUser.role as any, tenantId: targetUser.tenantId, isPlatformStaff: targetUser.isPlatformStaff }, sessionId);
-    res.json({ user: sanitizeUser(targetUser as any), token });
+    if (targetUser.isPlatformStaff || ['platform_admin', 'platform_support', 'platform_security'].includes(targetUser.role)) {
+      return res.status(403).json({ error: 'Forbidden: Cannot switch to platform staff account.', code: 'FORBIDDEN' });
+    }
+
+    // Create a dedicated persisted session bound to the target user and tenant
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    const newSessionId = crypto.randomUUID();
+    const rawRefreshToken = generateOpaqueRefreshToken();
+    await db.insert(sessions).values({
+      id: newSessionId,
+      userId: targetUser.id,
+      tenantId: targetUser.tenantId,
+      tokenFamilyId: crypto.randomUUID(),
+      refreshTokenHash: hashToken(rawRefreshToken),
+      createdAt: now.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+      lastUsedAt: now.toISOString(),
+      createdIp: getClientIp(req),
+      lastUsedIp: getClientIp(req),
+      createdUserAgent: req.headers['user-agent']?.substring(0, 255),
+      lastUsedUserAgent: req.headers['user-agent']?.substring(0, 255),
+    });
+
+    const token = signAccessToken(
+      {
+        id: targetUser.id,
+        email: targetUser.email,
+        role: targetUser.role as any,
+        tenantId: targetUser.tenantId || undefined,
+        isPlatformStaff: false
+      },
+      newSessionId
+    );
+    const permissions = await tenantConfigService.getEffectiveRolePermission(targetUser.role, targetUser.tenantId || undefined);
+    res.json({ user: sanitizeUser(targetUser as any), token, permissions: permissions || null });
   });
 
   targetApp.get('/api/teams', async (req, res) => {
-    res.json(TEAMS);
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
+    const tenantTeams = await db
+      .select()
+      .from(schema.teams)
+      .where(eq(schema.teams.tenantId, tenantId));
+    res.json(tenantTeams);
   });
 
   // 4. User Directory APIs
   targetApp.get('/api/users', async (req, res) => {
-    const tenantId = req.securityContext!.tenantId;
-    if (!tenantId && !req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Tenant context required' });
-
-    const conditions = [];
-    if (tenantId) conditions.push(eq(schema.users.tenantId, tenantId));
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
 
     const scope = await getScope(req.securityContext!);
-    if (scope === 'TEAM' && req.securityContext!.actorTeamId) {
+    if (scope === 'DENY') {
+      return res.json([]);
+    }
+
+    const conditions = [eq(schema.users.tenantId, tenantId)];
+    if (scope === 'TEAM') {
+      if (!req.securityContext!.actorTeamId) return res.json([]);
       conditions.push(eq(schema.users.teamId, req.securityContext!.actorTeamId));
-    } else if (scope === 'ALL_TEAMS' && req.securityContext!.actorManagesTeamIds?.length) {
+    } else if (scope === 'ALL_TEAMS') {
+      if (!req.securityContext!.actorManagesTeamIds?.length) return res.json([]);
       conditions.push(inArray(schema.users.teamId, req.securityContext!.actorManagesTeamIds));
     } else if (scope === 'SELF') {
       conditions.push(eq(schema.users.id, req.securityContext!.actorUserId));
     }
 
-    const usersData = await db.select().from(schema.users).where(conditions.length ? and(...conditions) : undefined).limit(100);
+    const usersData = await db.select().from(schema.users).where(and(...conditions)).limit(200);
     res.json(usersData.map(sanitizeUser as any));
   });
 
@@ -778,16 +866,27 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   // 5. Leads APIs
   targetApp.get('/api/leads', async (req, res) => {
-    const tenantId = req.securityContext!.tenantId;
-    if (!tenantId && !req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Tenant context required' });
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
 
-    const conditions = [];
-    if (tenantId) conditions.push(eq(schema.leads.tenantId, tenantId));
-    
+    if (!(await can(req.securityContext!, 'leads:read'))) {
+      return res.status(403).json({ error: 'Forbidden: Lacks leads:read permission.', code: 'FORBIDDEN' });
+    }
+
     const scope = await getScope(req.securityContext!);
-    if (scope === 'TEAM' && req.securityContext!.actorTeamId) {
+    if (scope === 'DENY') {
+      return res.json([]);
+    }
+
+    const conditions = [eq(schema.leads.tenantId, tenantId)];
+
+    if (scope === 'TEAM') {
+      if (!req.securityContext!.actorTeamId) return res.json([]);
       conditions.push(eq(schema.leads.teamId, req.securityContext!.actorTeamId));
-    } else if (scope === 'ALL_TEAMS' && req.securityContext!.actorManagesTeamIds?.length) {
+    } else if (scope === 'ALL_TEAMS') {
+      if (!req.securityContext!.actorManagesTeamIds?.length) return res.json([]);
       conditions.push(inArray(schema.leads.teamId, req.securityContext!.actorManagesTeamIds));
     } else if (scope === 'SELF') {
       conditions.push(eq(schema.leads.assignedRepId, req.securityContext!.actorUserId));
@@ -803,16 +902,22 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (stage && typeof stage === 'string' && stage !== 'all') {
       conditions.push(eq(schema.leads.stage, stage));
     }
-    if (search && typeof search === 'string') {
-      const q = `%${search.toLowerCase().trim()}%`;
+    if (search && typeof search === 'string' && search.trim().length > 0) {
+      const q = `%${search.trim()}%`;
       conditions.push(or(
         ilike(schema.leads.name, q),
         ilike(schema.leads.phone, q),
+        ilike(schema.leads.email, q),
         ilike(schema.leads.notes, q)
-      ));
+      )!);
     }
 
-    const leads = await db.select().from(schema.leads).where(conditions.length ? and(...conditions) : undefined).orderBy(desc(schema.leads.createdDate)).limit(100);
+    const leads = await db
+      .select()
+      .from(schema.leads)
+      .where(and(...conditions))
+      .orderBy(desc(schema.leads.createdDate))
+      .limit(200);
     res.json(leads);
   });
 
@@ -843,7 +948,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     const format = req.query.format === 'json' ? 'json' : 'csv';
 
-    // Queue the background job
+    // Queue the background job (fails truthfully with 503 if Redis/BullMQ unavailable)
     const job = await enqueueJob('EXPORT_LEADS', req.securityContext!, { format });
 
     adapterLogAudit(req, 'DATA_EXPORT', `Queued export job in ${format} format`, req.user, getClientIp(req), {
@@ -859,197 +964,624 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     });
   });
 
-  // Bulk Import API (gated by EDIT permission and approval workflow)
+  // Lead Activity & Assignment History Timeline (F08 / F11)
+  targetApp.get('/api/leads/:id/activity', async (req, res) => {
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
+    const { id } = req.params;
+    const rows = await db.select().from(schema.leads).where(eq(schema.leads.id, id)).limit(1);
+    const lead = rows[0];
+    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+
+    if (lead.tenantId !== tenantId) {
+      adapterLogAudit(req, 'CROSS_TENANT_ACCESS_ATTEMPT', `Denied cross-tenant activity access to lead ${id}`, req.user, getClientIp(req), { severity: 'HIGH' });
+      return res.status(403).json({ error: 'Forbidden: Cannot access lead from another organization.', code: 'FORBIDDEN' });
+    }
+
+    if (!(await can(req.securityContext!, 'leads:read', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
+      adapterLogAudit(req, 'ACCESS_DENIED', `Denied activity read access to lead ${id}`, req.user, getClientIp(req), { actionType: 'VIEW_LEAD' });
+      return res.status(403).json({ error: 'Forbidden: Cannot access this lead.', code: 'FORBIDDEN' });
+    }
+
+    const [leadCalls, leadAuditHistory] = await Promise.all([
+      db
+        .select()
+        .from(schema.calls)
+        .where(and(eq(schema.calls.tenantId, tenantId), eq(schema.calls.leadId, id)))
+        .orderBy(desc(schema.calls.timestamp))
+        .limit(100),
+      db
+        .select()
+        .from(schema.auditLogs)
+        .where(and(eq(schema.auditLogs.tenantId, tenantId), eq(schema.auditLogs.resourceId, id)))
+        .orderBy(desc(schema.auditLogs.occurredAt))
+        .limit(100)
+    ]);
+
+    res.json({
+      leadId: id,
+      calls: leadCalls,
+      auditHistory: leadAuditHistory
+    });
+  });
 
   // Single Lead Inspection (gated by VIEW authorization on lead scope)
   targetApp.get('/api/leads/:id', async (req, res) => {
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
     const { id } = req.params;
     const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, id)).limit(1);
     const lead = leads[0];
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
-    if (lead.tenantId && req.securityContext?.tenantId && lead.tenantId !== req.securityContext.tenantId && !req.securityContext.isPlatformStaff) {
+    if (lead.tenantId !== tenantId) {
       adapterLogAudit(req, 'CROSS_TENANT_ACCESS_ATTEMPT', `Denied cross-tenant access to lead ${id}`, req.user, getClientIp(req), { severity: 'HIGH' });
-      return res.status(403).json({ error: 'Forbidden: Cannot access lead from another organization.' });
+      return res.status(403).json({ error: 'Forbidden: Cannot access lead from another organization.', code: 'FORBIDDEN' });
     }
 
-    if (!(await can(req.securityContext!, 'leads:read', { teamId: lead.teamId || '', ownerId: lead.assignedRepId || '' }))) {
+    if (!(await can(req.securityContext!, 'leads:read', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
       adapterLogAudit(req, 'ACCESS_DENIED', `Denied read access to lead ${id}`, req.user, getClientIp(req), { actionType: 'VIEW_LEAD' });
-      return res.status(403).json({ error: 'Forbidden: Cannot access this lead.' });
+      return res.status(403).json({ error: 'Forbidden: Cannot access this lead.', code: 'FORBIDDEN' });
     }
     res.json(lead);
   });
 
   targetApp.get('/api/jobs/:id', async (req, res) => {
-    try {
-      const job = await jobRepository.getJobById(req.params.id, req.securityContext!.tenantId);
-      if (!job) {
-        return res.status(404).json({ error: 'Job not found' });
-      }
-
-      // Allow users to see jobs created by themselves, or admins/tl to see team jobs
-      const isCreator = job.createdBy === req.securityContext!.actorUserId;
-      const isAdminOrTL = ['admin', 'tl', 'owner'].includes(req.securityContext!.actorRole as string);
-      
-      if (!isCreator && !isAdminOrTL) {
-        return res.status(403).json({ error: 'Forbidden: Cannot view this job' });
-      }
-
-      return res.json(job);
-    } catch (err) {
-      return res.status(500).json({ error: 'Internal server error' });
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
+    const job = await jobRepository.getJobById(req.params.id, tenantId);
+    if (!job) {
+      return res.status(404).json({ error: 'Job not found' });
+    }
+
+    const isCreator = job.createdBy === req.securityContext!.actorUserId;
+    const normRole = normalizeRoleName(String(req.securityContext!.actorRole || ''));
+    const isManager = ['owner', 'cto', 'it', 'tl_head', 'tl'].includes(normRole);
+
+    if (!isCreator && !isManager) {
+      return res.status(403).json({ error: 'Forbidden: Cannot view this job', code: 'FORBIDDEN' });
+    }
+
+    return res.json(job);
   });
 
   targetApp.post('/api/leads', async (req, res) => {
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
+
     if (!(await can(req.securityContext!, 'leads:create'))) {
       adapterLogAudit(req, 'ACCESS_DENIED', `Denied create access to ${req.user!.name}`, req.user, getClientIp(req), { actionType: 'CREATE_LEAD' });
-      return res.status(403).json({ error: 'Forbidden: Lacks leads:create permission.' });
+      return res.status(403).json({ error: 'Forbidden: Lacks leads:create permission.', code: 'FORBIDDEN' });
     }
 
-    const { name, phone, email, source, notes, priority, stage, assignedRepId, preferences, fatigueStatus, contactAttempts7d, blockedReason } = req.body;
-    if (!name || !validateText(name, 1, 100)) return res.status(400).json({ error: 'Invalid name' });
-    if (!phone || !validatePhone(phone)) return res.status(400).json({ error: 'Invalid phone' });
-    
-    const finalRepId = assignedRepId || req.user!.id;
-    let finalRepName = req.user?.name || 'Unassigned';
-    let teamId = req.user?.teamId || null;
-    if (finalRepId) {
-       const repArr = await db.select().from(schema.users).where(eq(schema.users.id, finalRepId)).limit(1);
-       if (repArr.length) {
-         teamId = repArr[0].teamId || teamId;
-         finalRepName = repArr[0].name;
-       }
+    const {
+      name,
+      phone,
+      email,
+      source,
+      notes,
+      stage,
+      value,
+      industry,
+      callbackReminder,
+      customFields,
+      assignedRepId,
+      preferences,
+      fatigueStatus,
+      contactAttempts7d,
+      blockedReason,
+      declaredCallReason,
+      assignedCampaign
+    } = req.body;
+
+    if (!name || !validateText(name, 1, 100)) return res.status(400).json({ error: 'Invalid name (1-100 characters required)', code: 'VALIDATION_ERROR' });
+    if (!phone || !validatePhone(phone)) return res.status(400).json({ error: 'Invalid phone number format', code: 'VALIDATION_ERROR' });
+    if (email !== undefined && email !== null && String(email).trim() !== '' && !validateEmail(email)) {
+      return res.status(400).json({ error: 'Invalid email address format', code: 'VALIDATION_ERROR' });
+    }
+    if (notes !== undefined && notes !== null && typeof notes !== 'string') {
+      return res.status(400).json({ error: 'Invalid notes value', code: 'VALIDATION_ERROR' });
+    }
+    if (typeof notes === 'string' && notes.length > 2000) {
+      return res.status(400).json({ error: 'Notes cannot exceed 2000 characters', code: 'VALIDATION_ERROR' });
+    }
+    if (value !== undefined && value !== null && value !== '') {
+      const parsedVal = Number(value);
+      if (!Number.isFinite(parsedVal) || parsedVal < 0) {
+        return res.status(400).json({ error: 'Deal value must be a non-negative number', code: 'VALIDATION_ERROR' });
+      }
+    }
+    let normalizedCallback: string | null = null;
+    if (callbackReminder !== undefined && callbackReminder !== null && String(callbackReminder).trim() !== '') {
+      const parsedCb = Date.parse(String(callbackReminder));
+      if (Number.isNaN(parsedCb)) {
+        return res.status(400).json({ error: 'Invalid callbackReminder timestamp', code: 'VALIDATION_ERROR' });
+      }
+      normalizedCallback = new Date(parsedCb).toISOString();
     }
 
+    // Protect compliance state fields from non-admin tampering
+    const hasComplianceFields =
+      preferences !== undefined ||
+      fatigueStatus !== undefined ||
+      contactAttempts7d !== undefined ||
+      blockedReason !== undefined;
+    const isComplianceAdmin =
+      ['owner', 'cto', 'it'].includes(normalizeRoleName(req.user!.role)) ||
+      (await can(req.securityContext!, 'compliance:manage'));
+    if (hasComplianceFields && !isComplianceAdmin) {
+      return res.status(403).json({
+        error: 'Forbidden: Only compliance administrators may set compliance or suppression fields.',
+        code: 'COMPLIANCE_FIELD_FORBIDDEN'
+      });
+    }
+
+    // Validate pipeline stage against tenant-configured stages
+    let resolvedStage: string;
+    if (stage !== undefined && stage !== null && String(stage).trim() !== '') {
+      const requestedStage = String(stage).trim();
+      const stageValid = await tenantConfigService.isValidStageForTenant(tenantId, requestedStage);
+      if (!stageValid) {
+        return res.status(400).json({
+          error: `Invalid pipeline stage "${requestedStage}" for this organization.`,
+          code: 'INVALID_STAGE'
+        });
+      }
+      resolvedStage = requestedStage;
+    } else {
+      resolvedStage = await tenantConfigService.getDefaultStageForTenant(tenantId);
+    }
+
+    // Validate custom fields against tenant definitions
+    const fieldDefinitions = await tenantConfigService.getCustomFields(tenantId);
+    const validatedCustomFields = validateLeadCustomFieldValues(customFields, fieldDefinitions, {}, {
+      requireAllRequired: true
+    });
+
+    // Resolve and authorize assignment
+    let finalRepId = req.user!.id;
+    let finalRepName = req.user!.name;
+    let finalTeamId: string | null = req.user!.teamId || null;
+
+    if (assignedRepId && String(assignedRepId).trim() !== '' && String(assignedRepId) !== req.user!.id) {
+      if (!(await can(req.securityContext!, 'leads:reassign'))) {
+        return res.status(403).json({
+          error: 'Forbidden: You do not have permission to assign leads to another representative.',
+          code: 'FORBIDDEN'
+        });
+      }
+      const repRows = await db
+        .select()
+        .from(schema.users)
+        .where(and(eq(schema.users.id, String(assignedRepId)), eq(schema.users.tenantId, tenantId)))
+        .limit(1);
+      if (!repRows.length) {
+        return res.status(400).json({ error: 'Invalid assignedRepId: representative not found in tenant.', code: 'INVALID_ASSIGNEE' });
+      }
+      const targetRep = repRows[0];
+      if (!(await canManageAssignee(req.securityContext!, targetRep))) {
+        return res.status(403).json({
+          error: 'Forbidden: Cannot assign leads outside your managed team scope.',
+          code: 'FORBIDDEN'
+        });
+      }
+      finalRepId = targetRep.id;
+      finalRepName = targetRep.name;
+      finalTeamId = targetRep.teamId || null;
+    }
+
+    const nowIso = new Date().toISOString();
     const newLead = {
-      id: `ld-${Date.now()}`,
-      tenantId: req.securityContext!.tenantId || null,
+      id: `ld-${crypto.randomUUID()}`,
+      tenantId,
       name: name.trim(),
       phone: phone.trim(),
-      email: email ? email.trim().toLowerCase() : null,
-      source: source || 'Organic',
-      notes: notes ? notes.trim() : null,
-      priority: priority || 'Medium',
-      stage: stage || 'New',
-      createdDate: new Date().toISOString(),
-      lastContactDate: new Date().toISOString(),
+      email: email && String(email).trim() ? String(email).trim().toLowerCase() : null,
+      source: source && typeof source === 'string' && source.trim() ? source.trim().slice(0, 100) : 'Organic',
+      notes: typeof notes === 'string' ? notes.trim() : '',
+      industry: industry && typeof industry === 'string' ? industry.trim().slice(0, 100) : null,
+      value: value !== undefined && value !== null && value !== '' ? Number(value) : 0,
+      callbackReminder: normalizedCallback,
+      stage: resolvedStage,
+      createdDate: nowIso,
+      lastContactDate: nowIso,
+      updatedAt: nowIso,
+      version: 1,
       assignedRepId: finalRepId,
       assignedRepName: finalRepName,
-      teamId: teamId || null,
-      fatigueStatus: fatigueStatus || 'normal',
-      contactAttempts7d: contactAttempts7d || { calls: 0, whatsapp: 0, sms: 0 },
-      blockedReason: blockedReason || null,
-      preferences: preferences || null,
-      customFields: {}
+      teamId: finalTeamId,
+      fatigueStatus: isComplianceAdmin && fatigueStatus ? fatigueStatus : 'normal',
+      contactAttempts7d: isComplianceAdmin && contactAttempts7d ? contactAttempts7d : { calls: 0, whatsapp: 0, sms: 0 },
+      blockedReason: isComplianceAdmin && blockedReason ? blockedReason : null,
+      preferences: isComplianceAdmin && preferences !== undefined ? preferences : null,
+      declaredCallReason: typeof declaredCallReason === 'string' ? declaredCallReason.trim().slice(0, 200) : null,
+      assignedCampaign: typeof assignedCampaign === 'string' ? assignedCampaign.trim().slice(0, 100) : null,
+      customFields: validatedCustomFields
     };
 
-    await db.insert(schema.leads).values(newLead);
-    adapterLogAudit(req, 'LEAD_CREATED', `Created lead ${newLead.id}`, req.user, getClientIp(req));
-    res.json(newLead);
+    const insertedLead = await db.transaction(async (tx) => {
+      const created = await leadRepository.create(newLead as any, tx);
+      await auditService.logCritical({
+        eventType: AuditEvents.LEAD_CREATED,
+        outcome: AuditOutcomes.SUCCESS,
+        securityContext: req.securityContext!,
+        resourceType: 'Lead',
+        resourceId: created.id,
+        action: 'LEAD_CREATED',
+        metadata: {
+          stage: created.stage,
+          assignedRepId: created.assignedRepId,
+          assignedRepName: created.assignedRepName,
+          teamId: created.teamId
+        },
+        tx
+      });
+      return created;
+    });
+
+    res.json(insertedLead);
   });
 
-  // Optimistic Concurrency Update with Scope Authorization & Reassignment Control
+  // Optimistic Concurrency Update with Scope Authorization, Atomic DB Precondition & Transactional Audit
   targetApp.put('/api/leads/:id', async (req, res) => {
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
+
     const { id } = req.params;
     const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, id)).limit(1);
     if (!leads.length) return res.status(404).json({ error: 'Lead not found' });
     const lead = leads[0];
 
-    if (!(await can(req.securityContext!, 'leads:update', { teamId: lead.teamId || '', ownerId: lead.assignedRepId || '' }))) {
-      adapterLogAudit(req, 'ACCESS_DENIED', `Denied update to lead ${id}`, req.user, getClientIp(req), { actionType: 'UPDATE_LEAD' });
-      return res.status(403).json({ error: 'Forbidden' });
+    if (lead.tenantId !== tenantId) {
+      adapterLogAudit(req, 'CROSS_TENANT_ACCESS_ATTEMPT', `Denied cross-tenant update to lead ${id}`, req.user, getClientIp(req), { severity: 'HIGH' });
+      return res.status(403).json({ error: 'Forbidden: Cannot modify lead from another organization.', code: 'FORBIDDEN' });
     }
 
-    const { name, phone, email, source, stage, notes, priority, assignedRepId, version, updatedAt } = req.body;
+    if (!(await can(req.securityContext!, 'leads:update', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
+      adapterLogAudit(req, 'ACCESS_DENIED', `Denied update to lead ${id}`, req.user, getClientIp(req), { actionType: 'UPDATE_LEAD' });
+      return res.status(403).json({ error: 'Forbidden', code: 'FORBIDDEN' });
+    }
+
+    const { name, phone, email, source, stage, notes, assignedRepId, version, updatedAt } = req.body;
     if (version === undefined && updatedAt === undefined) {
       return res.status(409).json({
         error: 'Conflict: Concurrency version or updatedAt must be supplied to prevent conflicting overwrites.',
         code: 'CONCURRENCY_VERSION_REQUIRED'
       });
     }
-    if (version !== undefined && lead.version !== undefined && version !== lead.version) {
-      return res.status(409).json({
-        error: 'Conflict: Lead has been modified by another user. Please refresh and retry.',
-        code: 'CONCURRENCY_CONFLICT',
-        currentVersion: lead.version
+
+    let expectedVersion: number | undefined = undefined;
+    if (version !== undefined) {
+      const parsedVersion = Number(version);
+      if (!Number.isInteger(parsedVersion) || parsedVersion < 1) {
+        return res.status(400).json({ error: 'Invalid version number', code: 'VALIDATION_ERROR' });
+      }
+      expectedVersion = parsedVersion;
+    }
+
+    // Protect compliance state fields from non-admin tampering
+    const hasComplianceFields =
+      req.body.preferences !== undefined ||
+      req.body.fatigueStatus !== undefined ||
+      req.body.contactAttempts7d !== undefined ||
+      req.body.blockedReason !== undefined;
+    const isComplianceAdmin =
+      ['owner', 'cto', 'it'].includes(normalizeRoleName(req.user!.role)) ||
+      (await can(req.securityContext!, 'compliance:manage'));
+    if (hasComplianceFields && !isComplianceAdmin) {
+      return res.status(403).json({
+        error: 'Forbidden: Only compliance administrators may modify compliance or suppression fields.',
+        code: 'COMPLIANCE_FIELD_FORBIDDEN'
       });
     }
 
-    const updates: any = {
-      version: (lead.version || 1) + 1,
+    const updates: Record<string, any> = {
       updatedAt: new Date().toISOString()
     };
-    if (name) updates.name = name.trim();
-    if (phone) updates.phone = phone.trim();
-    if (email !== undefined) updates.email = email ? email.trim().toLowerCase() : null;
-    if (source) updates.source = source;
-    if (stage) updates.stage = stage;
-    if (notes !== undefined) updates.notes = notes ? notes.trim() : null;
-    if (priority) updates.priority = priority;
-    if (req.body.preferences !== undefined) updates.preferences = req.body.preferences;
-    if (req.body.fatigueStatus !== undefined) updates.fatigueStatus = req.body.fatigueStatus;
-    if (req.body.contactAttempts7d !== undefined) updates.contactAttempts7d = req.body.contactAttempts7d;
-    if (req.body.blockedReason !== undefined) updates.blockedReason = req.body.blockedReason;
-    if (req.body.callbackReminder !== undefined) updates.callbackReminder = req.body.callbackReminder;
-    if (req.body.value !== undefined) updates.value = req.body.value;
-    if (req.body.industry !== undefined) updates.industry = req.body.industry;
-    if (req.body.customFields !== undefined) updates.customFields = req.body.customFields;
-    if (req.body.declaredCallReason !== undefined) updates.declaredCallReason = req.body.declaredCallReason;
-    if (req.body.assignedCampaign !== undefined) updates.assignedCampaign = req.body.assignedCampaign;
-    if (req.body.lastContactDate !== undefined) updates.lastContactDate = req.body.lastContactDate;
-    
-    if (assignedRepId !== undefined && assignedRepId !== lead.assignedRepId) {
-      if (!(await can(req.securityContext!, 'leads:delete', { teamId: lead.teamId || '', ownerId: lead.assignedRepId || '' }))) {
-         return res.status(403).json({ error: 'Forbidden: Cannot reassign lead.' });
+
+    if (name !== undefined) {
+      if (!validateText(name, 1, 100)) {
+        return res.status(400).json({ error: 'Invalid name (1-100 characters required)', code: 'VALIDATION_ERROR' });
       }
-      updates.assignedRepId = assignedRepId || null;
-      if (assignedRepId) {
-         const repArr = await db.select().from(schema.users).where(eq(schema.users.id, assignedRepId)).limit(1);
-         if (repArr.length) updates.teamId = repArr[0].teamId;
+      updates.name = name.trim();
+    }
+    if (phone !== undefined) {
+      if (!validatePhone(phone)) {
+        return res.status(400).json({ error: 'Invalid phone number format', code: 'VALIDATION_ERROR' });
+      }
+      updates.phone = phone.trim();
+    }
+    if (email !== undefined) {
+      if (email === null || String(email).trim() === '') {
+        updates.email = null;
       } else {
-         updates.teamId = null;
+        if (!validateEmail(email)) {
+          return res.status(400).json({ error: 'Invalid email address format', code: 'VALIDATION_ERROR' });
+        }
+        updates.email = String(email).trim().toLowerCase();
       }
+    }
+    if (source !== undefined) {
+      if (typeof source !== 'string' || source.trim().length === 0 || source.trim().length > 100) {
+        return res.status(400).json({ error: 'Invalid lead source', code: 'VALIDATION_ERROR' });
+      }
+      updates.source = source.trim();
+    }
+    if (stage !== undefined) {
+      const nextStage = String(stage).trim();
+      const stageValid = await tenantConfigService.isValidStageForTenant(tenantId, nextStage);
+      if (!stageValid) {
+        return res.status(400).json({
+          error: `Invalid pipeline stage "${nextStage}" for this organization.`,
+          code: 'INVALID_STAGE'
+        });
+      }
+      updates.stage = nextStage;
+    }
+    if (notes !== undefined) {
+      if (notes === null) {
+        updates.notes = '';
+      } else if (typeof notes !== 'string' || notes.length > 2000) {
+        return res.status(400).json({ error: 'Notes must be a string up to 2000 characters', code: 'VALIDATION_ERROR' });
+      } else {
+        updates.notes = notes.trim();
+      }
+    }
+    if (req.body.value !== undefined) {
+      if (req.body.value === null || req.body.value === '') {
+        updates.value = 0;
+      } else {
+        const parsedVal = Number(req.body.value);
+        if (!Number.isFinite(parsedVal) || parsedVal < 0) {
+          return res.status(400).json({ error: 'Deal value must be a non-negative number', code: 'VALIDATION_ERROR' });
+        }
+        updates.value = parsedVal;
+      }
+    }
+    if (req.body.industry !== undefined) {
+      updates.industry = req.body.industry ? String(req.body.industry).trim().slice(0, 100) : null;
+    }
+    if (req.body.callbackReminder !== undefined) {
+      if (req.body.callbackReminder === null || String(req.body.callbackReminder).trim() === '') {
+        updates.callbackReminder = null;
+      } else {
+        const parsedCb = Date.parse(String(req.body.callbackReminder));
+        if (Number.isNaN(parsedCb)) {
+          return res.status(400).json({ error: 'Invalid callbackReminder timestamp', code: 'VALIDATION_ERROR' });
+        }
+        updates.callbackReminder = new Date(parsedCb).toISOString();
+      }
+    }
+    if (req.body.customFields !== undefined) {
+      const definitions = await tenantConfigService.getCustomFields(tenantId);
+      updates.customFields = validateLeadCustomFieldValues(
+        req.body.customFields,
+        definitions,
+        (lead.customFields as Record<string, any>) || {},
+        { requireAllRequired: false }
+      );
+    }
+    if (isComplianceAdmin) {
+      if (req.body.preferences !== undefined) updates.preferences = req.body.preferences;
+      if (req.body.fatigueStatus !== undefined) updates.fatigueStatus = req.body.fatigueStatus;
+      if (req.body.contactAttempts7d !== undefined) updates.contactAttempts7d = req.body.contactAttempts7d;
+      if (req.body.blockedReason !== undefined) updates.blockedReason = req.body.blockedReason;
+    }
+    if (req.body.declaredCallReason !== undefined) {
+      updates.declaredCallReason = req.body.declaredCallReason ? String(req.body.declaredCallReason).trim().slice(0, 200) : null;
+    }
+    if (req.body.assignedCampaign !== undefined) {
+      updates.assignedCampaign = req.body.assignedCampaign ? String(req.body.assignedCampaign).trim().slice(0, 100) : null;
+    }
+    if (req.body.lastContactDate !== undefined && req.body.lastContactDate !== null) {
+      const parsedLcd = Date.parse(String(req.body.lastContactDate));
+      if (Number.isNaN(parsedLcd)) {
+        return res.status(400).json({ error: 'Invalid lastContactDate timestamp', code: 'VALIDATION_ERROR' });
+      }
+      updates.lastContactDate = new Date(parsedLcd).toISOString();
     }
 
-    if (Object.keys(updates).length > 0) {
-      await db.update(schema.leads).set(updates).where(eq(schema.leads.id, id));
+    // Reassignment authorization & rep/team synchronization
+    let reassignmentMeta: Record<string, any> | null = null;
+    if (assignedRepId !== undefined && assignedRepId !== lead.assignedRepId) {
+      if (!(await can(req.securityContext!, 'leads:reassign', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
+        adapterLogAudit(req, 'ACCESS_DENIED', `Denied reassignment on lead ${id}`, req.user, getClientIp(req), { actionType: 'REASSIGN' });
+        return res.status(403).json({ error: 'Forbidden: Lacks leads:reassign permission.', code: 'FORBIDDEN' });
+      }
+      if (!assignedRepId || typeof assignedRepId !== 'string') {
+        return res.status(400).json({ error: 'A valid assignedRepId within this tenant is required.', code: 'INVALID_ASSIGNEE' });
+      }
+      const repRows = await db
+        .select()
+        .from(schema.users)
+        .where(and(eq(schema.users.id, assignedRepId), eq(schema.users.tenantId, tenantId)))
+        .limit(1);
+      if (!repRows.length) {
+        return res.status(400).json({ error: 'Target representative not found in this organization.', code: 'INVALID_ASSIGNEE' });
+      }
+      const targetRep = repRows[0];
+      if (!(await canManageAssignee(req.securityContext!, targetRep))) {
+        adapterLogAudit(req, 'ACCESS_DENIED', `Denied cross-team reassignment on lead ${id}`, req.user, getClientIp(req), { actionType: 'REASSIGN' });
+        return res.status(403).json({
+          error: 'Forbidden: Cannot reassign lead to a representative outside your managed team scope.',
+          code: 'FORBIDDEN'
+        });
+      }
+      updates.assignedRepId = targetRep.id;
+      updates.assignedRepName = targetRep.name;
+      updates.teamId = targetRep.teamId || null;
+      reassignmentMeta = {
+        previousRepId: lead.assignedRepId,
+        previousRepName: lead.assignedRepName,
+        newRepId: targetRep.id,
+        newRepName: targetRep.name,
+        previousTeamId: lead.teamId,
+        newTeamId: targetRep.teamId || null
+      };
     }
-    
-    adapterLogAudit(req, 'LEAD_UPDATED', `Updated lead ${id}`, req.user, getClientIp(req));
-    res.json({ ...lead, ...updates });
+
+    const stageChanged = updates.stage !== undefined && updates.stage !== lead.stage;
+    const callbackChanged =
+      updates.callbackReminder !== undefined && updates.callbackReminder !== (lead.callbackReminder ?? null);
+
+    // Atomic conditional update + transactional critical audit inside single PostgreSQL transaction
+    const precondition =
+      expectedVersion !== undefined
+        ? { version: expectedVersion }
+        : lead.updatedAt
+          ? { updatedAt: String(updatedAt) }
+          : { version: lead.version || 1 };
+
+    const updatedLead = await db.transaction(async (tx) => {
+      const updated = await leadRepository.updateWithConcurrency(id, tenantId, precondition, updates, tx);
+      if (!updated) {
+        const latestRows = await tx
+          .select({ version: schema.leads.version })
+          .from(schema.leads)
+          .where(and(eq(schema.leads.id, id), eq(schema.leads.tenantId, tenantId)))
+          .limit(1);
+        const err: any = new AppError(
+          'CONCURRENCY_CONFLICT',
+          409,
+          'Conflict: Lead has been modified by another user. Please refresh and retry.'
+        );
+        err.currentVersion = latestRows[0]?.version ?? lead.version ?? 1;
+        throw err;
+      }
+
+      if (reassignmentMeta) {
+        await auditService.logCritical({
+          eventType: AuditEvents.LEAD_REASSIGNED,
+          outcome: AuditOutcomes.SUCCESS,
+          securityContext: req.securityContext!,
+          resourceType: 'Lead',
+          resourceId: id,
+          action: 'LEAD_REASSIGNED',
+          reason: `Reassigned lead from ${reassignmentMeta.previousRepName || reassignmentMeta.previousRepId} to ${reassignmentMeta.newRepName}`,
+          metadata: reassignmentMeta,
+          tx
+        });
+      }
+
+      if (stageChanged) {
+        await auditService.logCritical({
+          eventType: AuditEvents.LEAD_STAGE_CHANGED,
+          outcome: AuditOutcomes.SUCCESS,
+          securityContext: req.securityContext!,
+          resourceType: 'Lead',
+          resourceId: id,
+          action: 'LEAD_STAGE_CHANGED',
+          reason: `Moved stage from ${lead.stage} to ${updates.stage}`,
+          metadata: { previousStage: lead.stage, newStage: updates.stage },
+          tx
+        });
+      }
+
+      if (callbackChanged) {
+        await auditService.logCritical({
+          eventType: AuditEvents.CALLBACK_UPDATED,
+          outcome: AuditOutcomes.SUCCESS,
+          securityContext: req.securityContext!,
+          resourceType: 'Lead',
+          resourceId: id,
+          action: 'CALLBACK_UPDATED',
+          reason: updates.callbackReminder ? `Scheduled callback for ${updates.callbackReminder}` : 'Cleared callback reminder',
+          metadata: {
+            previousCallbackReminder: lead.callbackReminder ?? null,
+            newCallbackReminder: updates.callbackReminder
+          },
+          tx
+        });
+      }
+
+      if (!reassignmentMeta && !stageChanged && !callbackChanged) {
+        await auditService.logCritical({
+          eventType: AuditEvents.LEAD_UPDATED,
+          outcome: AuditOutcomes.SUCCESS,
+          securityContext: req.securityContext!,
+          resourceType: 'Lead',
+          resourceId: id,
+          action: 'LEAD_UPDATED',
+          metadata: {
+            changedFields: Object.keys(updates).filter((k) => k !== 'updatedAt')
+          },
+          tx
+        });
+      }
+
+      return updated;
+    });
+
+    res.json(updatedLead);
   });
 
-  // Lead deletion gated by DELETE permission and approval workflow
+  // Lead deletion gated by DELETE permission, tenant boundary, and transactional critical audit
   targetApp.delete('/api/leads/:id', async (req, res) => {
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
+
     const { id } = req.params;
     if (!(await can(req.securityContext!, 'leads:delete'))) {
       adapterLogAudit(req, 'ACCESS_DENIED', `Denied delete lead ${id}`, req.user, getClientIp(req), { actionType: 'DELETE_LEAD' });
-      return res.status(403).json({ error: 'Forbidden: Lacks leads:delete permission.' });
+      return res.status(403).json({ error: 'Forbidden: Lacks leads:delete permission.', code: 'FORBIDDEN' });
     }
 
     const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, id)).limit(1);
     if (!leads.length) return res.status(404).json({ error: 'Lead not found' });
     const lead = leads[0];
 
-    if (!(await can(req.securityContext!, 'leads:delete', { teamId: lead.teamId || '', ownerId: lead.assignedRepId || '' }))) {
-      adapterLogAudit(req, 'ACCESS_DENIED', `Denied delete lead ${id}`, req.user, getClientIp(req), { actionType: 'DELETE_LEAD' });
-      return res.status(403).json({ error: 'Forbidden' });
+    if (lead.tenantId !== tenantId) {
+      adapterLogAudit(req, 'CROSS_TENANT_ACCESS_ATTEMPT', `Denied cross-tenant delete on lead ${id}`, req.user, getClientIp(req), { severity: 'HIGH' });
+      return res.status(403).json({ error: 'Forbidden: Cannot delete lead from another organization.', code: 'FORBIDDEN' });
     }
 
-    await db.delete(schema.leads).where(eq(schema.leads.id, id));
-    adapterLogAudit(req, 'LEAD_DELETED', `Deleted lead ${id}`, req.user, getClientIp(req));
+    if (!(await can(req.securityContext!, 'leads:delete', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
+      adapterLogAudit(req, 'ACCESS_DENIED', `Denied delete lead ${id}`, req.user, getClientIp(req), { actionType: 'DELETE_LEAD' });
+      return res.status(403).json({ error: 'Forbidden', code: 'FORBIDDEN' });
+    }
+
+    await db.transaction(async (tx) => {
+      await leadRepository.delete(id, tenantId, tx);
+      await auditService.logCritical({
+        eventType: AuditEvents.LEAD_DELETED,
+        outcome: AuditOutcomes.SUCCESS,
+        securityContext: req.securityContext!,
+        resourceType: 'Lead',
+        resourceId: id,
+        action: 'LEAD_DELETED',
+        metadata: { deletedLeadName: lead.name, previousStage: lead.stage },
+        tx
+      });
+    });
+
     res.json({ success: true, message: 'Lead deleted permanently.' });
   });
 
-  // Bulk import leads from CSV (gated by EDIT authorization, rate limit, batch limit, and duplicate guard)
+  // Bulk import leads from CSV (gated by leads:import authorization, rate limit, batch limit, duplicate guard, Redis queue)
   targetApp.post(
     '/api/leads/import',
     rateLimiters.duplicateSubmissionGuard('import'),
     rateLimiters.leadImport,
     rateLimiters.enforceImportBatchLimit,
     async (req, res) => {
-    if (!(await can(req.securityContext!, 'leads:import' as any))) {
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
+
+    if (!(await can(req.securityContext!, 'leads:import'))) {
       adapterLogAudit(req, 'ACCESS_DENIED', `Denied lead CSV import for ${req.user!.name}`, req.user, getClientIp(req), { actionType: 'REASSIGN' });
       return res.status(403).json({
         error: `Forbidden: Current role '${req.user!.role}' lacks permission to import leads.`,
@@ -1060,17 +1592,17 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     const { leads: rawLeads } = req.body;
     if (!Array.isArray(rawLeads) || rawLeads.length === 0) {
-      return res.status(400).json({ error: 'No valid leads provided for import' });
+      return res.status(400).json({ error: 'No valid leads provided for import', code: 'VALIDATION_ERROR' });
     }
 
-    // Queue the background job
-    const job = await enqueueJob('IMPORT_LEADS', req.securityContext!, { rawLeads });
+    // Queue background job using exact ImportLeadsPayload shape `{ leads }`
+    const job = await enqueueJob('IMPORT_LEADS', req.securityContext!, { leads: rawLeads });
 
     adapterLogAudit(req, 'CSV_BULK_IMPORT_QUEUED', `Queued import job for ${rawLeads.length} leads.`, req.user, getClientIp(req), {
       actionType: 'EDIT',
       metadata: { jobId: job.id, count: rawLeads.length }
     });
-    
+
     res.status(202).json({
       message: 'Import job queued successfully',
       jobId: job.id,
@@ -1079,27 +1611,63 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     });
   });
 
-  // Bulk edit (gated by EDIT & REASSIGN authorizations, restricted to Team Lead and Admin roles)
+  // Bulk edit (gated by policy + stage/assignee pre-validation + Redis queue)
   targetApp.post(
     '/api/leads/bulk-update',
     rateLimiters.duplicateSubmissionGuard('bulk_update'),
     rateLimiters.bulkUpdate,
     async (req, res) => {
-    if (req.user!.role === 'telecaller' || (req.user!.role as any) === 'Rep') {
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
+
+    if (normalizeRoleName(req.user!.role) === 'telecaller' || !(await can(req.securityContext!, 'leads:update'))) {
       adapterLogAudit(req, 'ACCESS_DENIED', `Denied bulk-update for ${req.user!.name}`, req.user, getClientIp(req), { actionType: 'EDIT' });
       return res.status(403).json({
-        error: 'Forbidden: Bulk updates are restricted to Team Lead and Admin roles.',
+        error: 'Forbidden: Bulk updates are restricted to authorized Team Lead and Admin roles.',
         code: 'FORBIDDEN'
       });
     }
 
     const { leadIds, stage, assignedRepId } = req.body;
-    if (!Array.isArray(leadIds) || leadIds.length === 0) {
-      return res.status(400).json({ error: 'leadIds array is required' });
+    if (!Array.isArray(leadIds) || leadIds.length === 0 || leadIds.length > 500) {
+      return res.status(400).json({ error: 'leadIds must be a non-empty array of at most 500 lead IDs.', code: 'VALIDATION_ERROR' });
+    }
+    if (!stage && !assignedRepId) {
+      return res.status(400).json({ error: 'At least one of stage or assignedRepId is required.', code: 'VALIDATION_ERROR' });
     }
 
-    // Queue the background job
-    const job = await enqueueJob('BULK_UPDATE_LEADS', req.securityContext!, { leadIds, stage, assignedRepId });
+    if (stage) {
+      const stageValid = await tenantConfigService.isValidStageForTenant(tenantId, String(stage).trim());
+      if (!stageValid) {
+        return res.status(400).json({ error: `Invalid pipeline stage "${stage}" for this organization.`, code: 'INVALID_STAGE' });
+      }
+    }
+
+    if (assignedRepId) {
+      if (!(await can(req.securityContext!, 'leads:reassign'))) {
+        return res.status(403).json({ error: 'Forbidden: Lacks leads:reassign permission.', code: 'FORBIDDEN' });
+      }
+      const repRows = await db
+        .select()
+        .from(schema.users)
+        .where(and(eq(schema.users.id, String(assignedRepId)), eq(schema.users.tenantId, tenantId)))
+        .limit(1);
+      if (!repRows.length) {
+        return res.status(400).json({ error: 'Target representative not found in this organization.', code: 'INVALID_ASSIGNEE' });
+      }
+      if (!(await canManageAssignee(req.securityContext!, repRows[0]))) {
+        return res.status(403).json({ error: 'Forbidden: Target representative is outside your managed scope.', code: 'FORBIDDEN' });
+      }
+    }
+
+    // Queue the background job (fails truthfully with 503 if Redis/BullMQ unavailable)
+    const job = await enqueueJob('BULK_UPDATE_LEADS', req.securityContext!, {
+      leadIds,
+      stage: stage ? String(stage).trim() : undefined,
+      assignedRepId: assignedRepId ? String(assignedRepId) : undefined
+    });
 
     adapterLogAudit(req, 'BULK_LEAD_UPDATE_QUEUED', `Queued bulk update job for ${leadIds.length} leads.`, req.user, getClientIp(req), {
       actionType: assignedRepId ? 'REASSIGN' : 'EDIT',
@@ -1116,17 +1684,34 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   // 6. Calls APIs
   targetApp.get('/api/calls', async (req, res) => {
-    const tenantId = req.securityContext!.tenantId;
-    if (!tenantId && !req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Tenant context required' });
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
 
     const requestedRepId = req.query.repId as string | undefined;
     const requestedLeadId = req.query.leadId as string | undefined;
 
-    const conditions = [];
-    if (tenantId) conditions.push(eq(schema.calls.tenantId, tenantId));
-    if (requestedLeadId) conditions.push(eq(schema.calls.leadId, requestedLeadId));
-    
     const scope = await getScope(req.securityContext!);
+    if (scope === 'DENY') {
+      return res.json([]);
+    }
+
+    // If querying calls for a specific lead, verify lead belongs to tenant and caller can read that lead
+    if (requestedLeadId) {
+      const leadRows = await db.select().from(schema.leads).where(eq(schema.leads.id, requestedLeadId)).limit(1);
+      const targetLead = leadRows[0];
+      if (!targetLead || targetLead.tenantId !== tenantId) {
+        return res.status(403).json({ error: 'Forbidden: Cannot access calls for this lead.', code: 'FORBIDDEN' });
+      }
+      if (!(await can(req.securityContext!, 'leads:read', { tenantId: targetLead.tenantId || undefined, teamId: targetLead.teamId ?? '', ownerId: targetLead.assignedRepId }))) {
+        return res.status(403).json({ error: 'Forbidden: Cannot access calls for this lead.', code: 'FORBIDDEN' });
+      }
+    }
+
+    const conditions = [eq(schema.calls.tenantId, tenantId)];
+    if (requestedLeadId) conditions.push(eq(schema.calls.leadId, requestedLeadId));
+
     if (scope === 'SELF') {
       if (requestedRepId && requestedRepId !== req.securityContext!.actorUserId) {
         return res.status(403).json({
@@ -1134,13 +1719,17 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
           code: 'FORBIDDEN'
         });
       }
-      conditions.push(eq(schema.calls.repId, req.securityContext!.actorUserId));
-    } else if (scope === 'TEAM' && req.securityContext!.actorTeamId) {
+      if (!requestedLeadId) {
+        conditions.push(eq(schema.calls.repId, req.securityContext!.actorUserId));
+      }
+    } else if (scope === 'TEAM') {
+      if (!req.securityContext!.actorTeamId) return res.json([]);
       if (requestedRepId) {
         conditions.push(eq(schema.calls.repId, requestedRepId));
       }
       conditions.push(eq(schema.calls.teamId, req.securityContext!.actorTeamId));
-    } else if (scope === 'ALL_TEAMS' && req.securityContext!.actorManagesTeamIds?.length) {
+    } else if (scope === 'ALL_TEAMS') {
+      if (!req.securityContext!.actorManagesTeamIds?.length) return res.json([]);
       if (requestedRepId) {
         conditions.push(eq(schema.calls.repId, requestedRepId));
       }
@@ -1148,25 +1737,92 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     } else if (requestedRepId) {
       conditions.push(eq(schema.calls.repId, requestedRepId));
     }
-    
-    const calls = await db.select().from(schema.calls).where(conditions.length ? and(...conditions) : undefined).orderBy(desc(schema.calls.timestamp)).limit(100);
+
+    const calls = await db.select().from(schema.calls).where(and(...conditions)).orderBy(desc(schema.calls.timestamp)).limit(200);
     res.json(calls);
   });
 
+  const ALLOWED_CALL_OUTCOMES = new Set([
+    'Interested',
+    'Follow-up',
+    'Not interested',
+    'Converted',
+    'Connected',
+    'No Answer',
+    'Busy',
+    'Callback Requested',
+    'Callback Scheduled',
+    'Call Back Later',
+    'Wrong Number',
+    'Voicemail'
+  ]);
+
   targetApp.post('/api/calls', async (req, res) => {
-    const { leadId, disposition, duration, notes, timestamp } = req.body;
-    if (!leadId) return res.status(400).json({ error: 'Lead ID required' });
-    
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
+
+    const { leadId, outcome, disposition, duration, notes, timestamp, callbackReminder } = req.body;
+    if (!leadId || typeof leadId !== 'string') {
+      return res.status(400).json({ error: 'Lead ID required', code: 'VALIDATION_ERROR' });
+    }
+
+    const resolvedOutcome = String(outcome || disposition || 'Connected').trim();
+    if (!ALLOWED_CALL_OUTCOMES.has(resolvedOutcome)) {
+      return res.status(400).json({
+        error: `Invalid call disposition/outcome "${resolvedOutcome}".`,
+        code: 'VALIDATION_ERROR'
+      });
+    }
+
+    const parsedDuration = duration === undefined || duration === null ? 0 : Number(duration);
+    if (!Number.isFinite(parsedDuration) || parsedDuration < 0 || parsedDuration > 86400) {
+      return res.status(400).json({ error: 'Call duration must be between 0 and 86400 seconds.', code: 'VALIDATION_ERROR' });
+    }
+
+    let callTimestamp = new Date().toISOString();
+    if (timestamp !== undefined && timestamp !== null && String(timestamp).trim() !== '') {
+      const parsedTs = Date.parse(String(timestamp));
+      if (Number.isNaN(parsedTs)) {
+        return res.status(400).json({ error: 'Invalid call timestamp.', code: 'VALIDATION_ERROR' });
+      }
+      callTimestamp = new Date(parsedTs).toISOString();
+    }
+
+    let nextCallbackReminder: string | null | undefined = undefined;
+    if (callbackReminder !== undefined) {
+      if (callbackReminder === null || String(callbackReminder).trim() === '') {
+        nextCallbackReminder = null;
+      } else {
+        const parsedCb = Date.parse(String(callbackReminder));
+        if (Number.isNaN(parsedCb)) {
+          return res.status(400).json({ error: 'Invalid callbackReminder timestamp.', code: 'VALIDATION_ERROR' });
+        }
+        nextCallbackReminder = new Date(parsedCb).toISOString();
+      }
+    }
+
     const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, leadId)).limit(1);
     if (!leads.length) return res.status(404).json({ error: 'Lead not found' });
     const lead = leads[0];
+
+    if (lead.tenantId !== tenantId) {
+      adapterLogAudit(req, 'CROSS_TENANT_ACCESS_ATTEMPT', `Denied cross-tenant call logging for lead ${leadId}`, req.user, getClientIp(req), { severity: 'HIGH' });
+      return res.status(403).json({ error: 'Forbidden: Lead belongs to another tenant.', code: 'FORBIDDEN' });
+    }
+
+    if (!(await can(req.securityContext!, 'calls:create', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
+      adapterLogAudit(req, 'ACCESS_DENIED', `Denied call logging for lead ${leadId}`, req.user, getClientIp(req), { actionType: 'CALL_CREATE' });
+      return res.status(403).json({ error: 'Forbidden: You are not authorized to log calls for this lead.', code: 'FORBIDDEN' });
+    }
 
     const compliance = await complianceService.checkLeadCompliance(
       lead as any,
       'Call',
       req.securityContext!,
-      req.securityContext?.tenantId || lead.tenantId || 'tenant-apex',
-      { timestamp: timestamp ? new Date(timestamp) : new Date() }
+      tenantId,
+      { timestamp: new Date(callTimestamp) }
     );
     if (!compliance.allowed) {
       return res.status(compliance.statusCode || 403).json({
@@ -1176,71 +1832,134 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       });
     }
 
+    const cleanNotes = typeof notes === 'string' ? notes.trim().slice(0, 2000) : '';
+    const complianceFlags: string[] = [];
+    if (cleanNotes.length > 0 && /(credit card|ssn|social security|password)/i.test(cleanNotes)) {
+      complianceFlags.push('PII_DETECTED');
+      adapterLogAudit(req, 'COMPLIANCE_VIOLATION', `PII detected in call notes for ${leadId}`, req.user, getClientIp(req), { severity: 'HIGH' });
+    }
+
     const newCall = {
-      id: `call-${Date.now()}`,
-      tenantId: req.securityContext!.tenantId || null,
+      id: `call-${crypto.randomUUID()}`,
+      tenantId,
       leadId,
+      leadName: lead.name,
+      leadPhone: lead.phone,
       repId: req.user!.id,
       repName: req.user!.name,
-      teamId: req.user!.teamId || null,
-      outcome: disposition || 'Connected',
-      duration: duration || 0,
-      timestamp: timestamp || new Date().toISOString(),
-      notes: notes || '',
-      complianceFlags: []
+      teamId: lead.teamId || req.user!.teamId || null,
+      outcome: resolvedOutcome,
+      duration: Math.floor(parsedDuration),
+      timestamp: callTimestamp,
+      notes: cleanNotes,
+      complianceFlags
     };
 
-    if (newCall.notes.length > 0) {
-      if (/(credit card|ssn|social security|password)/i.test(newCall.notes)) {
-         newCall.complianceFlags.push('PII_DETECTED');
-         adapterLogAudit(req, 'COMPLIANCE_VIOLATION', `PII detected in call notes for ${leadId}`, req.user, getClientIp(req), { severity: 'HIGH' });
+    const { insertedCall, updatedLead } = await db.transaction(async (tx) => {
+      const [callRow] = await tx.insert(schema.calls).values(newCall as any).returning();
+
+      const leadUpdate: Record<string, any> = {
+        lastContactDate: newCall.timestamp,
+        updatedAt: new Date().toISOString(),
+        version: sql`COALESCE(${schema.leads.version}, 1) + 1`
+      };
+      if (nextCallbackReminder !== undefined) {
+        leadUpdate.callbackReminder = nextCallbackReminder;
       }
-    }
-    
-    await db.insert(schema.calls).values(newCall as any);
-    await db.update(schema.leads).set({ lastContactDate: newCall.timestamp }).where(eq(schema.leads.id, leadId));
-    
-    adapterLogAudit(req, 'CALL_LOGGED', `Logged call for lead ${leadId}`, req.user, getClientIp(req));
-    res.json(newCall);
+
+      const [leadRow] = await tx
+        .update(schema.leads)
+        .set(leadUpdate)
+        .where(and(eq(schema.leads.id, leadId), eq(schema.leads.tenantId, tenantId)))
+        .returning();
+
+      await auditService.logCritical({
+        eventType: AuditEvents.CALL_CREATED,
+        outcome: AuditOutcomes.SUCCESS,
+        securityContext: req.securityContext!,
+        resourceType: 'Lead',
+        resourceId: leadId,
+        action: 'CALL_LOGGED',
+        reason: `Logged ${newCall.outcome} call (${newCall.duration}s)`,
+        metadata: {
+          callId: callRow.id,
+          outcome: callRow.outcome,
+          duration: callRow.duration,
+          callbackUpdated: nextCallbackReminder !== undefined
+        },
+        tx
+      });
+
+      return { insertedCall: callRow, updatedLead: leadRow };
+    });
+
+    res.json({
+      ...insertedCall,
+      call: insertedCall,
+      lead: updatedLead
+    });
   });
 
   // 7. WhatsApp Messaging APIs
   targetApp.get('/api/messages', async (req, res) => {
-    const tenantId = req.securityContext!.tenantId;
-    if (!tenantId && !req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Tenant context required' });
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
 
     const requestedLeadId = req.query.leadId as string | undefined;
 
-    const conditions = [];
-    if (tenantId) conditions.push(eq(schema.messages.tenantId, tenantId));
-    if (requestedLeadId) conditions.push(eq(schema.messages.leadId, requestedLeadId));
-    
     const scope = await getScope(req.securityContext!);
-    if (scope === 'TEAM' && req.securityContext!.actorTeamId) {
+    if (scope === 'DENY') return res.json([]);
+
+    if (requestedLeadId) {
+      const leadRows = await db.select().from(schema.leads).where(eq(schema.leads.id, requestedLeadId)).limit(1);
+      const targetLead = leadRows[0];
+      if (!targetLead || targetLead.tenantId !== tenantId) {
+        return res.status(403).json({ error: 'Forbidden: Cannot access messages for this lead.', code: 'FORBIDDEN' });
+      }
+      if (!(await can(req.securityContext!, 'leads:read', { tenantId: targetLead.tenantId || undefined, teamId: targetLead.teamId ?? '', ownerId: targetLead.assignedRepId }))) {
+        return res.status(403).json({ error: 'Forbidden: Cannot access messages for this lead.', code: 'FORBIDDEN' });
+      }
+    }
+
+    const conditions = [eq(schema.messages.tenantId, tenantId)];
+    if (requestedLeadId) conditions.push(eq(schema.messages.leadId, requestedLeadId));
+
+    if (scope === 'TEAM') {
+      if (!req.securityContext!.actorTeamId) return res.json([]);
       conditions.push(eq(schema.messages.teamId, req.securityContext!.actorTeamId));
-    } else if (scope === 'ALL_TEAMS' && req.securityContext!.actorManagesTeamIds?.length) {
+    } else if (scope === 'ALL_TEAMS') {
+      if (!req.securityContext!.actorManagesTeamIds?.length) return res.json([]);
       conditions.push(inArray(schema.messages.teamId, req.securityContext!.actorManagesTeamIds));
-    } else if (scope === 'SELF') {
+    } else if (scope === 'SELF' && !requestedLeadId) {
       conditions.push(eq(schema.messages.repId, req.securityContext!.actorUserId));
     }
 
-    const msgs = await db.select().from(schema.messages).where(conditions.length ? and(...conditions) : undefined).orderBy(desc(schema.messages.timestamp)).limit(100);
+    const msgs = await db.select().from(schema.messages).where(and(...conditions)).orderBy(desc(schema.messages.timestamp)).limit(200);
     res.json(msgs);
   });
 
   targetApp.get('/api/messages/health', async (req, res) => {
     const tenantId = req.securityContext?.tenantId;
-    if (!tenantId && !req.securityContext?.isPlatformStaff) {
-      return res.status(403).json({ error: 'Tenant context required' });
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
 
-    const conditions = [eq(schema.messages.direction, 'outbound')];
-    if (tenantId) conditions.push(eq(schema.messages.tenantId, tenantId));
-
     const scope = await getScope(req.securityContext!);
-    if (scope === 'TEAM' && req.securityContext!.actorTeamId) {
+    if (scope === 'DENY') {
+      return res.json({ totalOutbound: 0, delivered: 0, queued: 0, retrying: 0, failed: 0, deliveryRate: 100 });
+    }
+
+    const conditions = [eq(schema.messages.direction, 'outbound'), eq(schema.messages.tenantId, tenantId)];
+
+    if (scope === 'TEAM') {
+      if (!req.securityContext!.actorTeamId) {
+        return res.json({ totalOutbound: 0, delivered: 0, queued: 0, retrying: 0, failed: 0, deliveryRate: 100 });
+      }
       conditions.push(eq(schema.messages.teamId, req.securityContext!.actorTeamId));
-    } else if (scope === 'ALL_TEAMS' && req.securityContext!.actorManagesTeamIds?.length) {
+    } else if (scope === 'ALL_TEAMS') {
+      if (!req.securityContext!.actorManagesTeamIds?.length) {
+        return res.json({ totalOutbound: 0, delivered: 0, queued: 0, retrying: 0, failed: 0, deliveryRate: 100 });
+      }
       conditions.push(inArray(schema.messages.teamId, req.securityContext!.actorManagesTeamIds));
     } else if (scope === 'SELF') {
       conditions.push(eq(schema.messages.repId, req.securityContext!.actorUserId));
@@ -1291,6 +2010,9 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     rateLimiters.messageSending,
     rateLimiters.messageRecipient,
     async (req, res) => {
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+
     const { leadId, text, channel, direction = 'outbound', overrideCompliance } = req.body;
     if (!leadId || !text) return res.status(400).json({ error: 'Lead ID and text required' });
 
@@ -1298,9 +2020,12 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!leads.length) return res.status(404).json({ error: 'Lead not found' });
     const lead = leads[0];
 
-    const tenantId = req.securityContext?.tenantId;
-    if (lead.tenantId && tenantId && lead.tenantId !== tenantId && !req.securityContext?.isPlatformStaff) {
+    if (lead.tenantId !== tenantId) {
       return res.status(403).json({ error: 'Forbidden: Lead belongs to another tenant', code: 'FORBIDDEN' });
+    }
+
+    if (!(await can(req.securityContext!, 'messages:create', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
+      return res.status(403).json({ error: 'Forbidden: Not authorized to message this lead.', code: 'FORBIDDEN' });
     }
 
     if (direction === 'outbound') {
@@ -1617,9 +2342,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     res.json({ ...ticket, ...updates, replies: repliesData });
   });
 
-  // 10. Reports & Analytics
+  // 10. Reports & Analytics (strictly tenant-scoped & awaited)
   targetApp.get('/api/reports', async (req, res) => {
-    const stats = calculateReports();
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
+    const stats = await calculateReports(tenantId);
     res.json(stats);
   });
 
@@ -1686,89 +2415,82 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     return res.json({ success: true, message: 'Database reset completed' });
   });
 
-  // 14. Settings APIs (Custom Fields, Role Permissions, Pipeline, Auto-Assignment)
+  // 14. Tenant-Scoped Settings APIs (Custom Fields, Role Permissions, Pipeline Stages)
   targetApp.get('/api/settings', async (req, res) => {
-    const tenantId = req.securityContext!.tenantId;
-    if (!tenantId && !req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Tenant context required' });
-
-    let role = req.user?.role as string;
-    if (role === 'Admin') role = 'owner';
-    const isAdmin = ['owner', 'it', 'cto'].includes(role) || Boolean(req.securityContext?.isPlatformStaff);
-
-    const settingsData = await db.select().from(schema.tenantSettings).where(eq(schema.tenantSettings.tenantId, tenantId)).limit(1);
-    const existing = (settingsData[0]?.settings as any) || {};
-
-    const customFields = await db.select().from(schema.customFields);
-    const pipelineStages = await db.select().from(schema.pipelineStages);
-    let rolePerms: any[] = [];
-    if (isAdmin) {
-      rolePerms = await db.select().from(schema.rolePermissions);
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
 
+    const canManageSettings = await can(req.securityContext!, 'MANAGE_POLICY');
+    const [customFields, pipelineStages, rolePermissions] = await Promise.all([
+      tenantConfigService.getCustomFields(tenantId),
+      tenantConfigService.getPipelineStages(tenantId),
+      canManageSettings ? tenantConfigService.getEffectiveRolePermissions(tenantId) : Promise.resolve([])
+    ]);
+
     res.json({
-      customFields: existing.customFields || customFields,
-      rolePermissions: isAdmin ? (existing.rolePermissions || rolePerms) : [],
-      pipelineStages: existing.pipelineStages || pipelineStages,
-      autoAssignmentEnabled: existing.autoAssignmentEnabled ?? true,
-      canManageSettings: isAdmin,
-      ...existing
+      customFields,
+      pipelineStages,
+      rolePermissions: canManageSettings ? rolePermissions : [],
+      autoAssignmentEnabled: false,
+      autoAssignmentSupported: false,
+      canManageSettings
     });
   });
 
   targetApp.put('/api/settings/fields', async (req, res) => {
-    let role = req.user?.role as string;
-    if (role === 'Admin') role = 'owner';
-    if (role !== 'owner' && role !== 'it' && role !== 'cto') {
-      return res.status(403).json({ error: 'Forbidden: Admin role required' });
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
-    const { customFields } = req.body;
-    if (Array.isArray(customFields)) {
-      await db.delete(schema.customFields);
-      for (const cf of customFields) {
-        if (cf.name) {
-          await db.insert(schema.customFields).values({
-            id: cf.id || `cf-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-            name: cf.name,
-            type: cf.type || 'text',
-            options: cf.options || [],
-            required: Boolean(cf.required)
-          });
-        }
-      }
+    if (!(await can(req.securityContext!, 'MANAGE_POLICY'))) {
+      adapterLogAudit(req, 'ACCESS_DENIED', 'Denied update to tenant custom fields', req.user, getClientIp(req), { actionType: 'MANAGE_POLICY' });
+      return res.status(403).json({ error: 'Forbidden: Admin role required', code: 'FORBIDDEN' });
     }
-    res.json({ success: true, customFields: customFields || [] });
+    const saved = await tenantConfigService.saveCustomFields(tenantId, req.body.customFields, req.securityContext!);
+    res.json({ success: true, customFields: saved });
   });
 
   targetApp.put('/api/settings/roles', async (req, res) => {
-    if (req.user!.role !== 'owner' && req.user!.role !== 'it' && req.user!.role !== 'cto') {
-      return res.status(403).json({ error: 'Forbidden' });
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
-    const { rolePermissions: updatedRoles } = req.body;
-    if (Array.isArray(updatedRoles)) {
-      for (const rp of updatedRoles) {
-        if (rp.role) {
-          await db.delete(schema.rolePermissions).where(eq(schema.rolePermissions.role, rp.role));
-          await db.insert(schema.rolePermissions).values({
-            role: rp.role,
-            scope: rp.scope || 'SELF',
-            actions: rp.actions || (rp as any).permissions || [],
-            requiresApproval: rp.requiresApproval || [],
-            canViewAllLeads: Boolean(rp.canViewAllLeads),
-            canExportData: Boolean(rp.canExportData),
-            canManageTemplates: Boolean(rp.canManageTemplates)
-          });
-        }
-      }
+    if (!(await can(req.securityContext!, 'MANAGE_POLICY'))) {
+      adapterLogAudit(req, 'ACCESS_DENIED', 'Denied update to tenant role permissions', req.user, getClientIp(req), { actionType: 'MANAGE_POLICY' });
+      return res.status(403).json({ error: 'Forbidden: Admin role required', code: 'FORBIDDEN' });
     }
-    res.json({ success: true, rolePermissions: updatedRoles });
+    const saved = await tenantConfigService.saveRolePermissions(tenantId, req.body.rolePermissions, req.securityContext!);
+    res.json({ success: true, rolePermissions: saved });
   });
 
   targetApp.put('/api/settings/pipeline', async (req, res) => {
-    res.status(400).json({ error: 'Not implemented in v2' });
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
+    if (!(await can(req.securityContext!, 'MANAGE_POLICY'))) {
+      adapterLogAudit(req, 'ACCESS_DENIED', 'Denied update to tenant pipeline stages', req.user, getClientIp(req), { actionType: 'MANAGE_POLICY' });
+      return res.status(403).json({ error: 'Forbidden: Admin role required', code: 'FORBIDDEN' });
+    }
+    const stagesPayload = req.body.pipelineStages ?? req.body.stages;
+    const saved = await tenantConfigService.savePipelineStages(tenantId, stagesPayload, req.securityContext!);
+    res.json({ success: true, pipelineStages: saved });
   });
 
   targetApp.put('/api/settings/auto-assignment', async (req, res) => {
-    res.status(400).json({ error: 'Not implemented in v2' });
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
+    if (!(await can(req.securityContext!, 'MANAGE_POLICY'))) {
+      return res.status(403).json({ error: 'Forbidden: Admin role required', code: 'FORBIDDEN' });
+    }
+    return res.status(501).json({
+      error: 'Automatic lead assignment is not enabled in this release. Manual lead assignment is active.',
+      code: 'AUTO_ASSIGNMENT_UNSUPPORTED'
+    });
   });
 
   // 15. Audio Transcription API via aiService
@@ -1957,14 +2679,31 @@ async function startServer() {
     });
   }
 
-  let serverPort = 3000;
+  let serverPort = parseInt(process.env.PORT || '', 10) || 3000;
   const portArgIdx = process.argv.indexOf('--port');
   if (portArgIdx !== -1 && process.argv[portArgIdx + 1]) {
     serverPort = parseInt(process.argv[portArgIdx + 1], 10) || serverPort;
   }
-  app.listen(serverPort, '0.0.0.0', () => {
+  const httpServer = app.listen(serverPort, '0.0.0.0', () => {
     console.log(`[INIT] Server running on http://0.0.0.0:${serverPort}`);
   });
+
+  let shuttingDown = false;
+  const gracefulShutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[SHUTDOWN] Received ${signal}; closing server and database connections...`);
+    httpServer.close(() => {});
+    try {
+      await closeDatabaseConnections();
+    } catch (err) {
+      console.error('[SHUTDOWN] Error closing database connections:', err);
+    }
+    process.exit(0);
+  };
+
+  process.once('SIGTERM', () => { void gracefulShutdown('SIGTERM'); });
+  process.once('SIGINT', () => { void gracefulShutdown('SIGINT'); });
 }
 
 if (process.env.DIALPULSE_NO_AUTOSTART !== 'true') {

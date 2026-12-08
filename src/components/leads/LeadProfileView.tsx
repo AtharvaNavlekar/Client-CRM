@@ -29,14 +29,17 @@ import {
   ChevronRight,
   Info
 } from 'lucide-react';
-import { Lead, LeadStage, Call, Message, User, FatigueStatus, PreferredChannel } from '../../types';
+import { Lead, LeadStage, Call, Message, User, AuditLog, CustomField, PipelineStageConfig } from '../../types';
 import { api } from '../../services/api';
 import { MaterialDropdown } from '../common/MaterialDropdown';
+import { usePolicy } from '../../context/AuthContext';
 
 export interface LeadProfileViewProps {
   leadId: string;
   initialLead?: Lead | null;
   users: User[];
+  pipelineStages?: PipelineStageConfig[];
+  customFields?: CustomField[];
   onBack: () => void;
   onStartCall: (lead: Lead) => void;
   onOpenWhatsApp: (lead: Lead) => void;
@@ -45,12 +48,21 @@ export interface LeadProfileViewProps {
   onAssignRep?: (leadId: string, repId: string) => void;
 }
 
-const STAGES: LeadStage[] = ['New', 'Contacted', 'Follow-up', 'Negotiation', 'Won', 'Lost'];
+const DEFAULT_STAGES: PipelineStageConfig[] = [
+  { id: 'New', title: 'New', order: 1, color: 'text-sky-700', dotBg: 'bg-sky-500' },
+  { id: 'Contacted', title: 'Contacted', order: 2, color: 'text-indigo-700', dotBg: 'bg-indigo-500' },
+  { id: 'Follow-up', title: 'Follow-up', order: 3, color: 'text-amber-700', dotBg: 'bg-amber-500' },
+  { id: 'Negotiation', title: 'Negotiation', order: 4, color: 'text-purple-700', dotBg: 'bg-purple-500' },
+  { id: 'Won', title: 'Won', order: 5, color: 'text-emerald-700', dotBg: 'bg-emerald-500' },
+  { id: 'Lost', title: 'Lost', order: 6, color: 'text-rose-700', dotBg: 'bg-rose-500' }
+];
 
 export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
   leadId,
   initialLead,
   users,
+  pipelineStages = [],
+  customFields = [],
   onBack,
   onStartCall,
   onOpenWhatsApp,
@@ -58,6 +70,14 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
   onUpdateStage,
   onAssignRep
 }) => {
+  const { can } = usePolicy();
+  const canReassign = can('leads:reassign');
+
+  const effectiveStages = useMemo(() => {
+    const base = pipelineStages.length > 0 ? [...pipelineStages].sort((a, b) => a.order - b.order) : DEFAULT_STAGES;
+    return base;
+  }, [pipelineStages]);
+
   const [lead, setLead] = useState<Lead | null>(initialLead || null);
   const [isLoadingLead, setIsLoadingLead] = useState<boolean>(!initialLead);
   const [leadFetchError, setLeadFetchError] = useState<string | null>(null);
@@ -69,8 +89,9 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
   // Activity Timeline State
   const [calls, setCalls] = useState<Call[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [auditHistory, setAuditHistory] = useState<AuditLog[]>([]);
   const [isLoadingActivity, setIsLoadingActivity] = useState<boolean>(false);
-  const [activityFilter, setActivityFilter] = useState<'all' | 'calls' | 'messages'>('all');
+  const [activityFilter, setActivityFilter] = useState<'all' | 'calls' | 'messages' | 'events'>('all');
 
   // Notes state
   const [notesInput, setNotesInput] = useState<string>(initialLead?.notes || '');
@@ -86,6 +107,12 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
   const [reminderFeedback, setReminderFeedback] = useState<string | null>(null);
   const [reminderError, setReminderError] = useState<string | null>(null);
 
+  // Custom fields editing state
+  const [customFieldDraft, setCustomFieldDraft] = useState<Record<string, any>>(initialLead?.customFields || {});
+  const [isSavingCustomFields, setIsSavingCustomFields] = useState<boolean>(false);
+  const [customFieldsFeedback, setCustomFieldsFeedback] = useState<string | null>(null);
+  const [customFieldsError, setCustomFieldsError] = useState<string | null>(null);
+
   // General action error/feedback
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
@@ -98,6 +125,7 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
       const fresh = await api.getLead(leadId);
       setLead(fresh);
       setNotesInput(fresh.notes || '');
+      setCustomFieldDraft(fresh.customFields || {});
       setCallbackInput(
         fresh.callbackReminder ? new Date(fresh.callbackReminder).toISOString().slice(0, 16) : ''
       );
@@ -121,6 +149,7 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
     if (initialLead && initialLead.id === leadId) {
       setLead(initialLead);
       setNotesInput(initialLead.notes || '');
+      setCustomFieldDraft(initialLead.customFields || {});
       setCallbackInput(
         initialLead.callbackReminder ? new Date(initialLead.callbackReminder).toISOString().slice(0, 16) : ''
       );
@@ -128,16 +157,21 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
     loadFreshLead();
   }, [leadId, loadFreshLead]);
 
-  // Load Lead Activity Timeline
+  // Load Lead Activity Timeline (Calls, Audit History, Messages)
   const loadActivity = useCallback(async () => {
     if (!leadId) return;
     setIsLoadingActivity(true);
     try {
-      const [fetchedCalls, fetchedMessages] = await Promise.all([
-        api.getCalls({ leadId }),
-        api.getMessages(leadId)
+      const [activityData, fetchedMessages] = await Promise.all([
+        api.getLeadActivity(leadId).catch(async () => ({
+          leadId,
+          calls: await api.getCalls({ leadId }).catch(() => []),
+          auditHistory: []
+        })),
+        api.getMessages(leadId).catch(() => [])
       ]);
-      setCalls(fetchedCalls || []);
+      setCalls(activityData.calls || []);
+      setAuditHistory(activityData.auditHistory || []);
       setMessages(fetchedMessages || []);
     } catch (err: any) {
       console.error('Failed to load activity:', err);
@@ -165,6 +199,7 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
       onUpdateLead(updated);
       if (onUpdateStage) onUpdateStage(lead.id, newStage);
       setActionSuccess(`Stage updated to ${newStage}`);
+      loadActivity();
       setTimeout(() => setActionSuccess(null), 3000);
     } catch (err: any) {
       console.error('Failed to update stage:', err);
@@ -194,6 +229,7 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
       onUpdateLead(updated);
       if (onAssignRep) onAssignRep(lead.id, repId);
       setActionSuccess(`Reassigned to ${rep?.name || 'team member'}`);
+      loadActivity();
       setTimeout(() => setActionSuccess(null), 3000);
     } catch (err: any) {
       console.error('Failed to reassign lead:', err);
@@ -221,11 +257,13 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
       setLead(updated);
       onUpdateLead(updated);
       setNotesFeedback('Notes successfully saved.');
+      loadActivity();
       setTimeout(() => setNotesFeedback(null), 3500);
     } catch (err: any) {
       console.error('Failed to save notes:', err);
       if (err?.status === 409 || err?.data?.code === 'CONCURRENCY_CONFLICT') {
         setNotesError('Conflict: This lead was updated in another session. Please reload to review changes.');
+        loadFreshLead();
       } else {
         setNotesError(err?.message || 'Failed to persist notes to database.');
       }
@@ -255,11 +293,13 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
       } else {
         setReminderFeedback('Callback reminder scheduled successfully.');
       }
+      loadActivity();
       setTimeout(() => setReminderFeedback(null), 3500);
     } catch (err: any) {
       console.error('Failed to update callback reminder:', err);
       if (err?.status === 409 || err?.data?.code === 'CONCURRENCY_CONFLICT') {
-        setReminderError('Conflict: This lead was updated elsewhere. Please reload.');
+        setReminderError('Conflict: This lead was updated elsewhere. Refreshing data...');
+        loadFreshLead();
       } else {
         setReminderError(err?.message || 'Failed to update callback reminder.');
       }
@@ -268,12 +308,61 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
     }
   };
 
+  // Save Custom Fields handler with concurrency handling
+  const handleSaveCustomFields = async () => {
+    if (!lead || isSavingCustomFields) return;
+    setIsSavingCustomFields(true);
+    setCustomFieldsError(null);
+    setCustomFieldsFeedback(null);
+    try {
+      const payload: Record<string, any> = {};
+      for (const field of customFields) {
+        const raw = customFieldDraft[field.id];
+        if (raw === '' || raw === undefined || raw === null) {
+          payload[field.id] = null;
+        } else if (field.type === 'number') {
+          const num = Number(raw);
+          if (!Number.isFinite(num)) {
+            setCustomFieldsError(`"${field.name}" must be a valid number.`);
+            setIsSavingCustomFields(false);
+            return;
+          }
+          payload[field.id] = num;
+        } else {
+          payload[field.id] = raw;
+        }
+      }
+
+      const updated = await api.updateLead(lead.id, {
+        customFields: payload,
+        version: lead.version,
+        updatedAt: lead.updatedAt
+      });
+      setLead(updated);
+      setCustomFieldDraft(updated.customFields || {});
+      onUpdateLead(updated);
+      setCustomFieldsFeedback('Custom fields saved successfully.');
+      loadActivity();
+      setTimeout(() => setCustomFieldsFeedback(null), 3500);
+    } catch (err: any) {
+      console.error('Failed to save custom fields:', err);
+      if (err?.status === 409 || err?.data?.code === 'CONCURRENCY_CONFLICT') {
+        setCustomFieldsError('Conflict: This lead was updated elsewhere. Refreshing data...');
+        loadFreshLead();
+      } else {
+        setCustomFieldsError(err?.message || 'Failed to save custom fields.');
+      }
+    } finally {
+      setIsSavingCustomFields(false);
+    }
+  };
+
   // Unified timeline sorting
   const combinedTimeline = useMemo(() => {
     const list: Array<{
-      type: 'call' | 'message';
+      type: 'call' | 'message' | 'event';
       time: string;
-      data: Call | Message;
+      data: Call | Message | AuditLog;
     }> = [];
 
     if (activityFilter === 'all' || activityFilter === 'calls') {
@@ -282,9 +371,12 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
     if (activityFilter === 'all' || activityFilter === 'messages') {
       messages.forEach((m) => list.push({ type: 'message', time: m.timestamp, data: m }));
     }
+    if (activityFilter === 'all' || activityFilter === 'events') {
+      auditHistory.forEach((evt) => list.push({ type: 'event', time: evt.occurredAt, data: evt }));
+    }
 
     return list.sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime());
-  }, [calls, messages, activityFilter]);
+  }, [calls, messages, auditHistory, activityFilter]);
 
   // Format currency in INR
   const formatCurrency = (val?: number) => {
@@ -550,9 +642,9 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
                 onChange={(e) => handleStageChange(e.target.value as LeadStage)}
                 className="text-xs font-bold text-slate-800 dark:text-slate-200 bg-transparent border-none p-0 focus:ring-0 cursor-pointer"
               >
-                {STAGES.map((st) => (
-                  <option key={st} value={st} className="dark:bg-slate-900">
-                    {st}
+                {effectiveStages.map((st) => (
+                  <option key={st.id} value={st.id} className="dark:bg-slate-900">
+                    {st.title}
                   </option>
                 ))}
               </select>
@@ -563,18 +655,24 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
               <label htmlFor="header-rep-select" className="block text-[10px] uppercase font-bold tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
                 Assigned Rep
               </label>
-              <select
-                id="header-rep-select"
-                value={lead.assignedRepId}
-                onChange={(e) => handleRepChange(e.target.value)}
-                className="text-xs font-semibold text-slate-800 dark:text-slate-200 bg-transparent border-none p-0 focus:ring-0 cursor-pointer w-full truncate"
-              >
-                {users.map((u) => (
-                  <option key={u.id} value={u.id} className="dark:bg-slate-900">
-                    {u.name} ({u.role})
-                  </option>
-                ))}
-              </select>
+              {canReassign ? (
+                <select
+                  id="header-rep-select"
+                  value={lead.assignedRepId}
+                  onChange={(e) => handleRepChange(e.target.value)}
+                  className="text-xs font-semibold text-slate-800 dark:text-slate-200 bg-transparent border-none p-0 focus:ring-0 cursor-pointer w-full truncate"
+                >
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id} className="dark:bg-slate-900">
+                      {u.name} ({u.role})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 block truncate">
+                  {lead.assignedRepName || 'Unassigned'}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -812,7 +910,13 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
                     {combinedTimeline.slice(0, 3).map((item, idx) => (
                       <div key={idx} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-xs border border-slate-100 dark:border-slate-800">
                         <div className="flex items-center justify-between font-semibold text-slate-800 dark:text-slate-200">
-                          <span>{item.type === 'call' ? 'Phone Call' : 'WhatsApp Message'}</span>
+                          <span>
+                            {item.type === 'call'
+                              ? 'Phone Call'
+                              : item.type === 'message'
+                              ? 'WhatsApp Message'
+                              : (item.data as AuditLog).eventType.replace(/_/g, ' ')}
+                          </span>
                           <span className="text-[10px] text-slate-400">
                             {new Date(item.time).toLocaleDateString('en-IN', { month: 'short', day: 'numeric' })}
                           </span>
@@ -825,6 +929,11 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
                         {item.type === 'message' && (
                           <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
                             "{(item.data as Message).text}"
+                          </p>
+                        )}
+                        {item.type === 'event' && (
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                            {(item.data as AuditLog).reason || 'Lead record updated'}
                           </p>
                         )}
                       </div>
@@ -863,7 +972,7 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
                         : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
                     }`}
                   >
-                    All ({calls.length + messages.length})
+                    All ({calls.length + messages.length + auditHistory.length})
                   </button>
                   <button
                     type="button"
@@ -886,6 +995,17 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
                     }`}
                   >
                     WhatsApp ({messages.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActivityFilter('events')}
+                    className={`px-3 py-1 rounded-lg font-bold transition-colors ${
+                      activityFilter === 'events'
+                        ? 'bg-white dark:bg-slate-900 text-[#00695C] dark:text-teal-400 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                    }`}
+                  >
+                    History ({auditHistory.length})
                   </button>
                 </div>
 
@@ -976,7 +1096,7 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
                         </div>
                       </div>
                     );
-                  } else {
+                  } else if (item.type === 'message') {
                     const msg = item.data as Message;
                     const isOutbound = msg.direction === 'outbound';
                     return (
@@ -1009,6 +1129,37 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
 
                           <div className="mt-2 flex items-center justify-end text-[11px] text-emerald-600 dark:text-emerald-400 font-bold">
                             <span>Delivery Status: {msg.deliveryStatus}</span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  } else {
+                    const evt = item.data as AuditLog;
+                    const actorUser = users.find((u) => u.id === evt.actorUserId);
+                    return (
+                      <div key={evt.id || idx} className="relative group">
+                        <div className="absolute -left-8 top-1.5 w-7 h-7 rounded-full bg-indigo-600 text-white flex items-center justify-center text-xs shadow-xs">
+                          <History className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 shadow-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-1">
+                            <span className="font-bold text-slate-900 dark:text-slate-100">
+                              {evt.eventType.replace(/_/g, ' ')}
+                            </span>
+                            <span className="text-[11px] text-slate-400 font-mono">
+                              {new Date(evt.occurredAt).toLocaleString('en-IN', {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit'
+                              })}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-700 dark:text-slate-300">
+                            {evt.reason || `Action ${evt.action || ''} recorded`}
+                          </p>
+                          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            By: <strong className="text-slate-700 dark:text-slate-200">{actorUser?.name || evt.actorUserId}</strong> ({evt.actorRole})
                           </div>
                         </div>
                       </div>
@@ -1178,13 +1329,13 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
-                {STAGES.map((st, idx) => {
-                  const isActive = lead.stage === st;
+                {effectiveStages.map((st, idx) => {
+                  const isActive = lead.stage === st.id;
                   return (
                     <button
-                      key={st}
+                      key={st.id}
                       type="button"
-                      onClick={() => handleStageChange(st)}
+                      onClick={() => handleStageChange(st.id)}
                       className={`p-3 rounded-xl text-xs font-bold border transition-all text-center flex flex-col items-center justify-center space-y-1 ${
                         isActive
                           ? 'bg-[#00695C] text-white border-[#00695C] shadow-md ring-2 ring-[#00695C]/30'
@@ -1192,7 +1343,7 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
                       }`}
                     >
                       <span className="text-[10px] opacity-70">Step {idx + 1}</span>
-                      <span>{st}</span>
+                      <span>{st.title}</span>
                     </button>
                   );
                 })}
@@ -1205,15 +1356,23 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
                 Assigned Telecaller & Rep
               </h3>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Assigning to a new telecaller automatically inherits their team isolation scope.
+                {canReassign
+                  ? 'Assigning to a new telecaller automatically inherits their team isolation scope.'
+                  : 'Reassignment requires supervisory permissions.'}
               </p>
               <div className="max-w-md">
-                <MaterialDropdown
-                  value={lead.assignedRepId}
-                  onChange={(val) => handleRepChange(val)}
-                  variant="form"
-                  options={users.map((u) => ({ value: u.id, label: `${u.name} (${u.role})` }))}
-                />
+                {canReassign ? (
+                  <MaterialDropdown
+                    value={lead.assignedRepId}
+                    onChange={(val) => handleRepChange(val)}
+                    variant="form"
+                    options={users.map((u) => ({ value: u.id, label: `${u.name} (${u.role})` }))}
+                  />
+                ) : (
+                  <div className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    {lead.assignedRepName || 'Unassigned'}
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -1364,17 +1523,82 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
         {/* TAB 7: CUSTOM FIELDS */}
         {/* ========================================================================= */}
         {activeTab === 'custom' && (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-xs max-w-4xl mx-auto space-y-4">
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 font-heading">
-                Configured Custom Fields
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Custom tenant-specific metadata attributes stored in this lead record.
-              </p>
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-xs max-w-4xl mx-auto space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 font-heading">
+                  Configured Custom Fields
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Tenant-defined metadata fields validated and persisted with optimistic concurrency.
+                </p>
+              </div>
+              {customFields.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSaveCustomFields}
+                  disabled={isSavingCustomFields}
+                  className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#00695C] text-white hover:bg-[#004D40] disabled:opacity-50 shadow-xs"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{isSavingCustomFields ? 'Saving...' : 'Save Custom Fields'}</span>
+                </button>
+              )}
             </div>
 
-            {lead.customFields && Object.keys(lead.customFields).length > 0 ? (
+            {customFieldsError && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-300 font-semibold flex items-center space-x-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{customFieldsError}</span>
+              </div>
+            )}
+
+            {customFieldsFeedback && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300 font-semibold flex items-center space-x-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{customFieldsFeedback}</span>
+              </div>
+            )}
+
+            {customFields.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {customFields.map((field) => {
+                  const val = customFieldDraft[field.id] ?? '';
+                  return (
+                    <div key={field.id} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                      <label htmlFor={`profile-cf-${field.id}`} className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider flex items-center justify-between">
+                        <span>
+                          {field.name} {field.required ? <span className="text-rose-500">*</span> : ''}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400">{field.type}</span>
+                      </label>
+                      {field.type === 'select' ? (
+                        <select
+                          id={`profile-cf-${field.id}`}
+                          value={String(val)}
+                          onChange={(e) => setCustomFieldDraft((prev) => ({ ...prev, [field.id]: e.target.value }))}
+                          className="w-full min-h-[38px] px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C]"
+                        >
+                          <option value="">{field.required ? 'Select option...' : '— None (Clear) —'}</option>
+                          {(field.options || []).map((opt) => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          id={`profile-cf-${field.id}`}
+                          type={field.type === 'number' ? 'number' : field.type === 'date' ? 'date' : 'text'}
+                          value={val}
+                          onChange={(e) => setCustomFieldDraft((prev) => ({ ...prev, [field.id]: e.target.value }))}
+                          placeholder={`Enter ${field.name}${field.required ? '' : ' (optional)'}`}
+                          className="w-full min-h-[38px] px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C]"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : lead.customFields && Object.keys(lead.customFields).length > 0 ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {Object.entries(lead.customFields).map(([key, val]) => (
                   <div key={key} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
@@ -1395,7 +1619,7 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
               </div>
             ) : (
               <div className="py-8 text-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl text-xs text-slate-400">
-                No custom fields defined on this lead record.
+                No custom fields configured for this organization yet. Add custom fields in Settings.
               </div>
             )}
           </div>

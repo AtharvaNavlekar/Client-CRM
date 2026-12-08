@@ -11,8 +11,8 @@ import { DEFAULT_ROLE_PERMISSIONS } from '../seed/defaultRolePermissions';
 
 /**
  * Idempotent development-only database provisioner.
- * Guarantees that tenants, teams, permissions, and demo users (Rahul, Priya, Amit, Karan)
- * exist in PostgreSQL for local development and testing.
+ * Guarantees that tenants, teams, permissions, and demo users exist in PostgreSQL
+ * for local development and testing without overwriting runtime workspace mutations on restart.
  *
  * STRICT SAFETY RULE:
  * This provisioner is completely disabled in production environments.
@@ -20,6 +20,11 @@ import { DEFAULT_ROLE_PERMISSIONS } from '../seed/defaultRolePermissions';
 export async function provisionDevelopmentData(): Promise<void> {
   const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
   const devFlag = process.env.ENABLE_DEV_PROVISIONING === 'true';
+
+  if (process.env.SKIP_DEV_PROVISIONING === 'true') {
+    console.log('[PROVISION] Skipped via SKIP_DEV_PROVISIONING=true.');
+    return;
+  }
 
   if (!isDev && !devFlag) {
     console.log('[PROVISION] Skipped: Development provisioning is disabled in non-development environments.');
@@ -37,7 +42,7 @@ export async function provisionDevelopmentData(): Promise<void> {
   const demoPassword = process.env.DIALPULSE_DEV_DEMO_PASSWORD || 'password123';
   const demoPasswordHash = bcryptjs.hashSync(demoPassword, 10);
 
-  // 1. Provision Tenants (Conflict-safe on ID)
+  // 1. Provision Tenants (Non-destructive: never overwrites runtime changes)
   for (const tenant of INITIAL_TENANTS) {
     await db.insert(schema.tenants).values({
       id: tenant.id,
@@ -51,37 +56,20 @@ export async function provisionDevelopmentData(): Promise<void> {
       leadCap: tenant.leadCap,
       userCap: tenant.userCap,
       timezone: tenant.timezone || 'Asia/Kolkata'
-    }).onConflictDoUpdate({
-      target: schema.tenants.id,
-      set: {
-        name: tenant.name,
-        slug: tenant.slug,
-        status: tenant.status,
-        tier: tenant.tier,
-        primaryContactName: tenant.primaryContactName,
-        primaryContactEmail: tenant.primaryContactEmail
-      }
-    });
+    }).onConflictDoNothing();
   }
 
-  // 2. Provision Teams (Conflict-safe on ID)
+  // 2. Provision Teams (Non-destructive)
   for (const team of TEAMS) {
     await db.insert(schema.teams).values({
       id: team.id,
       name: team.name,
       location: team.location,
       tenantId: team.tenantId
-    }).onConflictDoUpdate({
-      target: schema.teams.id,
-      set: {
-        name: team.name,
-        location: team.location,
-        tenantId: team.tenantId
-      }
-    });
+    }).onConflictDoNothing();
   }
 
-  // 3. Provision Role Permissions (Conflict-safe on role)
+  // 3. Provision Global Default Role Permissions (Tenant overrides live in tenant_settings)
   for (const perm of DEFAULT_ROLE_PERMISSIONS) {
     await db.insert(schema.rolePermissions).values({
       role: perm.role,
@@ -104,7 +92,7 @@ export async function provisionDevelopmentData(): Promise<void> {
     });
   }
 
-  // 4. Provision Demo Users (Conflict-safe on ID)
+  // 4. Provision Demo Users (Non-destructive on existing users so restarts keep runtime changes)
   for (const u of INITIAL_USERS) {
     await db.insert(schema.users).values({
       id: u.id,
@@ -119,25 +107,10 @@ export async function provisionDevelopmentData(): Promise<void> {
       phone: u.phone || null,
       teamId: u.teamId || null,
       managesTeamIds: u.managesTeamIds || null
-    }).onConflictDoUpdate({
-      target: schema.users.id,
-      set: {
-        name: u.name,
-        email: u.email.trim().toLowerCase(),
-        role: u.role,
-        tenantId: u.tenantId || null,
-        isPlatformStaff: u.isPlatformStaff ?? false,
-        passwordHash: demoPasswordHash,
-        avatar: u.avatar || null,
-        title: u.title || null,
-        phone: u.phone || null,
-        teamId: u.teamId || null,
-        managesTeamIds: u.managesTeamIds || null
-      }
-    });
+    }).onConflictDoNothing();
   }
 
-  // 5. Provision Sample Leads if empty
+  // 5. Provision Sample Leads only if leads table is completely empty
   const existingLeads = await db.select({ id: schema.leads.id }).from(schema.leads).limit(1);
   if (existingLeads.length === 0 && INITIAL_LEADS.length > 0) {
     for (const lead of INITIAL_LEADS) {

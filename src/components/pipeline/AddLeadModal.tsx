@@ -1,35 +1,80 @@
-import React, { useState } from 'react';
-import { X, UserPlus, Phone, User, Tag, FileText, Briefcase, IndianRupee } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, UserPlus, Phone, User, Tag, FileText, Briefcase, IndianRupee, Mail, Layers } from 'lucide-react';
 import { MaterialDropdown } from '../common/MaterialDropdown';
-import { Lead, LeadSource, User as UserType } from '../../types';
+import { Lead, LeadSource, User as UserType, CustomField, PipelineStageConfig } from '../../types';
 import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
+import { useAuth, usePolicy } from '../../context/AuthContext';
 
 interface AddLeadModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSubmit: (lead: Partial<Lead>) => Promise<void>;
   users: UserType[];
+  pipelineStages?: PipelineStageConfig[];
+  customFields?: CustomField[];
 }
 
 export const AddLeadModal: React.FC<AddLeadModalProps> = ({
   isOpen,
   onClose,
   onSubmit,
-  users
+  users,
+  pipelineStages = [],
+  customFields = []
 }) => {
+  const { currentUser } = useAuth();
+  const { can } = usePolicy();
+  const canAssignOthers = can('leads:reassign');
+
+  const stageOptions = pipelineStages.length > 0
+    ? pipelineStages.map((s) => ({ value: s.id, label: s.title }))
+    : [
+        { value: 'New', label: 'New' },
+        { value: 'Contacted', label: 'Contacted' },
+        { value: 'Follow-up', label: 'Follow-up' },
+        { value: 'Negotiation', label: 'Negotiation' },
+        { value: 'Won', label: 'Won' },
+        { value: 'Lost', label: 'Lost' }
+      ];
+
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('+91 ');
+  const [email, setEmail] = useState('');
   const [source, setSource] = useState<LeadSource>('IndiaMART');
-  const [industry, setIndustry] = useState('Real Estate');
+  const [stage, setStage] = useState<string>(stageOptions[0]?.value || 'New');
+  const [industry, setIndustry] = useState('Lending');
   const [value, setValue] = useState('1500000');
-  const [assignedRepId, setAssignedRepId] = useState(users[0]?.id || '');
+  const [assignedRepId, setAssignedRepId] = useState(currentUser?.id || users[0]?.id || '');
   const [notes, setNotes] = useState('');
+  const [customFieldValues, setCustomFieldValues] = useState<Record<string, any>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (isOpen) {
+      setAssignedRepId(currentUser?.id || users[0]?.id || '');
+      setStage(pipelineStages[0]?.id || 'New');
+      setError('');
+    }
+  }, [isOpen, currentUser?.id, users, pipelineStages]);
 
   const modalRef = useModalFocusTrap(isOpen, onClose, '#input-lead-name');
 
   if (!isOpen) return null;
+
+  const handleCustomFieldChange = (field: CustomField, rawValue: string) => {
+    setCustomFieldValues((prev) => {
+      if (rawValue === '') {
+        const next = { ...prev };
+        delete next[field.id];
+        return next;
+      }
+      return {
+        ...prev,
+        [field.id]: field.type === 'number' ? Number(rawValue) : rawValue
+      };
+    });
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,22 +87,40 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
       return;
     }
 
+    for (const field of customFields) {
+      const val = customFieldValues[field.id];
+      if (field.required && (val === undefined || val === null || val === '')) {
+        setError(`Custom field "${field.name}" is required`);
+        return;
+      }
+    }
+
     setIsSubmitting(true);
     setError('');
     try {
-      await onSubmit({
+      const payload: Partial<Lead> = {
         name: name.trim(),
         phone: phone.trim(),
+        email: email.trim() || undefined,
         source,
+        stage,
         industry,
-        value: Number(value) || 500000,
-        assignedRepId: assignedRepId || users[0]?.id,
-        notes: notes.trim()
-      });
+        value: Number(value) || 0,
+        notes: notes.trim(),
+        customFields: Object.keys(customFieldValues).length > 0 ? customFieldValues : undefined
+      };
+
+      if (canAssignOthers && assignedRepId) {
+        payload.assignedRepId = assignedRepId;
+      }
+
+      await onSubmit(payload);
       // reset form
       setName('');
       setPhone('+91 ');
+      setEmail('');
       setNotes('');
+      setCustomFieldValues({});
       onClose();
     } catch (err: any) {
       setError(err.message || 'Failed to create lead');
@@ -147,6 +210,44 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            {/* Email Address */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Email Address
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  id="input-lead-email"
+                  type="email"
+                  placeholder="vikram@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="w-full min-h-[44px] sm:min-h-[38px] pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C]"
+                />
+              </div>
+            </div>
+
+            {/* Pipeline Stage */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Initial Pipeline Stage
+              </label>
+              <div className="relative">
+                <Layers className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
+                <MaterialDropdown
+                  id="select-lead-stage"
+                  value={stage}
+                  onChange={(val) => setStage(val)}
+                  variant="form"
+                  triggerClassName="pl-9"
+                  options={stageOptions}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             {/* Lead Source */}
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
@@ -175,7 +276,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
             {/* Target Industry */}
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                SMB Vertical
+                Industry Vertical
               </label>
               <div className="relative">
                 <Briefcase className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
@@ -186,9 +287,10 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
                   variant="form"
                   triggerClassName="pl-9"
                   options={[
+                    { value: 'Lending', label: 'Lending & NBFC Loans' },
+                    { value: 'Auto Finance', label: 'Automotive Finance' },
                     { value: 'Real Estate', label: 'Real Estate (Residential/Commercial)' },
                     { value: 'Education', label: 'Education (EdTech / Certification)' },
-                    { value: 'Lending', label: 'Lending & SME Business Loans' },
                     { value: 'Insurance', label: 'Insurance (Health / Term / Motor)' },
                   ]}
                 />
@@ -207,6 +309,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
                 <input
                   id="input-lead-value"
                   type="number"
+                  min={0}
                   placeholder="1500000"
                   value={value}
                   onChange={(e) => setValue(e.target.value)}
@@ -220,15 +323,61 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                 Assign to Telecaller
               </label>
-              <MaterialDropdown
-                id="select-lead-rep"
-                value={assignedRepId}
-                onChange={(val) => setAssignedRepId(val)}
-                variant="form"
-                options={users.map((u) => ({ value: u.id, label: `${u.name} (${u.role})` }))}
-              />
+              {canAssignOthers ? (
+                <MaterialDropdown
+                  id="select-lead-rep"
+                  value={assignedRepId}
+                  onChange={(val) => setAssignedRepId(val)}
+                  variant="form"
+                  options={users.map((u) => ({ value: u.id, label: `${u.name} (${u.role})` }))}
+                />
+              ) : (
+                <div className="w-full min-h-[44px] sm:min-h-[38px] px-3 py-2 bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-600 dark:text-slate-300 flex items-center">
+                  {currentUser?.name || 'Current User'} (Self-assigned)
+                </div>
+              )}
             </div>
           </div>
+
+          {/* Dynamic Tenant Custom Fields */}
+          {customFields.length > 0 && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Organization Custom Fields
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                {customFields.map((field) => (
+                  <div key={field.id}>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      {field.name} {field.required ? '*' : ''}
+                    </label>
+                    {field.type === 'select' ? (
+                      <MaterialDropdown
+                        id={`custom-field-${field.id}`}
+                        value={String(customFieldValues[field.id] ?? '')}
+                        onChange={(val) => handleCustomFieldChange(field, val)}
+                        variant="form"
+                        options={[
+                          { value: '', label: `Select ${field.name}...` },
+                          ...(field.options || []).map((opt) => ({ value: opt, label: opt }))
+                        ]}
+                      />
+                    ) : (
+                      <input
+                        id={`custom-field-${field.id}`}
+                        type={field.type === 'number' ? 'number' : field.type === 'date' ? 'date' : 'text'}
+                        required={Boolean(field.required)}
+                        value={customFieldValues[field.id] ?? ''}
+                        onChange={(e) => handleCustomFieldChange(field, e.target.value)}
+                        placeholder={`Enter ${field.name}`}
+                        className="w-full min-h-[44px] sm:min-h-[38px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C]"
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Requirement Notes */}
           <div>
@@ -271,3 +420,4 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
     </div>
   );
 };
+

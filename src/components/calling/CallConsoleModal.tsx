@@ -14,7 +14,8 @@ import {
   Sparkles,
   PhoneForwarded,
   Pause,
-  Play
+  Play,
+  AlertCircle
 } from 'lucide-react';
 import { Lead, CallOutcome, User as UserType } from '../../types';
 import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
@@ -52,6 +53,7 @@ export const CallConsoleModal: React.FC<CallConsoleModalProps> = ({
   const [notes, setNotes] = useState('');
   const [callbackTime, setCallbackTime] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const timerRef = useRef<any>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -143,6 +145,7 @@ export const CallConsoleModal: React.FC<CallConsoleModalProps> = ({
     setOutcome('Follow-up');
     setNotes('');
     setCallbackTime('');
+    setSaveError(null);
 
     const cleanupAudio = playRingtone();
 
@@ -188,6 +191,7 @@ export const CallConsoleModal: React.FC<CallConsoleModalProps> = ({
 
   const handleSaveDisposition = async () => {
     setIsSaving(true);
+    setSaveError(null);
     try {
       await onCallLogged({
         leadId: lead.id,
@@ -197,8 +201,9 @@ export const CallConsoleModal: React.FC<CallConsoleModalProps> = ({
         callbackReminder: callbackTime ? new Date(callbackTime).toISOString() : null
       });
       onClose();
-    } catch (e) {
+    } catch (e: any) {
       console.error('Failed to save call disposition:', e);
+      setSaveError(e?.message || 'Failed to save call disposition. Please try again.');
     } finally {
       setIsSaving(false);
     }
@@ -356,6 +361,13 @@ export const CallConsoleModal: React.FC<CallConsoleModalProps> = ({
               </div>
             </div>
 
+            {saveError && (
+              <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200 flex items-start space-x-2">
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>{saveError}</span>
+              </div>
+            )}
+
             {/* Outcome dropdown */}
             <div>
               <label className="block text-xs font-medium text-[#C4C7C5] mb-1.5">
@@ -367,8 +379,12 @@ export const CallConsoleModal: React.FC<CallConsoleModalProps> = ({
                 onChange={(e) => setOutcome(e.target.value as CallOutcome)}
                 className="w-full min-h-[44px] sm:min-h-[38px] px-4 py-2.5 bg-[#272B2A] rounded-full text-base sm:text-xs font-medium text-white focus:ring-[#80D5C4] m3-select"
               >
+                <option value="Connected">Connected (Spoke with contact)</option>
                 <option value="Interested">Interested (Ready for demo / quote)</option>
                 <option value="Follow-up">Follow-up (Schedule callback)</option>
+                <option value="Callback Requested">Callback Requested</option>
+                <option value="No Answer">No Answer</option>
+                <option value="Busy">Busy / Call Later</option>
                 <option value="Converted">Converted (Deal Won / Advance Received)</option>
                 <option value="Not interested">Not interested (Budget / Timing mismatch)</option>
               </select>

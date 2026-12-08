@@ -137,7 +137,8 @@ export interface User {
 
 export type LeadSource = 'Website' | 'WhatsApp' | 'Facebook' | 'Google Ads' | 'IndiaMART' | 'Manual';
 
-export type LeadStage = 'New' | 'Contacted' | 'Follow-up' | 'Negotiation' | 'Won' | 'Lost';
+export type DefaultLeadStage = 'New' | 'Contacted' | 'Follow-up' | 'Negotiation' | 'Won' | 'Lost';
+export type LeadStage = string;
 
 export type PreferredChannel = 'Call' | 'WhatsApp' | 'SMS' | 'Email' | 'Any';
 export type PreferredTimeWindow = 'Morning (10 AM - 1 PM)' | 'Afternoon (2 PM - 5 PM)' | 'Evening (5 PM - 7 PM)' | 'Anytime';
@@ -186,7 +187,17 @@ export interface Lead {
   customFields?: Record<string, any>;
 }
 
-export type CallOutcome = 'Interested' | 'Follow-up' | 'Not interested' | 'Converted';
+export type CallOutcome =
+  | 'Interested'
+  | 'Follow-up'
+  | 'Not interested'
+  | 'Not Interested'
+  | 'Converted'
+  | 'Connected'
+  | 'No Answer'
+  | 'Busy'
+  | 'Callback Requested'
+  | 'Call Back Later';
 
 export interface Call {
   id: string;
@@ -283,6 +294,14 @@ export interface CustomField {
   type: 'text' | 'number' | 'select' | 'date';
   options?: string[];
   required?: boolean;
+}
+
+export type CustomFieldDefinition = CustomField;
+
+export interface LeadActivityResponse {
+  leadId: string;
+  calls: Call[];
+  auditHistory: AuditLog[];
 }
 
 export interface RolePermission {

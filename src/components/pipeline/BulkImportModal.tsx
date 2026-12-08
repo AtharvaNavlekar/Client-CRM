@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, Upload, FileSpreadsheet, Download, Check, AlertCircle, ArrowRight } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { X, Upload, FileSpreadsheet, Download, Check, AlertCircle } from 'lucide-react';
 import { MaterialDropdown } from '../common/MaterialDropdown';
 import { Lead, User } from '../../types';
 import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
@@ -23,6 +23,22 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
   const [headers, setHeaders] = useState<string[]>([]);
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<string | null>(null);
+  const [jobSummary, setJobSummary] = useState<{ importedCount: number; skippedCount: number; failedCount: number } | null>(null);
+  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const clearPoll = () => {
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      clearPoll();
+    }
+    return () => clearPoll();
+  }, [isOpen]);
 
   // Column mapping states
   const [nameCol, setNameCol] = useState('name');
@@ -156,46 +172,48 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
 
     setIsProcessing(true);
     setError('');
+    setJobSummary(null);
+    clearPoll();
     try {
-      // We import api inside the component to avoid circular dep if any, or at the top
       const { api } = await import('../../services/api');
-      
-      // Attempt backend import
       const res = await api.importLeads(leadsToImport);
-      
-      if (res && res.jobId) {
-        setJobId(res.jobId);
-        setJobStatus('QUEUED');
-        
-        // Poll for completion
-        const pollInterval = setInterval(async () => {
-          try {
-            const jobData = await api.getJob(res.jobId);
-            setJobStatus(jobData.status);
-            if (jobData.status === 'COMPLETED') {
-              clearInterval(pollInterval);
-              setIsProcessing(false);
-              if (onImportComplete) {
-                onImportComplete(leadsToImport);
-              }
-              onClose();
-            } else if (jobData.status === 'FAILED') {
-              clearInterval(pollInterval);
-              setIsProcessing(false);
-              setError(jobData.error || 'Job failed on server');
-            }
-          } catch (pollErr) {
-            console.error('Job poll error', pollErr);
-          }
-        }, 1500);
-      } else {
-        // Fallback if backend doesn't support job based import yet
-        if (onImportComplete) onImportComplete(leadsToImport);
-        setIsProcessing(false);
-        onClose();
+
+      if (!res || !res.jobId) {
+        throw new Error('Server did not return a valid background import job ID.');
       }
+
+      setJobId(res.jobId);
+      setJobStatus('QUEUED');
+
+      pollIntervalRef.current = setInterval(async () => {
+        try {
+          const jobData = await api.getJob(res.jobId);
+          setJobStatus(jobData.status);
+          if (jobData.status === 'COMPLETED') {
+            clearPoll();
+            setIsProcessing(false);
+            const result = jobData.result || {};
+            setJobSummary({
+              importedCount: result.importedCount ?? 0,
+              skippedCount: result.skippedCount ?? 0,
+              failedCount: result.failedCount ?? 0
+            });
+            if (onImportComplete) {
+              onImportComplete(leadsToImport);
+            }
+          } else if (jobData.status === 'FAILED') {
+            clearPoll();
+            setIsProcessing(false);
+            setError(jobData.error || 'Import job failed on server.');
+          }
+        } catch (pollErr: any) {
+          clearPoll();
+          setIsProcessing(false);
+          setError(pollErr?.message || 'Failed to poll import job status.');
+        }
+      }, 1500);
     } catch (err: any) {
-      setError(err.message || 'Import failed');
+      setError(err?.message || 'Import failed. Please ensure the background job queue is available.');
       setIsProcessing(false);
     }
   };
@@ -244,15 +262,25 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
             </div>
           )}
           
-          {jobId && (
+          {jobId && !jobSummary && (
             <div className="p-4 rounded-xl bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300 border border-blue-200 dark:border-blue-900 flex items-center space-x-3 text-sm">
-              <div className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin shrink-0" />
+              {isProcessing && <div className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin shrink-0" />}
               <div>
-                <p className="font-bold mb-0">Processing Import Job</p>
+                <p className="font-bold mb-0">Background Import Job ({jobId})</p>
                 <p>Status: {jobStatus || 'Unknown'}</p>
               </div>
             </div>
-          )}{/* Quick sample buttons */}
+          )}
+
+          {jobSummary && (
+            <div className="p-4 rounded-xl bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900 text-xs space-y-1">
+              <p className="font-bold text-sm">Import Complete</p>
+              <p>
+                Imported: <strong>{jobSummary.importedCount}</strong> • Skipped duplicates: <strong>{jobSummary.skippedCount}</strong> • Failed rows: <strong>{jobSummary.failedCount}</strong>
+              </p>
+            </div>
+          )}
+          {/* Quick sample buttons */}
           <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-teal-50/50 dark:bg-teal-950/30 border border-teal-200/60 dark:border-teal-900/60">
             <div className="text-xs text-teal-900 dark:text-teal-200">
               <span className="font-bold">Need a template?</span> We have prepared a sample Indian SMB leads sheet.

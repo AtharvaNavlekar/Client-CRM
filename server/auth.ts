@@ -2,11 +2,13 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import bcryptjs from 'bcryptjs';
 import crypto from 'crypto';
-import { UserRole, RolePermission, User, ViewScope, Action } from '../src/types';
+import { UserRole, RolePermission, User, Action } from '../src/types';
 import { db } from './db/client';
-import { users, rolePermissions, sessions } from './db/schema';
+import { users, sessions } from './db/schema';
 import { eq } from 'drizzle-orm';
 import { AppError } from './middleware/errorHandler';
+import { tenantConfigService, normalizeRoleName } from './services/tenantConfigService';
+
 function resolveJwtSecret(): string {
   if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length > 0) {
     return process.env.JWT_SECRET.trim();
@@ -33,8 +35,6 @@ function parseJwtExpiry(raw: string | undefined): string | number {
 export const JWT_SECRET = resolveJwtSecret();
 export const JWT_EXPIRY = parseJwtExpiry(process.env.JWT_EXPIRY || '15m');
 
-
-
 // Password Hashing Helpers
 export function hashPassword(password: string): string {
   return bcryptjs.hashSync(password, 10);
@@ -54,7 +54,10 @@ export function hashToken(token: string): string {
 }
 
 // Token Generation
-export function signAccessToken(user: { id: string; email: string; role: UserRole; tenantId?: string; isPlatformStaff?: boolean }, sessionId: string): string {
+export function signAccessToken(
+  user: { id: string; email: string; role: UserRole; tenantId?: string; isPlatformStaff?: boolean },
+  sessionId: string
+): string {
   return jwt.sign(
     {
       id: user.id,
@@ -71,10 +74,9 @@ export function signAccessToken(user: { id: string; email: string; role: UserRol
   );
 }
 
-// Centralized RBAC Role Permission Resolver
-export async function getRolePermission(role: string): Promise<RolePermission | undefined> {
-  const records = await db.select().from(rolePermissions).where(eq(rolePermissions.role, role)).limit(1);
-  return records[0] as RolePermission | undefined;
+// Centralized RBAC Role Permission Resolver (Tenant-Aware)
+export async function getRolePermission(role: string, tenantId?: string): Promise<RolePermission | undefined> {
+  return tenantConfigService.getEffectiveRolePermission(role, tenantId);
 }
 
 // Centralized Authorization Function (Strict Tenant Isolation + Multi-Tier RBAC)
@@ -83,41 +85,32 @@ export async function authorize(
   action: Action,
   targetScope: { tenantId?: string; teamId?: string; ownerId?: string } = {}
 ): Promise<boolean> {
-  // Normalize legacy roles if needed
-  let normalizedRole = user.role;
-  if (normalizedRole === ('Admin' as any)) normalizedRole = 'owner';
-  else if (normalizedRole === ('Team Lead' as any)) normalizedRole = 'tl';
-  else if (normalizedRole === ('Rep' as any)) normalizedRole = 'telecaller';
-
-  const perm = await getRolePermission(normalizedRole);
-  const actionsList: string[] = perm ? ((perm.actions as string[]) || (perm as any).permissions || []) : [];
-  if (actionsList.includes('all')) {
-    // Wildcard permission granted
-  } else if (!actionsList.includes(action)) {
+  const normalizedRole = normalizeRoleName(user.role);
+  const perm = await getRolePermission(normalizedRole, user.tenantId);
+  if (!perm) {
     return false;
   }
 
-  // 1. PLATFORM Scope: Platform staff can administer the platform.
-  // Note: Even platform staff do not have ambient cross-tenant data access;
-  // browsing specific tenant leads requires an active ImpersonationSession.
+  const actionsList: string[] = (perm.actions as string[]) || [];
+  if (!actionsList.includes(action)) {
+    return false;
+  }
+
+  // 1. PLATFORM Scope
   if (perm.scope === 'PLATFORM' || user.isPlatformStaff) {
     if (['PLATFORM_ADMIN', 'PLATFORM_IMPERSONATE'].includes(action)) {
       return true;
     }
-    // If targeted at a specific tenant without impersonation, platform scope alone allows viewing aggregate metrics
-    if (!targetScope.tenantId) {
-      return true;
-    }
-    // If targetScope specifies a tenant and user has active impersonation session or target matches
-    return true;
+    // Fail closed for non-impersonating platform staff targeting tenant data
+    return false;
   }
 
-  // 2. Strict Tenant Boundary Check for Tenant-Scoped Users:
-  // An authenticated user belonging to a tenant can NEVER access data of another tenant
-  if (targetScope.tenantId && user.tenantId) {
-    if (targetScope.tenantId !== user.tenantId) {
-      return false;
-    }
+  // 2. Strict Tenant Boundary Check for Tenant-Scoped Users
+  if (!user.tenantId) {
+    return false;
+  }
+  if (targetScope.tenantId && targetScope.tenantId !== user.tenantId) {
+    return false;
   }
 
   // 3. Intra-tenant hierarchical RBAC scope check
@@ -125,31 +118,27 @@ export async function authorize(
     case 'SELF':
       return targetScope.ownerId === user.id;
     case 'TEAM':
-      return Boolean(user.teamId && targetScope.teamId === user.teamId);
+      return Boolean(user.teamId && targetScope.teamId && targetScope.teamId === user.teamId);
     case 'ALL_TEAMS':
       return Boolean(targetScope.teamId && user.managesTeamIds?.includes(targetScope.teamId));
     case 'SYSTEM':
     case 'COMPANY':
-      return true; // tenant isolation verified above; company/system scope covers all teams in own tenant
+      return true;
     default:
       return false;
   }
 }
 
-// Approval Gating Checker (Step 5)
+// Approval Gating Checker
 export async function actionRequiresApproval(user: User, action: Action): Promise<boolean> {
-  let normalizedRole = user.role;
-  if (normalizedRole === ('Admin' as any)) normalizedRole = 'owner';
-  else if (normalizedRole === ('Team Lead' as any)) normalizedRole = 'tl';
-  else if (normalizedRole === ('Rep' as any)) normalizedRole = 'telecaller';
-
-  const perm = await getRolePermission(normalizedRole);
+  const normalizedRole = normalizeRoleName(user.role);
+  const perm = await getRolePermission(normalizedRole, user.tenantId);
   return Boolean(perm?.requiresApproval?.includes(action));
 }
 
 // Express Authentication Middleware
-// Validates JWT tokens in the Authorization header.
-// Applied globally to all API routes except /api/auth/login.
+// Strictly verifies access JWT signature, type, persisted session existence, revocation,
+// expiration, and session-to-user / session-to-tenant bindings.
 export const authenticateToken: express.RequestHandler = async (req, res, next) => {
   const path = req.originalUrl ? req.originalUrl.split('?')[0] : req.path;
   const isPublic =
@@ -172,7 +161,9 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
     '/api/platform', '/api/backups', '/api/reset-data', '/api/jobs',
     '/api/features', '/api/health', '/api/transcribe'
   ];
-  const isKnownApi = knownPrefixes.some(prefix => path === prefix || path.startsWith(prefix + '/') || path.startsWith(prefix + '?'));
+  const isKnownApi = knownPrefixes.some(
+    (prefix) => path === prefix || path.startsWith(prefix + '/') || path.startsWith(prefix + '?')
+  );
   if (path.startsWith('/api/') && !isKnownApi) {
     return next(new AppError('NOT_FOUND', 404, `Route ${req.method} ${path} not found`));
   }
@@ -187,32 +178,60 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
     });
   }
 
-
-
   try {
-    const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'], issuer: 'dialpulse-crm', audience: 'dialpulse-client' }) as {
-      id: string;
-      email: string;
-      role: UserRole;
-      sessionId: string;
+    const decoded = jwt.verify(token, JWT_SECRET, {
+      algorithms: ['HS256'],
+      issuer: 'dialpulse-crm',
+      audience: 'dialpulse-client'
+    }) as {
+      id?: string;
+      email?: string;
+      role?: UserRole;
+      tenantId?: string;
+      sessionId?: string;
       type?: string;
     };
 
-    if (decoded.type && decoded.type !== 'access') {
+    if (decoded.type !== 'access' || !decoded.id || !decoded.sessionId || typeof decoded.sessionId !== 'string') {
       return res.status(401).json({
-        error: 'Invalid token type for API access.',
+        error: 'Invalid authentication token claims.',
         code: 'INVALID_TOKEN'
       });
     }
 
-    if (decoded.sessionId) {
-      const sessionRecords = await db.select().from(sessions).where(eq(sessions.id, decoded.sessionId)).limit(1);
-      if (sessionRecords.length > 0 && sessionRecords[0].revokedAt) {
-        return res.status(401).json({
-          error: 'Session token has been revoked.',
-          code: 'TOKEN_REVOKED'
-        });
-      }
+    const sessionRecords = await db
+      .select()
+      .from(sessions)
+      .where(eq(sessions.id, decoded.sessionId))
+      .limit(1);
+
+    const session = sessionRecords[0];
+    if (!session) {
+      return res.status(401).json({
+        error: 'Session is invalid or no longer active.',
+        code: 'INVALID_SESSION'
+      });
+    }
+
+    if (session.revokedAt) {
+      return res.status(401).json({
+        error: 'Session token has been revoked.',
+        code: 'TOKEN_REVOKED'
+      });
+    }
+
+    if (new Date(session.expiresAt).getTime() <= Date.now()) {
+      return res.status(401).json({
+        error: 'Session has expired. Please log in again.',
+        code: 'SESSION_EXPIRED'
+      });
+    }
+
+    if (session.userId !== decoded.id) {
+      return res.status(401).json({
+        error: 'Session user binding mismatch.',
+        code: 'INVALID_SESSION'
+      });
     }
 
     const usersData = await db.select().from(users).where(eq(users.id, decoded.id)).limit(1);
@@ -225,21 +244,31 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
       });
     }
 
+    const isPlatformStaff = Boolean(
+      user.isPlatformStaff ||
+      ['platform_admin', 'platform_support', 'platform_security'].includes(user.role)
+    );
+
+    if (!isPlatformStaff && session.tenantId !== user.tenantId) {
+      return res.status(401).json({
+        error: 'Session tenant binding mismatch.',
+        code: 'INVALID_SESSION'
+      });
+    }
+
     req.user = {
       ...user,
       token
     };
 
     if (req.securityContext) {
+      req.securityContext.sessionId = session.id;
       req.securityContext.actorUserId = user.id;
       req.securityContext.actorRole = user.role;
       req.securityContext.actorTenantId = user.tenantId;
       req.securityContext.actorTeamId = user.teamId;
       req.securityContext.actorManagesTeamIds = user.managesTeamIds;
-      req.securityContext.isPlatformStaff = Boolean(
-        user.isPlatformStaff ||
-        ['platform_admin', 'platform_support', 'platform_security'].includes(user.role)
-      );
+      req.securityContext.isPlatformStaff = isPlatformStaff;
     }
 
     next();
@@ -286,12 +315,18 @@ export const requireMetricsAuth: express.RequestHandler = async (req, res, next)
         algorithms: ['HS256'],
         issuer: 'dialpulse-crm',
         audience: 'dialpulse-client'
-      }) as { id?: string; role?: string; isPlatformStaff?: boolean };
+      }) as { id?: string; role?: string; isPlatformStaff?: boolean; sessionId?: string; type?: string };
       if (
-        decoded.isPlatformStaff ||
-        (decoded.role && ['platform_admin', 'platform_support', 'platform_security'].includes(decoded.role))
+        decoded.type === 'access' &&
+        decoded.sessionId &&
+        (decoded.isPlatformStaff ||
+          (decoded.role && ['platform_admin', 'platform_support', 'platform_security'].includes(decoded.role)))
       ) {
-        return next();
+        const sessionRecords = await db.select().from(sessions).where(eq(sessions.id, decoded.sessionId)).limit(1);
+        const sess = sessionRecords[0];
+        if (sess && !sess.revokedAt && new Date(sess.expiresAt).getTime() > Date.now() && sess.userId === decoded.id) {
+          return next();
+        }
       }
     } catch {
       // Fall through to 401
@@ -303,10 +338,3 @@ export const requireMetricsAuth: express.RequestHandler = async (req, res, next)
     code: 'UNAUTHORIZED'
   });
 };
-
-
-
-
-
-
-

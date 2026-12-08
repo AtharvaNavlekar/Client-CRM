@@ -4,7 +4,7 @@ export const DEFAULT_ROLE_PERMISSIONS: RolePermission[] = [
   {
     role: 'owner',
     scope: 'COMPANY',
-    actions: ['VIEW', 'EDIT', 'REASSIGN', 'EXPORT', 'DELETE', 'MANAGE_USERS', 'MANAGE_POLICY', 'MANAGE_COMPLIANCE_RULES', 'PLATFORM_ADMIN', 'PLATFORM_IMPERSONATE'],
+    actions: ['VIEW', 'EDIT', 'REASSIGN', 'EXPORT', 'DELETE', 'MANAGE_USERS', 'MANAGE_POLICY', 'MANAGE_COMPLIANCE_RULES'],
     requiresApproval: ['EXPORT'],
     canViewAllLeads: true,
     canExportData: true,
@@ -13,7 +13,7 @@ export const DEFAULT_ROLE_PERMISSIONS: RolePermission[] = [
   {
     role: 'cto',
     scope: 'COMPANY',
-    actions: ['VIEW', 'EDIT', 'REASSIGN', 'EXPORT', 'DELETE', 'MANAGE_USERS', 'MANAGE_POLICY', 'MANAGE_COMPLIANCE_RULES', 'PLATFORM_ADMIN', 'PLATFORM_IMPERSONATE'],
+    actions: ['VIEW', 'EDIT', 'REASSIGN', 'EXPORT', 'DELETE', 'MANAGE_USERS', 'MANAGE_POLICY', 'MANAGE_COMPLIANCE_RULES'],
     requiresApproval: ['EXPORT'],
     canViewAllLeads: true,
     canExportData: true,

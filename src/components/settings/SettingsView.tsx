@@ -26,7 +26,9 @@ import {
   Moon,
   Info,
   ShieldAlert,
-  Key
+  Key,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
 import {
   User,
@@ -46,6 +48,7 @@ import { useTheme } from '../../context/ThemeContext';
 
 interface SettingsViewProps {
   onDataReset: () => void;
+  onSettingsUpdated?: () => void;
 }
 
 const ALL_AVAILABLE_ACTIONS: { id: Action; label: string; short: string; description: string }[] = [
@@ -59,17 +62,15 @@ const ALL_AVAILABLE_ACTIONS: { id: Action; label: string; short: string; descrip
   { id: 'MANAGE_COMPLIANCE_RULES', label: 'Compliance Rules', short: 'COMPLIANCE', description: 'Configure calling frequency caps and quiet hours' },
 ];
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSettingsUpdated }) => {
   const { currentUser, users, refreshUsers } = useAuth();
   const { theme, setTheme } = useTheme();
-  const [activeTab, setActiveTab] = useState<'automation' | 'pipeline' | 'fields' | 'rbac' | 'backups' | 'audit'>('automation');
-
-  // General / Auto-Assignment State
-  const [autoAssignment, setAutoAssignment] = useState<boolean>(true);
-  const [isSavingAutoAssign, setIsSavingAutoAssign] = useState(false);
+  const [activeTab, setActiveTab] = useState<'automation' | 'pipeline' | 'fields' | 'rbac' | 'backups' | 'audit'>('pipeline');
 
   // Pipeline Stages State
   const [pipelineStages, setPipelineStages] = useState<PipelineStageConfig[]>([]);
+  const [newStageTitle, setNewStageTitle] = useState('');
+  const [pipelineError, setPipelineError] = useState<string | null>(null);
   const [isSavingPipeline, setIsSavingPipeline] = useState(false);
 
   // Custom Fields State
@@ -119,7 +120,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset }) => {
       }
 
       if (data) {
-        if (data.autoAssignmentEnabled !== undefined) setAutoAssignment(data.autoAssignmentEnabled);
         if (data.pipelineStages) setPipelineStages(data.pipelineStages);
         if (data.customFields) setCustomFields(data.customFields);
         if (data.rolePermissions) setRolePermissions(data.rolePermissions);
@@ -146,21 +146,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset }) => {
     }
   }, [activeTab]);
 
-  // Handler: Toggle Auto Assignment
-  const handleToggleAutoAssignment = async () => {
-    setIsSavingAutoAssign(true);
-    try {
-      const nextVal = !autoAssignment;
-      await api.toggleAutoAssignment(nextVal);
-      setAutoAssignment(nextVal);
-      showNotification(`Auto-Assignment ${nextVal ? 'enabled' : 'disabled'} successfully!`);
-    } catch (e) {
-      showNotification('Failed to update auto-assignment', 'error');
-    } finally {
-      setIsSavingAutoAssign(false);
-    }
-  };
-
   // Handler: Save Custom Fields
   const handleAddCustomField = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -177,14 +162,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset }) => {
     const updated = [...customFields, newField];
     setIsSavingFields(true);
     try {
-      await api.updateCustomFields(updated);
-      setCustomFields(updated);
+      const saved = await api.updateCustomFields(updated);
+      setCustomFields(saved.customFields || updated);
       setNewFieldName('');
       setNewFieldOptions('');
       setNewFieldRequired(false);
+      onSettingsUpdated?.();
       showNotification('Custom field added successfully!');
-    } catch (e) {
-      showNotification('Failed to add custom field', 'error');
+    } catch (e: any) {
+      showNotification(e?.message || 'Failed to add custom field', 'error');
     } finally {
       setIsSavingFields(false);
     }
@@ -194,11 +180,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset }) => {
     const updated = customFields.filter((f) => f.id !== id);
     setIsSavingFields(true);
     try {
-      await api.updateCustomFields(updated);
-      setCustomFields(updated);
+      const saved = await api.updateCustomFields(updated);
+      setCustomFields(saved.customFields || updated);
+      onSettingsUpdated?.();
       showNotification('Custom field removed.');
-    } catch (e) {
-      showNotification('Failed to remove custom field', 'error');
+    } catch (e: any) {
+      showNotification(e?.message || 'Failed to remove custom field', 'error');
     } finally {
       setIsSavingFields(false);
     }
@@ -265,20 +252,68 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset }) => {
     }
   };
 
-  // Handler: Save Pipeline Stages
+  // Handler: Pipeline Stages CRUD & Reordering
   const handleStageTitleChange = (stageId: LeadStage, newTitle: string) => {
     setPipelineStages((prev) =>
       prev.map((s) => (s.id === stageId ? { ...s, title: newTitle } : s))
     );
   };
 
+  const handleAddPipelineStage = () => {
+    const title = newStageTitle.trim();
+    if (!title) return;
+    setPipelineError(null);
+    const id = title;
+    if (pipelineStages.some((s) => s.id.toLowerCase() === id.toLowerCase())) {
+      setPipelineError(`A pipeline stage named "${title}" already exists.`);
+      return;
+    }
+    const nextStage: PipelineStageConfig = {
+      id,
+      title,
+      order: pipelineStages.length + 1,
+      color: 'text-teal-700 dark:text-teal-300',
+      dotBg: 'bg-teal-500'
+    };
+    setPipelineStages((prev) => [...prev, nextStage]);
+    setNewStageTitle('');
+  };
+
+  const handleMoveStage = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= pipelineStages.length) return;
+    setPipelineStages((prev) => {
+      const copy = [...prev];
+      const [item] = copy.splice(index, 1);
+      copy.splice(target, 0, item);
+      return copy.map((s, idx) => ({ ...s, order: idx + 1 }));
+    });
+  };
+
+  const handleRemoveStage = (stageId: LeadStage) => {
+    if (pipelineStages.length <= 1) {
+      setPipelineError('At least one pipeline stage is required.');
+      return;
+    }
+    setPipelineError(null);
+    setPipelineStages((prev) =>
+      prev.filter((s) => s.id !== stageId).map((s, idx) => ({ ...s, order: idx + 1 }))
+    );
+  };
+
   const handleSavePipelineStages = async () => {
     setIsSavingPipeline(true);
+    setPipelineError(null);
     try {
-      await api.updatePipelineStages(pipelineStages);
+      const normalized = pipelineStages.map((s, idx) => ({ ...s, order: idx + 1 }));
+      const saved = await api.updatePipelineStages(normalized);
+      setPipelineStages(saved.pipelineStages || normalized);
+      onSettingsUpdated?.();
       showNotification('Pipeline stages configuration saved!');
-    } catch (e) {
-      showNotification('Failed to save pipeline configuration', 'error');
+    } catch (e: any) {
+      const msg = e?.message || 'Failed to save pipeline configuration';
+      setPipelineError(msg);
+      showNotification(msg, 'error');
     } finally {
       setIsSavingPipeline(false);
     }
@@ -446,55 +481,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset }) => {
         </button>
       </div>
 
-      {/* TAB 1: Auto-Assignment & Routing */}
+      {/* TAB 1: Lead Assignment & Theme */}
       {activeTab === 'automation' && (
         <div className="space-y-5">
           <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center space-x-2">
-                  <Zap className="w-4 h-4 text-amber-500" />
-                  <span>Round-Robin Lead Auto-Distribution Engine</span>
+                  <Zap className="w-4 h-4 text-slate-500" />
+                  <span>Lead Assignment Mode</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-1 max-w-xl">
-                  When enabled, incoming leads captured from WhatsApp, IndiaMART, Website Forms, and CSV imports are automatically cycled evenly among active Sales Reps to eliminate response lag.
+                  Leads are currently assigned manually by authorized managers or self-assigned to the creating rep. Automated round-robin routing is not enabled in this release.
                 </p>
               </div>
 
-              <button
-                id="btn-toggle-auto-assign-settings"
-                onClick={handleToggleAutoAssignment}
-                disabled={isSavingAutoAssign}
-                className={`flex items-center space-x-2 px-4 py-2.5 min-h-[44px] rounded-xl font-bold text-xs transition-all shadow-xs whitespace-nowrap shrink-0 ${
-                  autoAssignment
-                    ? 'bg-[#00695C] text-white hover:bg-[#245b4c]'
-                    : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300'
-                }`}
-              >
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{autoAssignment ? 'Auto-Assignment: ACTIVE' : 'Auto-Assignment: PAUSED'}</span>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800 text-xs">
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700">
-                <span className="font-bold text-slate-800 dark:text-slate-200">1. Instant Webhook Capture</span>
-                <p className="text-slate-500 mt-1">
-                  Incoming IndiaMART or WhatsApp inquiries are assigned within &lt;100ms.
-                </p>
-              </div>
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700">
-                <span className="font-bold text-slate-800 dark:text-slate-200">2. Fair Load Balancing</span>
-                <p className="text-slate-500 mt-1">
-                  Prevents single-caller burnout by rotating sequentially through all registered active reps.
-                </p>
-              </div>
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700">
-                <span className="font-bold text-slate-800 dark:text-slate-200">3. Indian Business Hours</span>
-                <p className="text-slate-500 mt-1">
-                  Optimized for standard 09:30 AM to 07:30 PM IST high-velocity telecalling floors.
-                </p>
-              </div>
+              <span className="inline-flex items-center space-x-2 px-4 py-2 rounded-xl font-bold text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 whitespace-nowrap shrink-0">
+                <Info className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>Manual Assignment Active</span>
+              </span>
             </div>
           </div>
 
@@ -585,7 +590,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset }) => {
                   Custom Pipeline Stages
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Customize the labels of the 6 core stages matching Indian sales cycles (Fresh, Contacted, Follow Up, Meeting, Deal Won, Lost)
+                  Add, rename, reorder, or remove stages to match your lending or sales workflow. Stages containing active leads cannot be deleted until leads are moved.
                 </p>
               </div>
 
@@ -600,6 +605,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset }) => {
               </button>
             </div>
 
+            {pipelineError && (
+              <div className="mb-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-center space-x-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{pipelineError}</span>
+              </div>
+            )}
+
+            {/* Add New Stage Input */}
+            <div className="flex flex-wrap items-center gap-2 mb-4">
+              <input
+                type="text"
+                value={newStageTitle}
+                onChange={(e) => setNewStageTitle(e.target.value)}
+                placeholder="New stage name (e.g. KYC Verification, Sanctioned)"
+                className="flex-1 min-w-[200px] min-h-[40px] px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C]"
+              />
+              <button
+                type="button"
+                onClick={handleAddPipelineStage}
+                disabled={!newStageTitle.trim()}
+                className="min-h-[40px] px-4 py-1.5 rounded-xl bg-[#00695C] hover:bg-[#004D40] text-white text-xs font-bold disabled:opacity-50 flex items-center space-x-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Stage</span>
+              </button>
+            </div>
+
             <div className="space-y-3">
               {pipelineStages.map((stage, idx) => (
                 <div
@@ -609,7 +641,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset }) => {
                   <span className="w-6 h-6 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-mono text-xs flex items-center justify-center font-bold shrink-0">
                     {idx + 1}
                   </span>
-                  <div className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: stage.dotBg || '#00695C' }}></div>
+                  <div className={`w-3 h-3 rounded-full shrink-0 ${stage.dotBg?.startsWith('bg-') ? stage.dotBg : 'bg-teal-500'}`}></div>
                   <div className="flex-1 min-w-0">
                     <span className="text-[11px] font-mono text-slate-400 uppercase tracking-wider block">
                       ID: {stage.id}
@@ -620,6 +652,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset }) => {
                       onChange={(e) => handleStageTitleChange(stage.id, e.target.value)}
                       className="w-full mt-0.5 px-2.5 py-2 sm:py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-base sm:text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[#00695C]"
                     />
+                  </div>
+                  <div className="flex items-center space-x-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleMoveStage(idx, -1)}
+                      disabled={idx === 0}
+                      title="Move up"
+                      className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveStage(idx, 1)}
+                      disabled={idx === pipelineStages.length - 1}
+                      title="Move down"
+                      className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveStage(stage.id)}
+                      title="Remove stage"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
               ))}

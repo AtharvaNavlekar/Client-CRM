@@ -9,13 +9,34 @@ import * as dotenv from 'dotenv';
 
 dotenv.config();
 
-const databaseUrl = process.env.DATABASE_URL || 'postgres://postgres@localhost:5432/crm_local';
+const isProduction = process.env.NODE_ENV === 'production';
 
-if (!databaseUrl) {
-  const errorMessage = '[DATABASE CRITICAL ERROR] DATABASE_URL environment variable is mandatory. DialPulse CRM requires PostgreSQL persistence and does not permit in-memory or mock database fallbacks.';
-  console.error(errorMessage);
-  throw new Error(errorMessage);
+function resolveDatabaseUrl(): string {
+  const configured = process.env.DATABASE_URL?.trim();
+
+  if (isProduction) {
+    if (!configured) {
+      throw new Error(
+        '[DATABASE CRITICAL ERROR] DATABASE_URL environment variable is mandatory in production.'
+      );
+    }
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+        throw new Error('Unsupported protocol');
+      }
+    } catch {
+      throw new Error(
+        '[DATABASE CRITICAL ERROR] DATABASE_URL must be a valid PostgreSQL connection string in production.'
+      );
+    }
+    return configured;
+  }
+
+  return configured || 'postgres://postgres@localhost:5432/crm_local';
 }
+
+const databaseUrl = resolveDatabaseUrl();
 
 export const queryClient = postgres(databaseUrl, {
   prepare: false,
@@ -36,9 +57,23 @@ const dbHolder: {
   usingEmbedded: false,
 };
 
+export function resolveEmbeddedPostgresDataDir(): string {
+  const configuredDir = process.env.PGLITE_DATA_DIR?.trim();
+  if (configuredDir) {
+    return path.resolve(configuredDir);
+  }
+  return path.join(process.cwd(), 'data', 'pgdata');
+}
+
 export async function activateEmbeddedPostgres(
-  dataDir = path.join(process.cwd(), 'data', 'pgdata')
+  dataDir = resolveEmbeddedPostgresDataDir()
 ): Promise<void> {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      '[DATABASE CRITICAL ERROR] Embedded PostgreSQL (PGlite) fallback is prohibited in production.'
+    );
+  }
+
   if (dbHolder.usingEmbedded && dbHolder.embeddedClient) {
     return;
   }
@@ -65,6 +100,7 @@ export async function closeDatabaseConnections(): Promise<void> {
   if (dbHolder.embeddedClient) {
     await dbHolder.embeddedClient.close();
     dbHolder.embeddedClient = null;
+    dbHolder.usingEmbedded = false;
   }
   await queryClient.end({ timeout: 1 }).catch(() => {});
 }
@@ -79,4 +115,3 @@ export const db: PostgresJsDatabase<typeof schema> = new Proxy(
     },
   }
 );
-

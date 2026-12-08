@@ -20,7 +20,7 @@ import {
   Briefcase,
   AlertCircle
 } from 'lucide-react';
-import { Lead, LeadStage, LeadSource, User as UserType } from '../../types';
+import { Lead, LeadStage, LeadSource, User as UserType, PipelineStageConfig } from '../../types';
 import { LeadCard } from './LeadCard';
 import { useAuth, usePolicy } from '../../context/AuthContext';
 import { api } from '../../services/api';
@@ -28,6 +28,7 @@ import { api } from '../../services/api';
 interface KanbanBoardProps {
   leads: Lead[];
   users?: UserType[];
+  pipelineStages?: PipelineStageConfig[];
   onOpenDetail?: (lead: Lead) => void;
   onSelectLead?: (lead: Lead) => void;
   onStartCall: (lead: Lead) => void;
@@ -43,7 +44,7 @@ interface KanbanBoardProps {
   setSelectedRep?: (r: string) => void;
 }
 
-const STAGES: { id: LeadStage; title: string; color: string; border: string; dotBg: string; badgeBg: string }[] = [
+const DEFAULT_STAGES: { id: LeadStage; title: string; color: string; border: string; dotBg: string; badgeBg: string }[] = [
   { id: 'New', title: 'New Leads', color: 'text-sky-700 dark:text-sky-300', border: 'border-sky-300 dark:border-sky-800', dotBg: 'bg-sky-500', badgeBg: 'bg-sky-50 dark:bg-sky-950/60' },
   { id: 'Contacted', title: 'Contacted', color: 'text-indigo-700 dark:text-indigo-300', border: 'border-indigo-300 dark:border-indigo-800', dotBg: 'bg-indigo-500', badgeBg: 'bg-indigo-50 dark:bg-indigo-950/60' },
   { id: 'Follow-up', title: 'Follow-up Due', color: 'text-amber-700 dark:text-amber-300', border: 'border-amber-300 dark:border-amber-800', dotBg: 'bg-amber-500', badgeBg: 'bg-amber-50 dark:bg-amber-950/60' },
@@ -57,6 +58,7 @@ const SOURCES: LeadSource[] = ['Website', 'WhatsApp', 'Facebook', 'Google Ads', 
 export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   leads,
   users = [],
+  pipelineStages = [],
   onOpenDetail,
   onSelectLead,
   onStartCall,
@@ -71,10 +73,27 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   selectedRep,
   setSelectedRep
 }) => {
-  const { currentUser, users: authUsers } = useAuth();
+  const { users: authUsers } = useAuth();
   const { can } = usePolicy();
+  const canReassign = can('leads:reassign');
   const effectiveUsers = users && users.length > 0 ? users : authUsers;
   const handleOpenDetail = onOpenDetail || onSelectLead || (() => {});
+
+  const STAGES = pipelineStages.length > 0
+    ? [...pipelineStages]
+        .sort((a, b) => a.order - b.order)
+        .map((s) => {
+          const fallback = DEFAULT_STAGES.find((d) => d.id === s.id);
+          return {
+            id: s.id,
+            title: s.title || s.id,
+            color: s.color || fallback?.color || 'text-teal-700 dark:text-teal-300',
+            border: fallback?.border || 'border-teal-300 dark:border-teal-800',
+            dotBg: s.dotBg?.startsWith('bg-') ? s.dotBg : fallback?.dotBg || 'bg-teal-500',
+            badgeBg: fallback?.badgeBg || 'bg-teal-50 dark:bg-teal-950/60'
+          };
+        })
+    : DEFAULT_STAGES;
 
   // View Mode: 'board' (Kanban) or 'table' (Structured List)
   const [viewMode, setViewMode] = useState<'board' | 'table'>('board');
@@ -102,31 +121,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   const [bulkStage, setBulkStage] = useState<LeadStage | ''>('');
   const [bulkRepId, setBulkRepId] = useState<string>('');
   const [isApplyingBulk, setIsApplyingBulk] = useState<boolean>(false);
-  const [autoAssignmentEnabled, setAutoAssignmentEnabled] = useState<boolean>(true);
-  const [isTogglingAutoAssign, setIsTogglingAutoAssign] = useState<boolean>(false);
-
-  useEffect(() => {
-    api.getSettings()
-      .then((s) => {
-        if (s && typeof s.autoAssignmentEnabled === 'boolean') {
-          setAutoAssignmentEnabled(s.autoAssignmentEnabled);
-        }
-      })
-      .catch((err) => console.error('Failed to load auto-assign setting:', err));
-  }, []);
-
-  const handleToggleAutoAssign = async () => {
-    const nextVal = !autoAssignmentEnabled;
-    setIsTogglingAutoAssign(true);
-    try {
-      await api.toggleAutoAssignment(nextVal);
-      setAutoAssignmentEnabled(nextVal);
-    } catch (err) {
-      console.error('Failed to toggle auto-assignment:', err);
-    } finally {
-      setIsTogglingAutoAssign(false);
-    }
-  };
+  const [bulkError, setBulkError] = useState<string | null>(null);
 
   const handleToggleSelectLead = (leadId: string) => {
     setSelectedLeadIds((prev) => {
@@ -158,6 +153,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
     if (!updates.stage && !updates.assignedRepId) return;
 
     setIsApplyingBulk(true);
+    setBulkError(null);
     try {
       if (onBulkUpdate) {
         await onBulkUpdate(ids, updates);
@@ -168,8 +164,9 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
       setBulkStage('');
       setBulkRepId('');
       setIsBulkMode(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to apply bulk update:', err);
+      setBulkError(err?.message || 'Bulk update could not be applied.');
     } finally {
       setIsApplyingBulk(false);
     }
@@ -429,25 +426,14 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
 
         {/* Right Utility Buttons */}
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {/* Auto-Assign Switch */}
-          {can('users:create') && (
-            <button
-              id="btn-toggle-auto-assign"
-              type="button"
-              onClick={handleToggleAutoAssign}
-              disabled={isTogglingAutoAssign}
-              aria-label={`Toggle auto-assignment round-robin`}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                autoAssignmentEnabled
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
-                  : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
-              }`}
-              title="Round-robin distribution of incoming leads to sales reps"
-            >
-              <Zap className={`w-3.5 h-3.5 ${autoAssignmentEnabled ? 'text-emerald-600 fill-emerald-600' : 'text-slate-400'}`} />
-              <span>Auto-Assign: {autoAssignmentEnabled ? 'ON' : 'OFF'}</span>
-            </button>
-          )}
+          {/* Manual Assignment Status Indicator */}
+          <div
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border bg-slate-50 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700"
+            title="Leads are assigned manually by authorized managers or self-assigned on creation"
+          >
+            <Zap className="w-3.5 h-3.5 text-slate-400" />
+            <span>Manual Assignment</span>
+          </div>
 
           {/* Bulk Select Button */}
           {can('leads:update') && (
@@ -471,6 +457,22 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
           )}
         </div>
       </div>
+
+      {bulkError && (
+        <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{bulkError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBulkError(null)}
+            className="text-rose-600 hover:text-rose-800 font-bold px-2"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* 3. Main View Area: Board or Table */}
       {viewMode === 'board' ? (
@@ -641,15 +643,21 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
                       </td>
 
                       <td className="py-3 px-4">
-                        <MaterialDropdown
-                          id={`table-rep-${lead.id}`}
-                          value={lead.assignedRepId}
-                          ariaLabel={`Assign rep for ${lead.name}`}
-                          onChange={(val) => onAssignRep(lead.id, val)}
-                          variant="chip"
-                          triggerClassName="text-xs"
-                          options={effectiveUsers.map((u) => ({ value: u.id, label: `${u.name} (${u.role})` }))}
-                        />
+                        {canReassign ? (
+                          <MaterialDropdown
+                            id={`table-rep-${lead.id}`}
+                            value={lead.assignedRepId}
+                            ariaLabel={`Assign rep for ${lead.name}`}
+                            onChange={(val) => onAssignRep(lead.id, val)}
+                            variant="chip"
+                            triggerClassName="text-xs"
+                            options={effectiveUsers.map((u) => ({ value: u.id, label: `${u.name} (${u.role})` }))}
+                          />
+                        ) : (
+                          <span className="text-xs text-slate-700 dark:text-slate-300">
+                            {lead.assignedRepName || 'Unassigned'}
+                          </span>
+                        )}
                       </td>
 
                       <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
@@ -761,21 +769,23 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
           </div>
 
           {/* Quick Rep Bulk Dropdown */}
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-400">Reassign:</span>
-            <select
-              value={bulkRepId}
-              onChange={(e) => setBulkRepId(e.target.value)}
-              className="text-xs bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1 text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
-            >
-              <option value="">Select Rep...</option>
-              {effectiveUsers.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          {canReassign && (
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-slate-400">Reassign:</span>
+              <select
+                value={bulkRepId}
+                onChange={(e) => setBulkRepId(e.target.value)}
+                className="text-xs bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1 text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+              >
+                <option value="">Select Rep...</option>
+                {effectiveUsers.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <button
             type="button"

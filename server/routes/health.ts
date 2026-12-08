@@ -1,5 +1,6 @@
 import express from 'express';
 import { db } from '../db/client';
+import { isDatabaseInitialized } from '../db/init';
 import { sql } from 'drizzle-orm';
 import { redisService } from '../infrastructure/redis';
 import { metricsRegistry } from '../infrastructure/metrics';
@@ -14,18 +15,23 @@ healthRouter.get('/live', (req, res) => {
 });
 
 // READINESS: "Can this instance safely serve traffic?"
-// Checks critical dependencies (DB, Redis / Rate Limit Store)
+// Checks critical dependencies (DB init/migrations + live query, Redis / Rate Limit Store)
 healthRouter.get('/ready', async (req, res) => {
   let isReady = true;
   const checks: any = {};
 
-  // Check Postgres
-  try {
-    await db.execute(sql`SELECT 1`);
-    checks.database = 'UP';
-  } catch (error) {
-    checks.database = 'DOWN';
+  if (!isDatabaseInitialized()) {
+    checks.database = 'UNINITIALIZED';
     isReady = false;
+  } else {
+    // Check Postgres connectivity
+    try {
+      await db.execute(sql`SELECT 1`);
+      checks.database = 'UP';
+    } catch {
+      checks.database = 'DOWN';
+      isReady = false;
+    }
   }
 
   const requireRedis =
@@ -71,4 +77,3 @@ healthRouter.get('/metrics', requireMetricsAuth, (req, res) => {
   res.set('Content-Type', 'text/plain; version=0.0.4');
   res.send(metricsRegistry.metrics());
 });
-

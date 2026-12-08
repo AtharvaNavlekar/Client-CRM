@@ -28,7 +28,7 @@ import {
   AlertCircle,
   RefreshCw
 } from 'lucide-react';
-import { Lead, LeadStage, LeadSource, User } from '../../types';
+import { Lead, LeadStage, LeadSource, User, PipelineStageConfig } from '../../types';
 import { PIPELINE_STAGES, LEAD_SOURCES } from '../../constants/pipeline';
 import { AvatarBadge } from '../common/AvatarBadge';
 import { StatusPill } from '../common/StatusPill';
@@ -40,12 +40,13 @@ import { MobileFilterSheet } from './MobileFilterSheet';
 interface LeadsListViewProps {
   leads: Lead[];
   users?: User[];
+  pipelineStages?: PipelineStageConfig[];
   isLoading?: boolean;
   isRefreshing?: boolean;
   error?: string | null;
   onRefresh?: () => void;
   onUpdateLead: (updated: Lead) => void;
-  onBulkUpdate: (leadIds: string[], updates: Partial<Lead>) => void;
+  onBulkUpdate: (leadIds: string[], updates: Partial<Lead>) => Promise<void> | void;
   onInitiateCall?: (lead: Lead) => void;
   onOpenChat?: (lead: Lead) => void;
   onSelectLead?: (lead: Lead) => void;
@@ -59,6 +60,7 @@ type SortOrder = 'asc' | 'desc';
 export const LeadsListView: React.FC<LeadsListViewProps> = ({
   leads,
   users = [],
+  pipelineStages = [],
   isLoading = false,
   isRefreshing = false,
   error = null,
@@ -71,6 +73,14 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   onOpenAddLead,
   onOpenImport
 }) => {
+  const effectiveStageOptions = useMemo(() => {
+    if (pipelineStages.length > 0) {
+      return [...pipelineStages]
+        .sort((a, b) => a.order - b.order)
+        .map((s) => ({ value: s.id, label: s.title || s.id }));
+    }
+    return PIPELINE_STAGES.map((st) => ({ value: st, label: st }));
+  }, [pipelineStages]);
   // Search & Field Picker
   const [searchField, setSearchField] = useState<'name' | 'phone' | 'email' | 'company'>('name');
   const [searchQuery, setSearchQuery] = useState('');
@@ -113,6 +123,8 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   const [bulkStatus, setBulkStatus] = useState<string>('');
   const [bulkAssignee, setBulkAssignee] = useState<string>('');
   const [bulkRating, setBulkRating] = useState<number>(0);
+  const [bulkEditError, setBulkEditError] = useState<string | null>(null);
+  const [isBulkSubmitting, setIsBulkSubmitting] = useState(false);
   const bulkEditTrapRef = useModalFocusTrap(isBulkEditOpen, () => setIsBulkEditOpen(false));
 
   const [isBulkWacaOpen, setIsBulkWacaOpen] = useState(false);
@@ -303,8 +315,8 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   };
 
   // Bulk Edit Execution
-  const handleApplyBulkEdit = () => {
-    if (selectedIds.size === 0) return;
+  const handleApplyBulkEdit = async () => {
+    if (selectedIds.size === 0 || isBulkSubmitting) return;
     const updates: Partial<Lead> = {};
     if (bulkStatus) updates.stage = bulkStatus as LeadStage;
     if (bulkAssignee) {
@@ -318,11 +330,19 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
       updates.customFields = { rating: bulkRating };
     }
 
-    onBulkUpdate(Array.from(selectedIds), updates);
-    setIsBulkEditOpen(false);
-    setBulkStatus('');
-    setBulkAssignee('');
-    setBulkRating(0);
+    setBulkEditError(null);
+    setIsBulkSubmitting(true);
+    try {
+      await onBulkUpdate(Array.from(selectedIds), updates);
+      setIsBulkEditOpen(false);
+      setBulkStatus('');
+      setBulkAssignee('');
+      setBulkRating(0);
+    } catch (err: any) {
+      setBulkEditError(err?.message || 'Bulk update could not be completed.');
+    } finally {
+      setIsBulkSubmitting(false);
+    }
   };
 
   // Bulk WACA Message Execution
@@ -614,8 +634,8 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
                 }}
                 variant="chip"
                 options={[
-                  { value: 'all', label: `All Stages (${PIPELINE_STAGES.length})` },
-                  ...PIPELINE_STAGES.map((st) => ({ value: st, label: st })),
+                  { value: 'all', label: `All Stages (${effectiveStageOptions.length})` },
+                  ...effectiveStageOptions,
                 ]}
               />
             </div>
@@ -1359,6 +1379,13 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
             </div>
 
             <div className="space-y-4 pt-1">
+              {bulkEditError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{bulkEditError}</span>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-medium text-[#475569] dark:text-[#94A3B8] mb-1.5 uppercase tracking-wider">
                   Update Lead Stage
@@ -1370,7 +1397,7 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
                   variant="form"
                   options={[
                     { value: '', label: 'Leave Unchanged' },
-                    ...PIPELINE_STAGES.map((st) => ({ value: st, label: st })),
+                    ...effectiveStageOptions,
                   ]}
                 />
               </div>
@@ -1435,10 +1462,11 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
               </button>
               <button
                 type="button"
+                disabled={isBulkSubmitting}
                 onClick={handleApplyBulkEdit}
-                className="px-5 py-2 text-xs font-semibold rounded-full bg-[#00695C] text-white hover:bg-[#005449] shadow-xs"
+                className="px-5 py-2 text-xs font-semibold rounded-full bg-[#00695C] text-white hover:bg-[#005449] shadow-xs disabled:opacity-50"
               >
-                Apply Updates
+                {isBulkSubmitting ? 'Applying...' : 'Apply Updates'}
               </button>
             </div>
           </div>

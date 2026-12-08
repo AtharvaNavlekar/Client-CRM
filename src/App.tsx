@@ -19,8 +19,8 @@ import { SettingsView } from './components/settings/SettingsView';
 import { TrustComplianceView } from './components/compliance/TrustComplianceView';
 import { ActivityLogsView } from './components/audit/ActivityLogsView';
 import { LoginModal } from './components/auth/LoginModal';
-import { Plus } from 'lucide-react';
-import { Lead, Call, Message, LeadStage } from './types';
+import { Plus, AlertCircle, X } from 'lucide-react';
+import { Lead, Call, Message, LeadStage, CustomField, PipelineStageConfig } from './types';
 import { useAuth, AuthProvider, AuthContext } from './context/AuthContext';
 import { ThemeProvider, ThemeContext } from './context/ThemeContext';
 import { api, setAppSecurityLocked } from './services/api';
@@ -92,8 +92,11 @@ const AppContent: React.FC = () => {
   const [leads, setLeads] = useState<Lead[]>([]);
   const [calls, setCalls] = useState<Call[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [pipelineStages, setPipelineStages] = useState<PipelineStageConfig[]>([]);
+  const [customFields, setCustomFields] = useState<CustomField[]>([]);
   const [isLoadingData, setIsLoadingData] = useState<boolean>(true);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Global Search state
@@ -108,6 +111,18 @@ const AppContent: React.FC = () => {
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const isDesktop = useIsDesktop();
 
+  // Tenant Settings Fetcher
+  const loadSettings = useCallback(async () => {
+    if (isSecurityLocked) return;
+    try {
+      const settings = await api.getSettings();
+      if (settings?.pipelineStages) setPipelineStages(settings.pipelineStages);
+      if (settings?.customFields) setCustomFields(settings.customFields);
+    } catch (err) {
+      console.error('Failed to load tenant settings:', err);
+    }
+  }, [isSecurityLocked]);
+
   // Real Data Fetcher
   const loadCrmData = useCallback(async () => {
     if (isSecurityLocked) {
@@ -118,14 +133,17 @@ const AppContent: React.FC = () => {
     setIsLoadingData(true);
     setDataError(null);
     try {
-      const [fetchedLeads, fetchedCalls, fetchedMessages] = await Promise.all([
+      const [fetchedLeads, fetchedCalls, fetchedMessages, fetchedSettings] = await Promise.all([
         api.getLeads().catch(() => []),
         api.getCalls().catch(() => []),
-        api.getMessages().catch(() => [])
+        api.getMessages().catch(() => []),
+        api.getSettings().catch(() => null)
       ]);
       setLeads(fetchedLeads);
       setCalls(fetchedCalls);
       setMessages(fetchedMessages || []);
+      if (fetchedSettings?.pipelineStages) setPipelineStages(fetchedSettings.pipelineStages);
+      if (fetchedSettings?.customFields) setCustomFields(fetchedSettings.customFields);
     } catch (err: any) {
       console.error('Failed to load CRM data:', err);
       setDataError(err?.message || 'Failed to fetch CRM records from database');
@@ -149,31 +167,72 @@ const AppContent: React.FC = () => {
     loadCrmData();
   };
 
-  // Handler: Single Lead update (persisted via API)
+  // Sync a server-persisted lead into local state without firing a duplicate PUT
+  const syncLeadState = (savedLead: Lead) => {
+    setLeads((prev) => prev.map((l) => (l.id === savedLead.id ? savedLead : l)));
+    setSelectedLeadForDetail((prev) => (prev?.id === savedLead.id ? savedLead : prev));
+  };
+
+  // Handler: Single Lead update (persisted via API with optimistic concurrency)
   const handleUpdateLead = async (updated: Lead) => {
     if (isSecurityLocked) return;
+    setActionError(null);
+    const previous = leads.find((l) => l.id === updated.id);
     setLeads((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
     if (selectedLeadForDetail?.id === updated.id) {
       setSelectedLeadForDetail(updated);
     }
     try {
-      await api.updateLead(updated.id, updated);
-    } catch (err) {
+      const saved = await api.updateLead(updated.id, {
+        name: updated.name,
+        phone: updated.phone,
+        email: updated.email,
+        source: updated.source,
+        stage: updated.stage,
+        assignedRepId: updated.assignedRepId,
+        assignedRepName: updated.assignedRepName,
+        notes: updated.notes,
+        industry: updated.industry,
+        value: updated.value,
+        callbackReminder: updated.callbackReminder,
+        customFields: updated.customFields,
+        version: updated.version ?? previous?.version,
+        updatedAt: updated.updatedAt ?? previous?.updatedAt
+      });
+      syncLeadState(saved);
+    } catch (err: any) {
       console.error('Failed to persist lead update:', err);
+      if (previous) {
+        syncLeadState(previous);
+      }
+      if (err?.status === 409 || err?.code === 'CONCURRENCY_CONFLICT') {
+        setActionError('Lead was modified in another session. Refreshing latest record...');
+        loadCrmData();
+      } else {
+        setActionError(err?.message || 'Failed to persist lead update.');
+      }
     }
   };
 
-  // Handler: Bulk update leads (persisted via API)
+  // Handler: Bulk update leads (truthful server-side execution — no silent optimistic lie)
   const handleBulkUpdate = async (leadIds: string[], updates: Partial<Lead>) => {
     if (isSecurityLocked) return;
-    const idSet = new Set(leadIds);
-    setLeads((prev) =>
-      prev.map((l) => (idSet.has(l.id) ? { ...l, ...updates } : l))
-    );
+    setActionError(null);
     try {
-      await api.bulkUpdateLeads(leadIds, updates);
-    } catch (err) {
+      const result = await api.bulkUpdateLeads(leadIds, {
+        stage: updates.stage,
+        assignedRepId: updates.assignedRepId
+      });
+      if (result?.jobId) {
+        // Refresh once background worker settles if available
+        setTimeout(() => loadCrmData(), 1500);
+      } else {
+        await loadCrmData();
+      }
+    } catch (err: any) {
       console.error('Failed to persist bulk update:', err);
+      setActionError(err?.message || 'Bulk update could not be queued.');
+      throw err;
     }
   };
 
@@ -286,6 +345,23 @@ const AppContent: React.FC = () => {
 
         <ImpersonationBanner />
 
+        {actionError && (
+          <div className="mx-3 sm:mx-6 mt-2 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span className="truncate font-medium">{actionError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              aria-label="Dismiss error"
+              className="p-1 rounded hover:bg-rose-100 dark:hover:bg-rose-900 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* View Router */}
         <main className="flex-1 min-h-0 overflow-hidden relative flex flex-col">
           {selectedLeadForDetail ? (
@@ -293,26 +369,12 @@ const AppContent: React.FC = () => {
               leadId={selectedLeadForDetail.id}
               initialLead={selectedLeadForDetail}
               users={users}
+              pipelineStages={pipelineStages}
+              customFields={customFields}
               onBack={() => setSelectedLeadForDetail(null)}
               onStartCall={handleStartCall}
               onOpenWhatsApp={handleOpenWhatsApp}
-              onUpdateLead={handleUpdateLead}
-              onUpdateStage={(leadId, stage) => {
-                handleUpdateLead({
-                  ...selectedLeadForDetail,
-                  stage
-                });
-              }}
-              onAssignRep={(leadId, repId) => {
-                const rep = users.find((u) => u.id === repId);
-                if (rep) {
-                  handleUpdateLead({
-                    ...selectedLeadForDetail,
-                    assignedRepId: rep.id,
-                    assignedRepName: rep.name
-                  });
-                }
-              }}
+              onUpdateLead={syncLeadState}
             />
           ) : (
             <>
@@ -321,6 +383,7 @@ const AppContent: React.FC = () => {
             <LeadsListView
               leads={leads}
               users={users}
+              pipelineStages={pipelineStages}
               isLoading={isLoadingData}
               isRefreshing={isRefreshing}
               error={dataError}
@@ -378,30 +441,26 @@ const AppContent: React.FC = () => {
               <KanbanBoard
                 leads={leads}
                 users={users}
+                pipelineStages={pipelineStages}
                 onUpdateStage={(leadId, stage) => {
-                  setLeads((prev) =>
-                    prev.map((l) => (l.id === leadId ? { ...l, stage } : l))
-                  );
-                  api.updateLead(leadId, { stage }).catch((err) => console.error(err));
+                  const target = leads.find((l) => l.id === leadId);
+                  if (!target) return;
+                  handleUpdateLead({ ...target, stage });
                 }}
                 onSelectLead={(lead) => setSelectedLeadForDetail(lead)}
                 onOpenDetail={(lead) => setSelectedLeadForDetail(lead)}
                 onStartCall={handleStartCall}
                 onOpenWhatsApp={handleOpenWhatsApp}
                 onAssignRep={(leadId, repId) => {
+                  const target = leads.find((l) => l.id === leadId);
                   const rep = users.find((u) => u.id === repId);
-                  if (rep) {
-                    setLeads((prev) =>
-                      prev.map((l) => (l.id === leadId ? { ...l, assignedRepId: rep.id, assignedRepName: rep.name } : l))
-                    );
-                    api.updateLead(leadId, { assignedRepId: rep.id, assignedRepName: rep.name }).catch((err) => console.error(err));
+                  if (target && rep) {
+                    handleUpdateLead({ ...target, assignedRepId: rep.id, assignedRepName: rep.name });
                   }
                 }}
                 onOpenAddLead={() => setIsAddLeadOpen(true)}
                 onOpenBulkImport={() => setIsBulkImportOpen(true)}
-                onBulkUpdate={(ids, updates) => {
-                  handleBulkUpdate(ids, updates);
-                }}
+                onBulkUpdate={(ids, updates) => handleBulkUpdate(ids, updates)}
               />
             </div>
           )}
@@ -451,7 +510,7 @@ const AppContent: React.FC = () => {
 
           {currentView === 'settings' && (
             <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
-              <SettingsView onDataReset={handleRefreshAll} />
+              <SettingsView onDataReset={handleRefreshAll} onSettingsUpdated={loadSettings} />
             </div>
           )}
 
@@ -486,13 +545,15 @@ const AppContent: React.FC = () => {
           setLeads((prev) => [created, ...prev]);
         }}
         users={users}
+        pipelineStages={pipelineStages}
+        customFields={customFields}
       />
 
       <BulkImportModal
         isOpen={isBulkImportOpen}
         onClose={() => setIsBulkImportOpen(false)}
-        onImportComplete={(imported) => {
-          setLeads((prev) => [...imported, ...prev]);
+        onImportComplete={() => {
+          loadCrmData();
         }}
         users={users}
       />
@@ -502,33 +563,20 @@ const AppContent: React.FC = () => {
         lead={activeCallingLead}
         currentUser={currentUser}
         onClose={() => setActiveCallingLead(null)}
-        onCallLogged={(callData) => {
-          const newCall: Call = {
-            id: `call-${Date.now()}`,
+        onCallLogged={async (callData) => {
+          const saved = await api.logCall({
             leadId: callData.leadId,
-            leadName: activeCallingLead?.name || 'Lead',
-            leadPhone: activeCallingLead?.phone || '',
-            repId: currentUser?.id || 'u1',
-            repName: currentUser?.name || 'Aakash Verma',
-            timestamp: new Date().toISOString(),
             duration: callData.duration,
             outcome: callData.outcome,
             notes: callData.notes,
-            recordingSimulated: true
-          };
-          setCalls((prev) => [newCall, ...prev]);
-
-          if (activeCallingLead && callData.outcome) {
-            let nextStage: LeadStage = activeCallingLead.stage;
-            if (callData.outcome === 'Converted') nextStage = 'Won';
-            else if (callData.outcome === 'Not Interested') nextStage = 'Lost';
-            else if (callData.outcome === 'Call Back Later') nextStage = 'Follow-up';
-            else if (activeCallingLead.stage === 'New') nextStage = 'Contacted';
-
-            handleUpdateLead({
-              ...activeCallingLead,
-              stage: nextStage
-            });
+            callbackReminder: callData.callbackReminder
+          });
+          const persistedCall = saved.call || (saved as unknown as Call);
+          if (persistedCall && persistedCall.id) {
+            setCalls((prev) => [persistedCall, ...prev]);
+          }
+          if (saved.lead) {
+            syncLeadState(saved.lead);
           }
         }}
       />

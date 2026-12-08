@@ -34,12 +34,32 @@ export function sanitizeUser(user: User): User {
   return safe;
 }
 
-// Compute real report metrics from database records scoped to tenant
+import { tenantConfigService, DEFAULT_PIPELINE_STAGES } from './services/tenantConfigService';
+
+// Compute real report metrics from database records scoped strictly to tenant
 export async function calculateReports(tenantId?: string): Promise<ReportStats> {
-  const leadsData = tenantId ? await db.select().from(leads).where(eq(leads.tenantId, tenantId)) : await db.select().from(leads);
-  const callsData = tenantId ? await db.select().from(calls).where(eq(calls.tenantId, tenantId)) : await db.select().from(calls);
-  const usersData = tenantId ? await db.select().from(users).where(eq(users.tenantId, tenantId)) : await db.select().from(users);
-  
+  if (!tenantId) {
+    return {
+      totalLeads: 0,
+      callsMadeToday: 0,
+      conversionRate: 0,
+      leadsWon: 0,
+      leadsLost: 0,
+      whatsappDeliveryRate: 100,
+      leadsBySource: [],
+      leadsByStage: DEFAULT_PIPELINE_STAGES.map((st) => ({ stage: st.id as any, count: 0 })),
+      callsPerRep: [],
+      leadsOverTime: [],
+      hourlyCallActivity: [],
+      repLeaderboard: []
+    };
+  }
+
+  const leadsData = await db.select().from(leads).where(eq(leads.tenantId, tenantId));
+  const callsData = await db.select().from(calls).where(eq(calls.tenantId, tenantId));
+  const usersData = await db.select().from(users).where(eq(users.tenantId, tenantId));
+  const pipelineStages = await tenantConfigService.getPipelineStages(tenantId);
+
   const leadsObj = leadsData as unknown as Lead[];
   const callsObj = callsData as any[];
   const usersObj = usersData as any[];
@@ -49,7 +69,7 @@ export async function calculateReports(tenantId?: string): Promise<ReportStats> 
   const leadsLost = leadsObj.filter((l: Lead) => l.stage === 'Lost').length;
   const conversionRate = totalLeads > 0 ? Math.round((leadsWon / totalLeads) * 100) : 0;
 
-  // Calls made today (in Indian local time or last 24h)
+  // Calls made today (last 24h)
   const oneDayAgo = Date.now() - 24 * 3600 * 1000;
   const callsMadeToday = callsObj.filter((c: any) => new Date(c.timestamp).getTime() >= oneDayAgo).length;
 
@@ -64,8 +84,8 @@ export async function calculateReports(tenantId?: string): Promise<ReportStats> 
     percentage: totalLeads > 0 ? Math.round((count / totalLeads) * 100) : 0
   })).sort((a, b) => b.count - a.count);
 
-  // Stage breakdown
-  const stages: Array<Lead['stage']> = ['New', 'Contacted', 'Follow-up', 'Negotiation', 'Won', 'Lost'];
+  // Stage breakdown (tenant-configured stages)
+  const stages: Array<Lead['stage']> = pipelineStages.map((s) => s.id as Lead['stage']);
   const leadsByStage = stages.map(st => ({
     stage: st,
     count: leadsObj.filter((l: Lead) => l.stage === st).length

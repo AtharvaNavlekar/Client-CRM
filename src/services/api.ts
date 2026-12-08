@@ -11,7 +11,8 @@ import {
   RolePermission,
   PipelineStageConfig,
   ContactFrequencyRules,
-  Team
+  Team,
+  LeadActivityResponse
 } from '../types';
 
 const TOKEN_STORAGE_KEY = 'dialpulse_access_token';
@@ -299,6 +300,11 @@ export const api = {
     return res.json();
   },
 
+  async getLeadActivity(id: string): Promise<LeadActivityResponse> {
+    const res = await authFetch(`/api/leads/${encodeURIComponent(id)}/activity`);
+    return res.json();
+  },
+
   async createLead(lead: Partial<Lead>): Promise<Lead> {
     const res = await authFetch('/api/leads', {
       method: 'POST',
@@ -309,7 +315,7 @@ export const api = {
   },
 
   async updateLead(id: string, updates: Partial<Lead> & { userName?: string; userRole?: string; version?: number; updatedAt?: string; confirmed?: boolean }): Promise<Lead & { requiresApproval?: boolean; message?: string }> {
-    const res = await authFetch(`/api/leads/${id}`, {
+    const res = await authFetch(`/api/leads/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updates)
@@ -318,7 +324,7 @@ export const api = {
   },
 
   async deleteLead(id: string, confirmed?: boolean): Promise<{ success?: boolean; id?: string; requiresApproval?: boolean; message?: string }> {
-    const res = await authFetch(`/api/leads/${id}`, {
+    const res = await authFetch(`/api/leads/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ confirmed })
@@ -336,11 +342,11 @@ export const api = {
   },
 
   async getJob(jobId: string): Promise<any> {
-    const res = await authFetch(`/api/jobs/${jobId}`);
+    const res = await authFetch(`/api/jobs/${encodeURIComponent(jobId)}`);
     return res.json();
   },
 
-  async bulkUpdateLeads(leadIds: string[], updates: { stage?: string; assignedRepId?: string }): Promise<{ success: boolean; count: number }> {
+  async bulkUpdateLeads(leadIds: string[], updates: { stage?: string; assignedRepId?: string }): Promise<{ success?: boolean; count?: number; jobId?: string; status?: string }> {
     const res = await authFetch('/api/leads/bulk-update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -527,6 +533,8 @@ export const api = {
     rolePermissions: RolePermission[];
     pipelineStages: PipelineStageConfig[];
     autoAssignmentEnabled: boolean;
+    autoAssignmentSupported?: boolean;
+    canManageSettings?: boolean;
   }> {
     const res = await authFetch('/api/settings');
     return res.json();
