@@ -12,7 +12,8 @@ import {
   ResilientRedisStore
 } from '../server/middleware/rateLimits';
 import { globalErrorHandler } from '../server/middleware/errorHandler';
-import { RedisService } from '../server/infrastructure/redis';
+import { RedisService, redisService } from '../server/infrastructure/redis';
+import { closeDatabaseConnections } from '../server/db/client';
 import { metricsRegistry } from '../server/infrastructure/metrics';
 import { Logger } from '../server/infrastructure/logger';
 import { requireMetricsAuth, signAccessToken } from '../server/auth';
@@ -32,6 +33,8 @@ async function startHttpServer(app: express.Express): Promise<{ server: http.Ser
 async function stopHttpServer(server: http.Server): Promise<void> {
   return new Promise((resolve, reject) => {
     server.close((err) => (err ? reject(err) : resolve()));
+    server.closeIdleConnections?.();
+    server.closeAllConnections?.();
   });
 }
 
@@ -54,7 +57,16 @@ describe('DialPulse CRM — Comprehensive Distributed Rate Limiting Suite', () =
   let adminRedis: Redis;
 
   before(async () => {
-    adminRedis = new Redis(REDIS_URL);
+    adminRedis = new Redis(REDIS_URL, {
+      connectTimeout: 5000,
+      maxRetriesPerRequest: 1,
+      lazyConnect: true,
+      retryStrategy: (times) => (times <= 2 ? 250 : null)
+    });
+    adminRedis.on('error', () => {
+      // Handled via explicit connect/ping assertion
+    });
+    await adminRedis.connect();
     const pong = await adminRedis.ping();
     assert.strictEqual(pong, 'PONG', 'Live Redis instance must be running for distributed rate limit tests');
     // Clean any test namespace leftovers
@@ -63,10 +75,40 @@ describe('DialPulse CRM — Comprehensive Distributed Rate Limiting Suite', () =
   });
 
   after(async () => {
+    const cleanupErrors: Error[] = [];
     if (adminRedis) {
-      const keys = await adminRedis.keys('dp:*');
-      if (keys.length > 0) await adminRedis.del(...keys);
-      await adminRedis.quit();
+      if (adminRedis.status === 'ready' || adminRedis.status === 'connect') {
+        try {
+          const keys = await adminRedis.keys('dp:*');
+          if (keys.length > 0) await adminRedis.del(...keys);
+        } catch (err: any) {
+          cleanupErrors.push(err instanceof Error ? err : new Error(String(err)));
+        }
+        try {
+          await adminRedis.quit();
+        } catch (err: any) {
+          cleanupErrors.push(err instanceof Error ? err : new Error(String(err)));
+          adminRedis.disconnect(false);
+        }
+      } else if (adminRedis.status !== 'end') {
+        adminRedis.disconnect(false);
+      }
+    }
+    try {
+      await redisService.disconnect();
+    } catch (err: any) {
+      cleanupErrors.push(err instanceof Error ? err : new Error(String(err)));
+    }
+    try {
+      await closeDatabaseConnections();
+    } catch (err: any) {
+      cleanupErrors.push(err instanceof Error ? err : new Error(String(err)));
+    }
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(
+        cleanupErrors,
+        `Rate-limit suite cleanup failed: ${cleanupErrors.map((e) => e.message).join('; ')}`
+      );
     }
   });
 
