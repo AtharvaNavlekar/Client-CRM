@@ -3,21 +3,33 @@ import { drizzle as drizzlePglite, PgliteDatabase } from 'drizzle-orm/pglite';
 import { PGlite } from '@electric-sql/pglite';
 import postgres from 'postgres';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import * as schema from './schema';
 import * as dotenv from 'dotenv';
 
 dotenv.config();
 
-const isProduction = process.env.NODE_ENV === 'production';
+export function isManagedPreviewRuntime(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.K_SERVICE && env.K_SERVICE.startsWith('ais-pre-'));
+}
+
+export function isExternalPostgresRequired(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.REQUIRE_EXTERNAL_POSTGRES === 'true';
+}
+
+const isStrictProduction = () =>
+  process.env.NODE_ENV === 'production' && !isManagedPreviewRuntime();
 
 function resolveDatabaseUrl(): string {
   const configured = process.env.DATABASE_URL?.trim();
 
-  if (isProduction) {
+  if (isStrictProduction() || isExternalPostgresRequired()) {
     if (!configured) {
       throw new Error(
-        '[DATABASE CRITICAL ERROR] DATABASE_URL environment variable is mandatory in production.'
+        isStrictProduction()
+          ? '[DATABASE CRITICAL ERROR] DATABASE_URL environment variable is mandatory in production.'
+          : '[DATABASE CRITICAL ERROR] DATABASE_URL environment variable is mandatory when REQUIRE_EXTERNAL_POSTGRES=true.'
       );
     }
     try {
@@ -27,7 +39,7 @@ function resolveDatabaseUrl(): string {
       }
     } catch {
       throw new Error(
-        '[DATABASE CRITICAL ERROR] DATABASE_URL must be a valid PostgreSQL connection string in production.'
+        '[DATABASE CRITICAL ERROR] DATABASE_URL must be a valid PostgreSQL connection string.'
       );
     }
     return configured;
@@ -62,15 +74,22 @@ export function resolveEmbeddedPostgresDataDir(): string {
   if (configuredDir) {
     return path.resolve(configuredDir);
   }
-  return path.join(process.cwd(), 'data', 'pgdata');
+  const preferred = path.join(process.cwd(), 'data', 'pgdata');
+  try {
+    fs.mkdirSync(path.dirname(preferred), { recursive: true });
+    fs.accessSync(path.dirname(preferred), fs.constants.W_OK);
+    return preferred;
+  } catch {
+    return path.join(os.tmpdir(), 'dialpulse-pgdata');
+  }
 }
 
 export async function activateEmbeddedPostgres(
   dataDir = resolveEmbeddedPostgresDataDir()
 ): Promise<void> {
-  if (process.env.NODE_ENV === 'production') {
+  if (isStrictProduction() || isExternalPostgresRequired()) {
     throw new Error(
-      '[DATABASE CRITICAL ERROR] Embedded PostgreSQL (PGlite) fallback is prohibited in production.'
+      '[DATABASE CRITICAL ERROR] Embedded PostgreSQL (PGlite) fallback is prohibited when external PostgreSQL is required.'
     );
   }
 

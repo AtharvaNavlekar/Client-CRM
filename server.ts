@@ -28,7 +28,6 @@ import {
 } from './server/middleware/rateLimits';
 import jwt from 'jsonwebtoken';
 import bcryptjs from 'bcryptjs';
-import { createServer as createViteServer } from 'vite';
 import { initializeDatabase } from './server/db/init';
 import { aiService } from './server/services/ai/aiService';
 import {
@@ -1042,13 +1041,36 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     const isCreator = job.createdBy === req.securityContext!.actorUserId;
     const normRole = normalizeRoleName(String(req.securityContext!.actorRole || ''));
-    const isManager = ['owner', 'cto', 'it', 'tl_head', 'tl'].includes(normRole);
+    const isTenantAdmin = ['owner', 'cto', 'it'].includes(normRole);
 
-    if (!isCreator && !isManager) {
+    if (!isCreator && !isTenantAdmin) {
       return res.status(403).json({ error: 'Forbidden: Cannot view this job', code: 'FORBIDDEN' });
     }
 
-    return res.json(job);
+    const rawError = job.errorDetails as Record<string, any> | null | undefined;
+    const safeErrorDetails = rawError
+      ? {
+          code: typeof rawError.code === 'string' ? rawError.code : 'JOB_FAILED',
+          message: typeof rawError.message === 'string' ? rawError.message : 'Background job failed.',
+          ...(typeof rawError.attemptsMade === 'number' ? { attemptsMade: rawError.attemptsMade } : {}),
+          ...(typeof rawError.maxAttempts === 'number' ? { maxAttempts: rawError.maxAttempts } : {})
+        }
+      : null;
+
+    return res.json({
+      id: job.id,
+      type: job.type,
+      status: job.status,
+      tenantId: job.tenantId,
+      createdBy: job.createdBy,
+      progress: job.progress,
+      resultMetadata: job.resultMetadata,
+      errorDetails: safeErrorDetails,
+      createdAt: job.createdAt,
+      startedAt: job.startedAt,
+      completedAt: job.completedAt,
+      failedAt: job.failedAt
+    });
   });
 
   targetApp.post('/api/leads', async (req, res) => {
@@ -2666,6 +2688,7 @@ async function startServer() {
 
   // Vite middleware for development & static serving for production
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -2679,7 +2702,10 @@ async function startServer() {
     });
   }
 
-  let serverPort = parseInt(process.env.PORT || '', 10) || 3000;
+  let serverPort =
+    parseInt(process.env.APP_PORT || '', 10) ||
+    parseInt(process.env.DEFAULT_APP_PORT || '', 10) ||
+    (process.env.NGINX_PORT ? 3000 : parseInt(process.env.PORT || '', 10) || 3000);
   const portArgIdx = process.argv.indexOf('--port');
   if (portArgIdx !== -1 && process.argv[portArgIdx + 1]) {
     serverPort = parseInt(process.argv[portArgIdx + 1], 10) || serverPort;

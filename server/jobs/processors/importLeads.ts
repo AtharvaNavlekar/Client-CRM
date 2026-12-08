@@ -1,4 +1,4 @@
-import { Job } from 'bullmq';
+import { Job, UnrecoverableError } from 'bullmq';
 import { eq, and } from 'drizzle-orm';
 import crypto from 'crypto';
 import { ImportLeadsPayload } from '../types';
@@ -44,22 +44,22 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
   const { tenantId, securityContext, leads: rawLeads, jobId } = job.data;
 
   if (!tenantId) {
-    throw new Error('Tenant context is required for lead import.');
+    throw new UnrecoverableError('Tenant context is required for lead import.');
   }
 
   if (!Array.isArray(rawLeads) || rawLeads.length === 0) {
-    throw new Error('Import payload must include a non-empty leads array.');
+    throw new UnrecoverableError('Import payload must include a non-empty leads array.');
   }
 
   // 1. Reload tenant status and actor user from DB at execution time (never trust stale queued permissions)
   const [tenantRow] = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
   if (!tenantRow || (tenantRow.status !== 'active' && tenantRow.status !== 'trial')) {
-    throw new Error('Tenant organization is inactive or not found.');
+    throw new UnrecoverableError('Tenant organization is inactive or not found.');
   }
 
   const [actorUser] = await db.select().from(users).where(eq(users.id, securityContext.actorUserId)).limit(1);
   if (!actorUser) {
-    throw new Error('Actor user no longer exists.');
+    throw new UnrecoverableError('Actor user no longer exists.');
   }
 
   const isPlatformStaff = Boolean(
@@ -67,7 +67,7 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
     ['platform_admin', 'platform_support', 'platform_security'].includes(actorUser.role)
   );
   if (!isPlatformStaff && actorUser.tenantId !== tenantId) {
-    throw new Error('Actor user does not belong to target tenant.');
+    throw new UnrecoverableError('Actor user does not belong to target tenant.');
   }
 
   const freshContext: SecurityContext = {
@@ -82,7 +82,7 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
   };
 
   if (!(await can(freshContext, 'leads:create')) || !(await can(freshContext, 'leads:import'))) {
-    throw new Error('Authorization denied at execution time for lead import.');
+    throw new UnrecoverableError('Authorization denied at execution time for lead import.');
   }
 
   // 2. Load tenant-specific pipeline stages, custom fields, and existing phone index

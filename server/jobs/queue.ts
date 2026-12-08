@@ -1,22 +1,32 @@
 import { Queue, JobsOptions } from 'bullmq';
+import type { Redis } from 'ioredis';
 import { redisService } from '../infrastructure/redis';
 import { jobRepository } from '../repositories/jobRepository';
 import { JobType, JobPayload } from './types';
 import { SecurityContext } from '../../src/types';
 import { AppError } from '../middleware/errorHandler';
 
-let cachedQueue: Queue | null = null;
+export const CRM_QUEUE_NAME = process.env.BULLMQ_QUEUE_NAME?.trim() || 'crm-jobs';
 
-function getQueue(): Queue | null {
+let cachedQueue: Queue | null = null;
+let cachedClient: Redis | null = null;
+
+export function getCrmQueue(): Queue | null {
   if (!redisService.isAvailable()) {
     return null;
   }
+  const connection = redisService.getClient();
+  if (!connection) {
+    return null;
+  }
+  if (cachedQueue && cachedClient !== connection) {
+    cachedQueue.close().catch(() => {});
+    cachedQueue = null;
+    cachedClient = null;
+  }
   if (!cachedQueue) {
-    const connection = redisService.getClient();
-    if (!connection) {
-      return null;
-    }
-    cachedQueue = new Queue('crm-jobs', {
+    cachedClient = connection;
+    cachedQueue = new Queue(CRM_QUEUE_NAME, {
       connection,
       defaultJobOptions: {
         attempts: 3,
@@ -37,8 +47,8 @@ function getQueue(): Queue | null {
   return cachedQueue;
 }
 
-// Export getter-backed reference for worker compatibility
-export const crmQueue = getQueue();
+// Export getter-backed reference for backwards compatibility
+export const crmQueue = getCrmQueue();
 
 /**
  * Enqueue a job into BullMQ and create a durable tracking record in PostgreSQL.
@@ -59,7 +69,7 @@ export async function enqueueJob<T extends JobPayload>(
     throw new AppError('NO_TENANT_SCOPE', 403, 'Cannot enqueue job without a valid tenant context.');
   }
 
-  const queue = getQueue();
+  const queue = getCrmQueue();
   if (!queue || !redisService.isAvailable()) {
     throw new AppError(
       'JOB_QUEUE_UNAVAILABLE',

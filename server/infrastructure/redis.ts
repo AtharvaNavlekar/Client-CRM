@@ -424,3 +424,70 @@ export function createHmacSafeKey(
   return `dp:${namespace}:${tenantId}:${hmac}`;
 }
 
+/**
+ * Creates a dedicated ioredis connection configured for BullMQ workers.
+ * BullMQ workers require `maxRetriesPerRequest: null` for blocking queue commands;
+ * keeping this separate preserves bounded `maxRetriesPerRequest: 1` for HTTP/rate-limit clients.
+ */
+export async function createBullMQWorkerConnection(
+  redisUrl: string | undefined = process.env.REDIS_URL,
+  timeoutMs = 10000
+): Promise<Redis> {
+  const trimmedUrl = redisUrl?.trim();
+  if (!trimmedUrl) {
+    throw new Error('REDIS_URL is not configured; BullMQ worker requires a live Redis connection.');
+  }
+
+  const workerClient = new Redis(trimmedUrl, {
+    maxRetriesPerRequest: null,
+    enableReadyCheck: true,
+    lazyConnect: true,
+    connectTimeout: Math.min(timeoutMs, 5000),
+    retryStrategy(times) {
+      if (times > 10) {
+        return null;
+      }
+      return Math.min(times * 250, 2000);
+    },
+    reconnectOnError(err) {
+      return err.message.includes('READONLY');
+    }
+  });
+
+  // Prevent unhandled error event crashes during startup probes
+  workerClient.on('error', (err: any) => {
+    logger.warn('[REDIS:WORKER] Connection error', { errorDetail: err?.message || 'Unknown Redis error' });
+  });
+
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      (async () => {
+        await workerClient.connect();
+        const pong = await workerClient.ping();
+        if (pong !== 'PONG') {
+          throw new Error(`Unexpected Redis PING response: ${String(pong)}`);
+        }
+      })(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Timed out waiting for Redis worker connection after ${timeoutMs}ms`));
+        }, timeoutMs);
+        timer.unref?.();
+      })
+    ]);
+    return workerClient;
+  } catch (err) {
+    try {
+      workerClient.removeAllListeners();
+      workerClient.disconnect(false);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+

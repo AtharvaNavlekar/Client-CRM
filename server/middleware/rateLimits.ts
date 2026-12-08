@@ -22,6 +22,7 @@ import {
   rateLimitStoreLatencySeconds
 } from '../infrastructure/metrics';
 import { AppError } from './errorHandler';
+import { isManagedPreviewRuntime } from '../db/client';
 
 export type RateLimitStoreMode = 'redis' | 'memory';
 export type RouteCategory =
@@ -134,13 +135,13 @@ export function loadRateLimitConfig(
   overrides: Partial<RateLimitConfig> = {}
 ): RateLimitConfig {
   const environment = (env.NODE_ENV || 'development').trim() || 'development';
-  const isProd = environment === 'production';
+  const isStrictProd = environment === 'production' && !isManagedPreviewRuntime(env);
 
   const hasRedisUrl = Boolean(env.REDIS_URL && env.REDIS_URL.trim().length > 0);
   const rawStore = env.RATE_LIMIT_STORE?.trim().toLowerCase();
   let storeMode: RateLimitStoreMode;
   if (rawStore === undefined || rawStore === '') {
-    storeMode = isProd || hasRedisUrl ? 'redis' : 'memory';
+    storeMode = isStrictProd || hasRedisUrl ? 'redis' : 'memory';
   } else if (rawStore === 'redis' || rawStore === 'memory') {
     storeMode = rawStore;
   } else {
@@ -149,7 +150,7 @@ export function loadRateLimitConfig(
 
   const requireRedis =
     overrides.requireRedis ??
-    parseBoolEnv(env.RATE_LIMIT_REQUIRE_REDIS, isProd, 'RATE_LIMIT_REQUIRE_REDIS');
+    parseBoolEnv(env.RATE_LIMIT_REQUIRE_REDIS, isStrictProd, 'RATE_LIMIT_REQUIRE_REDIS');
 
   const finalStoreMode = overrides.storeMode ?? storeMode;
   if (requireRedis && finalStoreMode !== 'redis') {
@@ -175,7 +176,7 @@ export function loadRateLimitConfig(
   }
 
   let keySecret = overrides.keySecret ?? env.RATE_LIMIT_KEY_SECRET?.trim();
-  if (isProd) {
+  if (isStrictProd) {
     if (!keySecret || keySecret.length < 32) {
       throw new Error(
         'FATAL: RATE_LIMIT_KEY_SECRET must be set to at least 32 characters in production.'

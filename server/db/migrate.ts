@@ -9,20 +9,34 @@ import {
   closeDatabaseConnections,
   db,
   getActiveDrizzleDb,
+  isExternalPostgresRequired,
   isUsingEmbeddedPostgres,
 } from './client';
+import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+function resolveMigrationsFolder(): string {
+  const candidates = [
+    path.resolve(process.cwd(), 'server', 'db', 'migrations'),
+    path.resolve(process.cwd(), 'dist', 'migrations'),
+  ];
+  if (typeof __dirname === 'string') {
+    candidates.push(path.resolve(__dirname, 'migrations'));
+  }
+  for (const dir of candidates) {
+    if (fs.existsSync(dir)) {
+      return dir;
+    }
+  }
+  return candidates[0];
+}
 
 /**
  * Runs pending Drizzle migrations using the active PostgreSQL client.
  * Safe and idempotent.
  */
 export async function runMigrations(): Promise<void> {
-  const migrationsFolder = path.resolve(__dirname, 'migrations');
+  const migrationsFolder = resolveMigrationsFolder();
   console.log(`[MIGRATION] Applying PostgreSQL migrations from: ${migrationsFolder}`);
 
   const activeDb = getActiveDrizzleDb();
@@ -35,6 +49,12 @@ export async function runMigrations(): Promise<void> {
 }
 
 async function runCliMigrations(): Promise<void> {
+  if (isExternalPostgresRequired()) {
+    await db.execute(sql`SELECT 1 as connected`);
+    await runMigrations();
+    return;
+  }
+
   if (process.env.NODE_ENV !== 'production') {
     const forceEmbedded =
       process.env.USE_EMBEDDED_POSTGRES === 'true' || Boolean(process.env.PGLITE_DATA_DIR?.trim());

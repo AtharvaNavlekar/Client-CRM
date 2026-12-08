@@ -1,5 +1,5 @@
 import bcryptjs from 'bcryptjs';
-import { db } from './client';
+import { db, isManagedPreviewRuntime } from './client';
 import * as schema from './schema';
 import {
   INITIAL_TENANTS,
@@ -19,6 +19,7 @@ import { DEFAULT_ROLE_PERMISSIONS } from '../seed/defaultRolePermissions';
  */
 export async function provisionDevelopmentData(): Promise<void> {
   const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
+  const isPreview = isManagedPreviewRuntime();
   const devFlag = process.env.ENABLE_DEV_PROVISIONING === 'true';
 
   if (process.env.SKIP_DEV_PROVISIONING === 'true') {
@@ -26,12 +27,12 @@ export async function provisionDevelopmentData(): Promise<void> {
     return;
   }
 
-  if (!isDev && !devFlag) {
+  if (!isDev && !isPreview && !devFlag) {
     console.log('[PROVISION] Skipped: Development provisioning is disabled in non-development environments.');
     return;
   }
 
-  if (process.env.NODE_ENV === 'production') {
+  if (process.env.NODE_ENV === 'production' && !isPreview) {
     console.error('[PROVISION CRITICAL ERROR] Refusing to run development provisioning in production mode!');
     return;
   }

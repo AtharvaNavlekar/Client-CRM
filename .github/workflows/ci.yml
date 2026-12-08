@@ -1,0 +1,351 @@
+name: DialPulse Client CRM — CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  core-regression:
+    name: Core Regression (PostgreSQL, Redis-Unavailable Fail-Closed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_core_password
+          POSTGRES_DB: dialpulse_ci_core
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci_user -d dialpulse_ci_core"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      NODE_ENV: development
+      REQUIRE_EXTERNAL_POSTGRES: "true"
+      USE_EMBEDDED_POSTGRES: "false"
+      ENABLE_DEV_PROVISIONING: "true"
+      SKIP_DEV_PROVISIONING: "false"
+      DIALPULSE_DEV_DEMO_PASSWORD: "password123"
+      DATABASE_URL: postgresql://ci_user:ci_core_password@127.0.0.1:5432/dialpulse_ci_core
+      REDIS_URL: ""
+      RATE_LIMIT_STORE: memory
+      RATE_LIMIT_REQUIRE_REDIS: "false"
+      PORT: "3000"
+      APP_PORT: "3000"
+      TEST_URL: http://127.0.0.1:3000
+      TEST_BASE_URL: http://127.0.0.1:3000
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.14.0"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Generate ephemeral masked CI secrets
+        run: |
+          rm -f .env
+          JWT_SECRET_VAL="$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")"
+          RATE_LIMIT_SECRET_VAL="$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")"
+          echo "::add-mask::${JWT_SECRET_VAL}"
+          echo "::add-mask::${RATE_LIMIT_SECRET_VAL}"
+          echo "JWT_SECRET=${JWT_SECRET_VAL}" >> "$GITHUB_ENV"
+          echo "RATE_LIMIT_KEY_SECRET=${RATE_LIMIT_SECRET_VAL}" >> "$GITHUB_ENV"
+
+      - name: Install dependencies (frozen Bun lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Run database migrations and development seed
+        run: |
+          bun run db:migrate
+          bun run db:seed
+
+      - name: Typecheck and production build
+        run: |
+          bun run lint
+          bun run build
+
+      - name: Start API server and verify external PostgreSQL readiness
+        run: |
+          bun run dev > /tmp/ci-core-app.log 2>&1 &
+          APP_PID=$!
+          echo "$APP_PID" > /tmp/ci-core-app.pid
+
+          READY=0
+          for i in $(seq 1 45); do
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "API server process exited unexpectedly during startup."
+              exit 1
+            fi
+            BODY="$(curl -sS -w '\n%{http_code}' http://127.0.0.1:3000/health/ready 2>/dev/null || true)"
+            CODE="$(printf '%s\n' "$BODY" | tail -n1)"
+            JSON="$(printf '%s\n' "$BODY" | sed '$d')"
+            if [ "$CODE" = "200" ]; then
+              if node -e '
+                const d = JSON.parse(process.argv[1]);
+                if (d.status !== "ok") process.exit(1);
+                if (d.database !== true) process.exit(1);
+                if (d.checks?.database !== "UP") process.exit(1);
+                if (d.checks?.databaseDriver !== "postgresql") process.exit(1);
+                if (d.checks?.redis !== "IN_MEMORY_FALLBACK") process.exit(1);
+                console.log("Verified /health/ready:", JSON.stringify(d.checks));
+              ' "$JSON"; then
+                READY=1
+                break
+              fi
+            fi
+            sleep 1
+          done
+
+          if [ "$READY" -ne 1 ]; then
+            echo "API server did not reach healthy external PostgreSQL readiness within 45s."
+            exit 1
+          fi
+
+      - name: Run canonical regression, DP-CRM-001, and Redis-unavailable (R20) tests
+        run: |
+          bun run test
+          APP_PID="$(cat /tmp/ci-core-app.pid)"
+          kill -0 "$APP_PID"
+
+      - name: Verify BullMQ worker fails closed when Redis is unavailable
+        run: |
+          set +e
+          WORKER_REDIS_CONNECT_TIMEOUT_MS=2000 bun run worker > /tmp/ci-core-worker-failclosed.log 2>&1
+          EXIT_CODE=$?
+          set -e
+          if [ "$EXIT_CODE" -eq 0 ]; then
+            echo "Expected worker to exit non-zero when Redis is unavailable, but got exit code 0."
+            exit 1
+          fi
+          echo "Verified worker exited non-zero (code=${EXIT_CODE}) when Redis is unavailable."
+
+      - name: Clean up background processes
+        if: always()
+        run: |
+          if [ -f /tmp/ci-core-app.pid ]; then
+            APP_PID="$(cat /tmp/ci-core-app.pid)"
+            if kill -0 "$APP_PID" 2>/dev/null; then
+              kill -TERM "$APP_PID" 2>/dev/null || true
+              sleep 1
+              kill -KILL "$APP_PID" 2>/dev/null || true
+            fi
+            rm -f /tmp/ci-core-app.pid
+          fi
+          if [ "${{ job.status }}" = "failure" ] && [ -f /tmp/ci-core-app.log ]; then
+            echo "=== Sanitized API log tail ==="
+            tail -n 60 /tmp/ci-core-app.log | sed -E 's/(Bearer |password|secret|token)[=: ]+[^ ,"'\'']+/\1=[REDACTED]/gi'
+          fi
+          rm -f /tmp/ci-core-app.log /tmp/ci-core-worker-failclosed.log
+
+  redis-integration:
+    name: Redis & BullMQ Integration + Security Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_redis_password
+          POSTGRES_DB: dialpulse_ci_redis
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci_user -d dialpulse_ci_redis"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      NODE_ENV: development
+      REQUIRE_EXTERNAL_POSTGRES: "true"
+      USE_EMBEDDED_POSTGRES: "false"
+      ENABLE_DEV_PROVISIONING: "true"
+      SKIP_DEV_PROVISIONING: "false"
+      DIALPULSE_DEV_DEMO_PASSWORD: "password123"
+      DATABASE_URL: postgresql://ci_user:ci_redis_password@127.0.0.1:5432/dialpulse_ci_redis
+      REDIS_URL: redis://127.0.0.1:6379
+      RATE_LIMIT_STORE: redis
+      RATE_LIMIT_REQUIRE_REDIS: "true"
+      WORKER_READY_FILE: /tmp/dialpulse-worker-ready.json
+      PORT: "3000"
+      APP_PORT: "3000"
+      TEST_URL: http://127.0.0.1:3000
+      TEST_BASE_URL: http://127.0.0.1:3000
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.14.0"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Generate ephemeral masked CI secrets
+        run: |
+          rm -f .env
+          JWT_SECRET_VAL="$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")"
+          RATE_LIMIT_SECRET_VAL="$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")"
+          echo "::add-mask::${JWT_SECRET_VAL}"
+          echo "::add-mask::${RATE_LIMIT_SECRET_VAL}"
+          echo "JWT_SECRET=${JWT_SECRET_VAL}" >> "$GITHUB_ENV"
+          echo "RATE_LIMIT_KEY_SECRET=${RATE_LIMIT_SECRET_VAL}" >> "$GITHUB_ENV"
+
+      - name: Install dependencies (frozen Bun lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Run database migrations and development seed
+        run: |
+          bun run db:migrate
+          bun run db:seed
+
+      - name: Build production client and server bundles
+        run: bun run build
+
+      - name: Start API server and BullMQ worker and verify readiness
+        run: |
+          rm -f "$WORKER_READY_FILE"
+
+          bun run dev > /tmp/ci-redis-app.log 2>&1 &
+          APP_PID=$!
+          echo "$APP_PID" > /tmp/ci-redis-app.pid
+
+          bun run worker > /tmp/ci-redis-worker.log 2>&1 &
+          WORKER_PID=$!
+          echo "$WORKER_PID" > /tmp/ci-redis-worker.pid
+
+          APP_READY=0
+          for i in $(seq 1 45); do
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "API server process exited unexpectedly during startup."
+              exit 1
+            fi
+            BODY="$(curl -sS -w '\n%{http_code}' http://127.0.0.1:3000/health/ready 2>/dev/null || true)"
+            CODE="$(printf '%s\n' "$BODY" | tail -n1)"
+            JSON="$(printf '%s\n' "$BODY" | sed '$d')"
+            if [ "$CODE" = "200" ]; then
+              if node -e '
+                const d = JSON.parse(process.argv[1]);
+                if (d.status !== "ok") process.exit(1);
+                if (d.database !== true) process.exit(1);
+                if (d.checks?.database !== "UP") process.exit(1);
+                if (d.checks?.databaseDriver !== "postgresql") process.exit(1);
+                if (d.checks?.redis !== "UP") process.exit(1);
+                if (d.checks?.rateLimitStore !== "redis") process.exit(1);
+                console.log("Verified /health/ready:", JSON.stringify(d.checks));
+              ' "$JSON"; then
+                APP_READY=1
+                break
+              fi
+            fi
+            sleep 1
+          done
+
+          if [ "$APP_READY" -ne 1 ]; then
+            echo "API server did not reach healthy PostgreSQL+Redis readiness within 45s."
+            exit 1
+          fi
+
+          WORKER_READY=0
+          for i in $(seq 1 30); do
+            if ! kill -0 "$WORKER_PID" 2>/dev/null; then
+              echo "BullMQ worker process exited unexpectedly during startup."
+              exit 1
+            fi
+            if [ -f "$WORKER_READY_FILE" ]; then
+              if node -e '
+                const fs = require("fs");
+                const d = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                if (d.ready !== true || d.queue !== "crm-jobs") process.exit(1);
+                console.log("Verified worker readiness:", JSON.stringify(d));
+              ' "$WORKER_READY_FILE"; then
+                WORKER_READY=1
+                break
+              fi
+            fi
+            sleep 1
+          done
+
+          if [ "$WORKER_READY" -ne 1 ]; then
+            echo "BullMQ worker did not report readiness within 30s."
+            exit 1
+          fi
+
+      - name: Run live Redis/BullMQ integration suite (R01-R19)
+        run: |
+          bun run test:integration:redis
+          kill -0 "$(cat /tmp/ci-redis-app.pid)"
+          kill -0 "$(cat /tmp/ci-redis-worker.pid)"
+
+      - name: Run comprehensive distributed Redis rate-limiting suite
+        run: |
+          bun run test:rate-limit
+          kill -0 "$(cat /tmp/ci-redis-app.pid)"
+          kill -0 "$(cat /tmp/ci-redis-worker.pid)"
+
+      - name: Run full security test harness (including BullMQ job enqueue/status)
+        run: |
+          bun run test:security
+          kill -0 "$(cat /tmp/ci-redis-app.pid)"
+          kill -0 "$(cat /tmp/ci-redis-worker.pid)"
+
+      - name: Clean up background processes
+        if: always()
+        run: |
+          for PIDFILE in /tmp/ci-redis-worker.pid /tmp/ci-redis-app.pid; do
+            if [ -f "$PIDFILE" ]; then
+              PID="$(cat "$PIDFILE")"
+              if kill -0 "$PID" 2>/dev/null; then
+                kill -TERM "$PID" 2>/dev/null || true
+                sleep 1
+                kill -KILL "$PID" 2>/dev/null || true
+              fi
+              rm -f "$PIDFILE"
+            fi
+          done
+          if [ "${{ job.status }}" = "failure" ]; then
+            if [ -f /tmp/ci-redis-app.log ]; then
+              echo "=== Sanitized API log tail ==="
+              tail -n 60 /tmp/ci-redis-app.log | sed -E 's/(Bearer |password|secret|token)[=: ]+[^ ,"'\'']+/\1=[REDACTED]/gi'
+            fi
+            if [ -f /tmp/ci-redis-worker.log ]; then
+              echo "=== Sanitized Worker log tail ==="
+              tail -n 60 /tmp/ci-redis-worker.log | sed -E 's/(Bearer |password|secret|token)[=: ]+[^ ,"'\'']+/\1=[REDACTED]/gi'
+            fi
+          fi
+          rm -f /tmp/ci-redis-app.log /tmp/ci-redis-worker.log "$WORKER_READY_FILE"

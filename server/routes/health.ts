@@ -1,5 +1,5 @@
 import express from 'express';
-import { db } from '../db/client';
+import { db, isManagedPreviewRuntime, isUsingEmbeddedPostgres } from '../db/client';
 import { isDatabaseInitialized } from '../db/init';
 import { sql } from 'drizzle-orm';
 import { redisService } from '../infrastructure/redis';
@@ -28,6 +28,7 @@ healthRouter.get('/ready', async (req, res) => {
     try {
       await db.execute(sql`SELECT 1`);
       checks.database = 'UP';
+      checks.databaseDriver = isUsingEmbeddedPostgres() ? 'pglite' : 'postgresql';
     } catch {
       checks.database = 'DOWN';
       isReady = false;
@@ -36,7 +37,7 @@ healthRouter.get('/ready', async (req, res) => {
 
   const requireRedis =
     process.env.RATE_LIMIT_REQUIRE_REDIS === 'true' ||
-    (process.env.NODE_ENV === 'production' && process.env.RATE_LIMIT_REQUIRE_REDIS !== 'false');
+    (process.env.NODE_ENV === 'production' && !isManagedPreviewRuntime() && process.env.RATE_LIMIT_REQUIRE_REDIS !== 'false');
 
   // Check Redis
   if (redisService.isAvailable()) {

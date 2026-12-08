@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import bcryptjs from 'bcryptjs';
 import crypto from 'crypto';
 import { UserRole, RolePermission, User, Action } from '../src/types';
-import { db } from './db/client';
+import { db, isManagedPreviewRuntime } from './db/client';
 import { users, sessions } from './db/schema';
 import { eq } from 'drizzle-orm';
 import { AppError } from './middleware/errorHandler';
@@ -13,7 +13,7 @@ function resolveJwtSecret(): string {
   if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length > 0) {
     return process.env.JWT_SECRET.trim();
   }
-  if (process.env.NODE_ENV === 'production') {
+  if (process.env.NODE_ENV === 'production' && !isManagedPreviewRuntime()) {
     throw new Error('FATAL: JWT_SECRET environment variable is missing in production.');
   }
   return crypto.randomBytes(64).toString('hex');

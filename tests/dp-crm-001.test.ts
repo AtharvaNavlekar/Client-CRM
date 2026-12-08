@@ -11,7 +11,7 @@ import * as dotenv from 'dotenv';
 
 dotenv.config();
 
-const BASE_URL = process.env.TEST_BASE_URL || 'http://localhost:3000';
+const BASE_URL = process.env.TEST_BASE_URL || process.env.TEST_URL || 'http://localhost:3000';
 const JWT_SECRET = process.env.JWT_SECRET || '';
 
 interface CheckResult {
@@ -97,11 +97,12 @@ function runIsolatedScript(code: string, extraEnv: Record<string, string> = {}):
   const rootDir = process.cwd().replace(/\\/g, '/');
   const resolvedCode = code.replace(/(['"])\.\/server\//g, `$1${rootDir}/server/`);
   const tmpFile = path.join(process.cwd(), 'tests', `.tmp-dp-crm-001-worker-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.ts`);
+  const tsxBin = path.join(process.cwd(), 'node_modules', '.bin', 'tsx');
   fs.writeFileSync(tmpFile, resolvedCode, 'utf8');
   try {
-    const res = spawnSync('npx', ['tsx', tmpFile], {
+    const res = spawnSync(tsxBin, [tmpFile], {
       cwd: process.cwd(),
-      env: { ...process.env, ...extraEnv },
+      env: { ...process.env, REQUIRE_EXTERNAL_POSTGRES: 'false', ...extraEnv },
       encoding: 'utf8',
       timeout: 60000,
     });
@@ -533,7 +534,9 @@ async function main() {
         cwd: process.cwd(),
         env: {
           ...process.env,
+          APP_PORT: String(isolatedPort),
           PORT: String(isolatedPort),
+          REQUIRE_EXTERNAL_POSTGRES: 'false',
           USE_EMBEDDED_POSTGRES: 'true',
           PGLITE_DATA_DIR: isolatedDataDir,
           SKIP_DEV_PROVISIONING: skipDevProvisioning ? 'true' : 'false',
