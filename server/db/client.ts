@@ -9,19 +9,20 @@ import os from 'os';
 import path from 'path';
 import * as schema from './schema';
 import * as dotenv from 'dotenv';
+import {
+  isManagedPreviewRuntime,
+  isStrictProductionRuntime
+} from '../security/runtimeEnvironment';
 
 dotenv.config();
 
-export function isManagedPreviewRuntime(env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(env.K_SERVICE && env.K_SERVICE.startsWith('ais-pre-'));
-}
+export { isManagedPreviewRuntime, isStrictProductionRuntime };
 
 export function isExternalPostgresRequired(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.REQUIRE_EXTERNAL_POSTGRES === 'true';
 }
 
-const isStrictProduction = () =>
-  process.env.NODE_ENV === 'production' && !isManagedPreviewRuntime();
+const isStrictProduction = () => isStrictProductionRuntime(process.env);
 
 function resolveDatabaseUrl(): string {
   const configured = process.env.DATABASE_URL?.trim();

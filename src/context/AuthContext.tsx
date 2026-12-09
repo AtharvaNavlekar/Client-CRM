@@ -10,7 +10,7 @@ interface AuthContextType {
   users: User[];
   isLoading: boolean;
   sessionExpiredMessage: string | null;
-  login: (email: string, password?: string, mfaCode?: string) => Promise<void>;
+  login: (email: string, password?: string, mfaCode?: string, rememberMe?: boolean) => Promise<void>;
   logout: () => Promise<void>;
   refreshUsers: () => Promise<void>;
   updateCurrentRole: (role: UserRole | string) => Promise<void>;
@@ -98,12 +98,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  const login = async (email: string, password?: string, mfaCode?: string) => {
+  const login = async (email: string, password?: string, mfaCode?: string, rememberMe?: boolean) => {
     if (!password) throw new Error('Password is required');
     setIsLoading(true);
     setSessionExpiredMessage(null);
     try {
-      const res = await api.login(email, password, mfaCode);
+      const res = await api.login(email, password, mfaCode, rememberMe);
       if (!sessionSnapshot().token || sessionSnapshot().subject !== res.user.id) throw new Error('Authentication context changed. Sign in again.');
       setCurrentUser(res.user);
       setSecurityContext(res.securityContext || null);

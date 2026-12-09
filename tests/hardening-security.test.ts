@@ -21,6 +21,20 @@ import {
   classifyRuntimeEnvironment,
   validateEnvironmentIsolation
 } from '../server/security/environmentIsolation';
+import {
+  AI_STUDIO_FRAME_ANCESTORS,
+  buildRefreshCookieOptions,
+  isAiStudioDevPreview,
+  isAiStudioPreview,
+  isAiStudioSharedPreview,
+  isLocalDevelopmentRuntime,
+  isManagedPreviewRuntime,
+  isStrictProductionRuntime,
+  isVerifiedPreviewHost,
+  resolveServerPort
+} from '../server/security/runtimeEnvironment';
+import { browserPolicy } from '../server/security/browserPolicy';
+import { resolveSigningSecret } from '../server/security/authConfig';
 import { requireMetricsAuth } from '../server/auth';
 import type { SecurityContext } from '../src/types';
 
@@ -177,28 +191,232 @@ test('H02 unit: AI prompt injection containment strips control chars and blocks 
   assert.equal(providerCalls, 0, 'Mock AI provider must never be called for unauthorized contexts');
 });
 
-test('H03 unit: environment isolation blocks cross-environment DB/Redis/origin leaks and preview live credentials', () => {
-  assert.equal(classifyRuntimeEnvironment({ NODE_ENV: 'production', K_SERVICE: 'ais-pre-demo' }), 'preview');
-  assert.equal(classifyRuntimeEnvironment({ NODE_ENV: 'development', APP_ENV: 'staging' }), 'staging');
-  assert.equal(classifyRuntimeEnvironment({ NODE_ENV: 'production' }), 'production');
-  assert.equal(classifyRuntimeEnvironment({ NODE_ENV: 'test' }), 'test');
-  assert.equal(classifyRuntimeEnvironment({ NODE_ENV: 'development' }), 'development');
+test('DP-HOTFIX-001 & H03 unit: runtime classification, preview framing, untrusted origin denial, isolation, missing config, and port binding', () => {
+  // 1-4. Trusted runtime classification across all 6 distinct environments
+  const aisDevEnv = {
+    NODE_ENV: 'development',
+    K_SERVICE: 'ais-dev-hdvxbhz5ppofxp7u5l6kq5',
+    APP_URL: 'https://ais-dev-hdvxbhz5ppofxp7u5l6kq5-361326479733.asia-southeast1.run.app'
+  };
+  const aisPreEnv = {
+    NODE_ENV: 'production',
+    K_SERVICE: 'ais-pre-hdvxbhz5ppofxp7u5l6kq5',
+    SHARED_APP_URL: 'https://ais-pre-hdvxbhz5ppofxp7u5l6kq5-361326479733.asia-southeast1.run.app'
+  };
+  const strictProdEnv = {
+    NODE_ENV: 'production',
+    K_SERVICE: 'dialpulse-crm-prod',
+    PUBLIC_APP_ORIGIN: 'https://crm.dialpulse.io'
+  };
+  const localDevEnv = { NODE_ENV: 'development' };
 
-  // Non-production referencing production DB / Redis / origin must fail closed
+  assert.equal(classifyRuntimeEnvironment(aisDevEnv), 'ai_studio_dev_preview');
+  assert.equal(isAiStudioDevPreview(aisDevEnv), true);
+  assert.equal(isAiStudioPreview(aisDevEnv), true);
+  assert.equal(isManagedPreviewRuntime(aisDevEnv), true);
+  assert.equal(isStrictProductionRuntime(aisDevEnv), false);
+
+  assert.equal(classifyRuntimeEnvironment(aisPreEnv), 'ai_studio_shared_preview');
+  assert.equal(isAiStudioSharedPreview(aisPreEnv), true);
+  assert.equal(isAiStudioPreview(aisPreEnv), true);
+  assert.equal(isManagedPreviewRuntime(aisPreEnv), true);
+  assert.equal(isStrictProductionRuntime(aisPreEnv), false);
+
+  assert.equal(classifyRuntimeEnvironment(strictProdEnv), 'production');
+  assert.equal(classifyRuntimeEnvironment({ NODE_ENV: 'production', K_SERVICE: '' }), 'production');
+  assert.equal(isStrictProductionRuntime(strictProdEnv), true);
+  assert.equal(isAiStudioPreview(strictProdEnv), false);
+
+  assert.equal(classifyRuntimeEnvironment(localDevEnv), 'local_development');
+  assert.equal(isLocalDevelopmentRuntime(localDevEnv), true);
+  assert.equal(isAiStudioPreview(localDevEnv), false);
+  assert.equal(classifyRuntimeEnvironment({ NODE_ENV: 'test' }), 'test');
+  assert.equal(classifyRuntimeEnvironment({ NODE_ENV: 'development', APP_ENV: 'staging' }), 'staging');
+
+  // 5-7. Framing & CORS policy:
+  // - AI Studio preview allows minimal trusted frame-ancestors (no *.aistudio.google.com / *.ai.studio / *)
+  // - CORS is independently restricted and NOT broadened to iframe parent origins
+  for (const previewEnv of [aisDevEnv, aisPreEnv]) {
+    const policy = browserPolicy(previewEnv);
+    assert.equal(policy.allowPreviewFraming, true);
+    assert.equal(policy.strict, false);
+    const frameAncestors = new Set<string>(policy.directives.frameAncestors);
+    assert.deepEqual([...frameAncestors], [...AI_STUDIO_FRAME_ANCESTORS]);
+    assert.equal(frameAncestors.has('*'), false);
+    assert.equal(frameAncestors.has('https://*.aistudio.google.com'), false);
+    assert.equal(frameAncestors.has('https://*.ai.studio'), false);
+    assert.equal(frameAncestors.has('https://aistudio.google.com'), true);
+    assert.equal(frameAncestors.has('https://ai.studio'), true);
+    assert.equal(frameAncestors.has('https://*.scf.usercontent.goog'), true);
+    assert.equal(frameAncestors.has('https://evil.example.com'), false);
+    // Parent iframe origins MUST NOT receive credentialed CORS access
+    assert.equal(policy.allowsOrigin('https://aistudio.google.com'), false);
+    assert.equal(policy.allowsOrigin('https://ai.studio'), false);
+    assert.equal(policy.allowsOrigin('https://evil.example.com'), false);
+    assert.equal(policy.allowsOrigin('https://attacker.run.app'), false);
+    assert.equal(policy.allowsOrigin('https://attacker.google.com'), false);
+  }
+  assert.equal(browserPolicy(aisDevEnv).allowsOrigin(aisDevEnv.APP_URL), true);
+  assert.equal(browserPolicy(aisPreEnv).allowsOrigin(aisPreEnv.SHARED_APP_URL), true);
+
+  // 7b. Refresh cookie SameSite=None strictly requires verified HTTPS preview host (never forged X-Forwarded-Proto)
+  const devPreviewHost = new URL(aisDevEnv.APP_URL).host;
+  const prePreviewHost = new URL(aisPreEnv.SHARED_APP_URL).host;
+  assert.equal(isVerifiedPreviewHost(devPreviewHost, aisDevEnv), true);
+  assert.equal(isVerifiedPreviewHost(prePreviewHost, aisPreEnv), true);
+  assert.equal(isVerifiedPreviewHost('127.0.0.1:3000', aisDevEnv), false);
+  assert.equal(isVerifiedPreviewHost('localhost:3000', aisDevEnv), false);
+  assert.equal(isVerifiedPreviewHost('ais-dev-attacker.run.app', aisDevEnv), false);
+  assert.equal(isVerifiedPreviewHost(devPreviewHost, strictProdEnv), false);
+  assert.equal(isVerifiedPreviewHost(devPreviewHost, localDevEnv), false);
+
+  const verifiedPreviewCookie = buildRefreshCookieOptions({
+    reqSecure: true,
+    host: devPreviewHost,
+    env: aisDevEnv,
+    maxAgeMs: 7 * 24 * 60 * 60 * 1000
+  });
+  assert.equal(verifiedPreviewCookie.httpOnly, true);
+  assert.equal(verifiedPreviewCookie.secure, true);
+  assert.equal(verifiedPreviewCookie.sameSite, 'none');
+  assert.equal(verifiedPreviewCookie.path, '/api/auth');
+  assert.equal(verifiedPreviewCookie.maxAge, 7 * 24 * 60 * 60 * 1000);
+
+  // Forged X-Forwarded-Proto: https on loopback or attacker host MUST stay SameSite=Strict
+  const forgedLoopbackCookie = buildRefreshCookieOptions({
+    reqSecure: true,
+    host: '127.0.0.1:3000',
+    env: aisDevEnv
+  });
+  assert.equal(forgedLoopbackCookie.sameSite, 'strict');
+  assert.equal(forgedLoopbackCookie.maxAge, undefined);
+
+  const forgedAttackerHostCookie = buildRefreshCookieOptions({
+    reqSecure: true,
+    host: 'ais-dev-spoofed.run.app',
+    env: aisDevEnv
+  });
+  assert.equal(forgedAttackerHostCookie.sameSite, 'strict');
+
+  // Plain HTTP even on matching preview host MUST stay SameSite=Strict
+  const plainHttpPreviewCookie = buildRefreshCookieOptions({
+    reqSecure: false,
+    host: devPreviewHost,
+    env: aisDevEnv
+  });
+  assert.equal(plainHttpPreviewCookie.sameSite, 'strict');
+
+  // Strict production and local development ALWAYS enforce SameSite=Strict
+  const strictProdCookie = buildRefreshCookieOptions({
+    reqSecure: true,
+    host: 'crm.dialpulse.io',
+    env: strictProdEnv
+  });
+  assert.equal(strictProdCookie.httpOnly, true);
+  assert.equal(strictProdCookie.secure, true);
+  assert.equal(strictProdCookie.sameSite, 'strict');
+
+  const localCookie = buildRefreshCookieOptions({
+    reqSecure: true,
+    host: '127.0.0.1:3000',
+    env: localDevEnv
+  });
+  assert.equal(localCookie.sameSite, 'strict');
+
+  // rememberMe login payload validation
+  assert.equal(validateLoginPayload({ email: 'a@b.com', password: 'pw', rememberMe: true }).rememberMe, true);
+  assert.equal(validateLoginPayload({ email: 'a@b.com', password: 'pw', rememberMe: false }).rememberMe, false);
+  assert.throws(() => validateLoginPayload({ email: 'a@b.com', password: 'pw', rememberMe: 'yes' }));
+
+  // Strict production and local non-preview deny framing completely
+  const prodPolicy = browserPolicy(strictProdEnv);
+  assert.equal(prodPolicy.strict, true);
+  assert.equal(prodPolicy.allowPreviewFraming, false);
+  assert.deepEqual(prodPolicy.directives.frameAncestors, ["'none'"]);
+  assert.deepEqual(prodPolicy.directives.scriptSrc, ["'self'"]);
+  assert.deepEqual(prodPolicy.directives.upgradeInsecureRequests, []);
+  assert.equal(prodPolicy.allowsOrigin('https://aistudio.google.com'), false);
+  assert.equal(prodPolicy.allowsOrigin('https://ai.studio'), false);
+  assert.equal(prodPolicy.allowsOrigin('https://crm.dialpulse.io'), true);
+
+  const localPolicy = browserPolicy(localDevEnv);
+  assert.equal(localPolicy.allowPreviewFraming, false);
+  assert.deepEqual(localPolicy.directives.frameAncestors, ["'none'"]);
+
+  // 8. Preview access to production resources (DB, Redis, storage, origin, live AI/messaging/payments) MUST fail closed
+  for (const previewKService of ['ais-dev-abc', 'ais-pre-abc']) {
+    assert.throws(
+      () =>
+        validateEnvironmentIsolation({
+          NODE_ENV: 'production',
+          K_SERVICE: previewKService,
+          DATABASE_URL: 'postgres://user:pw@10.0.0.5:5432/crm_production'
+        }),
+      /must not reference a production database/i
+    );
+    assert.throws(
+      () =>
+        validateEnvironmentIsolation({
+          NODE_ENV: 'development',
+          K_SERVICE: previewKService,
+          REDIS_URL: 'redis://redis-prod.internal:6379'
+        }),
+      /must not reference a production Redis/i
+    );
+    assert.throws(
+      () =>
+        validateEnvironmentIsolation({
+          NODE_ENV: 'development',
+          K_SERVICE: previewKService,
+          STORAGE_BUCKET: 'dialpulse-crm-prod-uploads'
+        }),
+      /must not reference production storage/i
+    );
+    assert.throws(
+      () =>
+        validateEnvironmentIsolation({
+          NODE_ENV: 'production',
+          K_SERVICE: previewKService,
+          PUBLIC_APP_ORIGIN: 'https://crm.dialpulse.io',
+          PRODUCTION_APP_ORIGIN: 'https://crm.dialpulse.io'
+        }),
+      /must not match PRODUCTION_APP_ORIGIN/i
+    );
+    assert.throws(
+      () =>
+        validateEnvironmentIsolation({
+          NODE_ENV: 'production',
+          K_SERVICE: previewKService,
+          ENABLE_EXTERNAL_AI: 'true'
+        }),
+      /ENABLE_EXTERNAL_AI cannot be enabled in a preview/i
+    );
+    assert.throws(
+      () =>
+        validateEnvironmentIsolation({
+          NODE_ENV: 'production',
+          K_SERVICE: previewKService,
+          WHATSAPP_API_TOKEN: 'live-token'
+        }),
+      /Live messaging provider credentials are prohibited in preview/i
+    );
+    assert.throws(
+      () =>
+        validateEnvironmentIsolation({
+          NODE_ENV: 'production',
+          K_SERVICE: previewKService,
+          STRIPE_SECRET_KEY: 'sk_live_synthetic'
+        }),
+      /Live payment provider credentials are prohibited in preview/i
+    );
+  }
+
+  // Non-production referencing production DB/Redis also fails closed
   assert.throws(
     () =>
       validateEnvironmentIsolation({
         NODE_ENV: 'development',
         DATABASE_URL: 'postgres://user:pw@db.prod.dialpulse.internal:5432/crm'
-      }),
-    /must not reference a production database/i
-  );
-  assert.throws(
-    () =>
-      validateEnvironmentIsolation({
-        NODE_ENV: 'production',
-        K_SERVICE: 'ais-pre-abc',
-        DATABASE_URL: 'postgres://user:pw@10.0.0.5:5432/crm_production'
       }),
     /must not reference a production database/i
   );
@@ -211,46 +429,8 @@ test('H03 unit: environment isolation blocks cross-environment DB/Redis/origin l
       }),
     /must not reference a production database/i
   );
-  assert.throws(
-    () =>
-      validateEnvironmentIsolation({
-        NODE_ENV: 'development',
-        REDIS_URL: 'redis://redis-prod.internal:6379'
-      }),
-    /must not reference a production Redis/i
-  );
-  assert.throws(
-    () =>
-      validateEnvironmentIsolation({
-        NODE_ENV: 'production',
-        K_SERVICE: 'ais-pre-abc',
-        PUBLIC_APP_ORIGIN: 'https://crm.dialpulse.io',
-        PRODUCTION_APP_ORIGIN: 'https://crm.dialpulse.io'
-      }),
-    /must not match PRODUCTION_APP_ORIGIN/i
-  );
 
-  // Preview runtime must not enable external AI or live messaging credentials
-  assert.throws(
-    () =>
-      validateEnvironmentIsolation({
-        NODE_ENV: 'production',
-        K_SERVICE: 'ais-pre-abc',
-        ENABLE_EXTERNAL_AI: 'true'
-      }),
-    /ENABLE_EXTERNAL_AI cannot be enabled in a preview/i
-  );
-  assert.throws(
-    () =>
-      validateEnvironmentIsolation({
-        NODE_ENV: 'production',
-        K_SERVICE: 'ais-pre-abc',
-        WHATSAPP_API_TOKEN: 'live-token'
-      }),
-    /Live messaging provider credentials are prohibited in preview/i
-  );
-
-  // Strict production must reject embedded DB, demo switching, dev seeding, preview origin, or local DB
+  // Strict production rejects embedded DB, demo switching, dev seeding, preview origin, or local/preview DB
   assert.throws(
     () => validateEnvironmentIsolation({ NODE_ENV: 'production', USE_EMBEDDED_POSTGRES: 'true' }),
     /USE_EMBEDDED_POSTGRES/i
@@ -275,10 +455,29 @@ test('H03 unit: environment isolation blocks cross-environment DB/Redis/origin l
     () =>
       validateEnvironmentIsolation({
         NODE_ENV: 'production',
+        PUBLIC_APP_ORIGIN: 'https://ais-dev-demo.run.app'
+      }),
+    /preview or development host/i
+  );
+  assert.throws(
+    () =>
+      validateEnvironmentIsolation({
+        NODE_ENV: 'production',
         DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:5432/crm_local'
       }),
     /local, preview, or staging database/i
   );
+
+  // 9. Missing / invalid required production configuration throws actionable errors
+  assert.throws(() => resolveSigningSecret(undefined, true), /JWT_SECRET/i);
+  assert.throws(() => browserPolicy({ NODE_ENV: 'production', PUBLIC_APP_ORIGIN: 'http://insecure.example.com' }), /Invalid public application origin/i);
+
+  // 10. Server port resolution handles CLI --port, APP_PORT, NGINX_PORT, Cloud Run PORT, and default 3000
+  assert.equal(resolveServerPort({ PORT: '8080' }, ['node', 'server.ts', '--port', '3000']), 3000);
+  assert.equal(resolveServerPort({ PORT: '8080' }, ['node', 'server.ts']), 8080);
+  assert.equal(resolveServerPort({ PORT: '8080', NGINX_PORT: '8080' }, ['node', 'server.ts']), 3000);
+  assert.equal(resolveServerPort({ APP_PORT: '4000', PORT: '8080' }, ['node', 'server.ts']), 4000);
+  assert.equal(resolveServerPort({}, ['node', 'server.ts']), 3000);
 
   // Valid isolated configurations succeed
   assert.equal(
@@ -286,7 +485,15 @@ test('H03 unit: environment isolation blocks cross-environment DB/Redis/origin l
       NODE_ENV: 'development',
       DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:5432/crm_local'
     }).environment,
-    'development'
+    'local_development'
+  );
+  assert.equal(
+    validateEnvironmentIsolation({
+      NODE_ENV: 'development',
+      K_SERVICE: 'ais-dev-abc',
+      USE_EMBEDDED_POSTGRES: 'true'
+    }).managedPreview,
+    true
   );
   assert.equal(
     validateEnvironmentIsolation({
@@ -563,7 +770,7 @@ test('DP-SEC-001-C..H & H01 live API: auth, compliance, settings, backups, platf
   assert.equal(featureToggleRes.status, 501);
   assert.equal(featureToggleRes.data?.code, 'NOT_IMPLEMENTED');
 
-  // --- H. Health & Mounted Infrastructure ---
+  // --- H. Health, Mounted Infrastructure & Live Frontend Availability (DP-HOTFIX-001) ---
   const apiHealth = await apiReq('/api/health');
   assert.equal(apiHealth.status, 200);
   assert.equal(apiHealth.headers.get('cache-control'), 'no-store');
@@ -575,4 +782,122 @@ test('DP-SEC-001-C..H & H01 live API: auth, compliance, settings, backups, platf
   const readyHealth = await apiReq('/health/ready');
   assert.equal(readyHealth.status, 200);
   assert.equal(readyHealth.headers.get('cache-control'), 'no-store');
+
+  // Verify live root HTML document and CSP/frame-ancestors match current runtime classification
+  const rootRes = await fetch(`${BASE_URL}/`);
+  assert.equal(rootRes.status, 200);
+  const rootHtml = await rootRes.text();
+  assert.ok(rootHtml.includes('<div id="root"></div>'), 'Root HTML must mount React root container');
+  const rootCsp = rootRes.headers.get('content-security-policy') || '';
+  assert.ok(rootCsp.includes("default-src 'self'"), 'Root document must preserve strict CSP default-src');
+  if (isAiStudioPreview(process.env)) {
+    assert.ok(rootCsp.includes('frame-ancestors'), 'AI Studio preview must emit explicit frame-ancestors');
+    assert.ok(rootCsp.includes('https://aistudio.google.com'), 'AI Studio preview must allow https://aistudio.google.com');
+    assert.ok(rootCsp.includes('https://ai.studio'), 'AI Studio preview must allow https://ai.studio');
+    assert.ok(!rootCsp.includes('*.aistudio.google.com'), 'AI Studio preview must not include broad *.aistudio.google.com wildcard');
+    assert.ok(!rootCsp.includes('*.ai.studio'), 'AI Studio preview must not include broad *.ai.studio wildcard');
+    assert.equal(rootRes.headers.get('x-frame-options'), null, 'AI Studio preview must not emit conflicting X-Frame-Options');
+  } else {
+    assert.ok(rootCsp.includes("frame-ancestors 'none'"), 'Non-preview runtime must enforce frame-ancestors none');
+    assert.equal(rootRes.headers.get('x-frame-options'), 'DENY', 'Non-preview runtime must emit X-Frame-Options DENY');
+  }
+
+  // Verify CORS does NOT grant credentialed cross-origin API access to iframe parents or untrusted origins
+  for (const forbiddenOrigin of ['https://aistudio.google.com', 'https://ai.studio', 'https://evil.example.com']) {
+    const corsRes = await fetch(`${BASE_URL}/api/health`, {
+      headers: { Origin: forbiddenOrigin }
+    });
+    assert.equal(
+      corsRes.headers.get('access-control-allow-origin'),
+      null,
+      `CORS must not allow cross-origin API access from ${forbiddenOrigin}`
+    );
+  }
+
+  // Verify forged X-Forwarded-Proto: https on loopback does NOT elicit SameSite=None
+  const forgedProtoLogin = await fetch(`${BASE_URL}/api/auth/login`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Forwarded-Proto': 'https'
+    },
+    body: JSON.stringify({
+      email: 'rahul@telecrm.in',
+      password: DEMO_PASSWORD,
+      rememberMe: false
+    })
+  });
+  assert.equal(forgedProtoLogin.status, 200);
+  const forgedCookie = forgedProtoLogin.headers.get('set-cookie') || '';
+  assert.ok(/HttpOnly/i.test(forgedCookie), 'Refresh cookie must always be HttpOnly');
+  assert.ok(/SameSite=Strict/i.test(forgedCookie), 'Forged X-Forwarded-Proto on loopback must stay SameSite=Strict');
+  assert.ok(!/SameSite=None/i.test(forgedCookie), 'Forged X-Forwarded-Proto on loopback must never emit SameSite=None');
+  assert.ok(!/Max-Age=/i.test(forgedCookie), 'rememberMe=false must emit an ephemeral session cookie without Max-Age');
+
+  // Verify rememberMe=true emits persistent Max-Age cookie while keeping HttpOnly and SameSite=Strict on loopback
+  const rememberedLogin = await fetch(`${BASE_URL}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'rahul@telecrm.in',
+      password: DEMO_PASSWORD,
+      rememberMe: true
+    })
+  });
+  assert.equal(rememberedLogin.status, 200);
+  const rememberedCookie = rememberedLogin.headers.get('set-cookie') || '';
+  assert.ok(/HttpOnly/i.test(rememberedCookie), 'Remembered cookie must be HttpOnly');
+  assert.ok(/Max-Age=/i.test(rememberedCookie), 'rememberMe=true must set Max-Age on refresh cookie');
+
+  // Verify invalid non-boolean rememberMe is rejected with 400
+  const invalidRemember = await apiReq('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'rahul@telecrm.in', password: DEMO_PASSWORD, rememberMe: 'yes' }
+  });
+  assert.equal(invalidRemember.status, 400);
+
+  // Verify CSRF protection blocks cross-site refresh even when a valid refresh cookie is attached
+  const refreshCookiePair = rememberedCookie.split(';')[0];
+  for (const csrfHeaders of [
+    { 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.example.com' },
+    { 'Sec-Fetch-Site': 'same-site', Origin: 'https://aistudio.google.com' },
+    { Referer: 'https://evil.example.com/attack' }
+  ] as Record<string, string>[]) {
+    const csrfRes = await fetch(`${BASE_URL}/api/auth/refresh`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: refreshCookiePair,
+        ...csrfHeaders
+      },
+      body: '{}'
+    });
+    assert.equal(csrfRes.status, 403);
+  }
+  // Simple HTML form content-type must also be blocked on /api/auth/refresh
+  const formCsrfRes = await fetch(`${BASE_URL}/api/auth/refresh`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Cookie: refreshCookiePair
+    },
+    body: 'expectedUserId=usr-1'
+  });
+  assert.equal(formCsrfRes.status, 403);
+
+  // Clean up test session via authorized logout
+  const remBody = await rememberedLogin.json();
+  if (remBody?.token) {
+    await apiReq('/api/auth/logout', { method: 'POST', token: remBody.token, body: {} });
+  }
+  const forgedBody = await forgedProtoLogin.json();
+  if (forgedBody?.token) {
+    await apiReq('/api/auth/logout', { method: 'POST', token: forgedBody.token, body: {} });
+  }
+
+  // Verify frontend entry module loads (Vite in dev or built bundle in prod)
+  if (rootHtml.includes('/src/main.tsx')) {
+    const mainJs = await fetch(`${BASE_URL}/src/main.tsx`);
+    assert.equal(mainJs.status, 200);
+  }
 });

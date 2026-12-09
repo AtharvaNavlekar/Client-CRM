@@ -22,7 +22,7 @@ import {
   rateLimitStoreLatencySeconds
 } from '../infrastructure/metrics';
 import { AppError } from './errorHandler';
-import { isManagedPreviewRuntime } from '../db/client';
+import { isStrictProductionRuntime } from '../security/runtimeEnvironment';
 
 export type RateLimitStoreMode = 'redis' | 'memory';
 export type RouteCategory =
@@ -135,7 +135,7 @@ export function loadRateLimitConfig(
   overrides: Partial<RateLimitConfig> = {}
 ): RateLimitConfig {
   const environment = (env.NODE_ENV || 'development').trim() || 'development';
-  const isStrictProd = environment === 'production' && !isManagedPreviewRuntime(env);
+  const isStrictProd = isStrictProductionRuntime(env);
 
   const hasRedisUrl = Boolean(env.REDIS_URL && env.REDIS_URL.trim().length > 0);
   const rawStore = env.RATE_LIMIT_STORE?.trim().toLowerCase();

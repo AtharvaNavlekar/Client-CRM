@@ -5,15 +5,15 @@ import { classifyIdentity, requiresPrivilegedMfa } from './security/identity';
 export { hashPassword, verifyPassword } from './security/passwords';
 import crypto from 'crypto';
 import { UserRole, RolePermission, User, Action } from '../src/types';
-import { db, isManagedPreviewRuntime } from './db/client';
+import { db } from './db/client';
+import { isStrictProductionRuntime } from './security/runtimeEnvironment';
 import { users, sessions, mfaFactors } from './db/schema';
 import { eq } from 'drizzle-orm';
 import { AppError } from './middleware/errorHandler';
 import { tenantConfigService, normalizeRoleName } from './services/tenantConfigService';
 
 // Managed AI Studio preview retains its existing ephemeral-secret exception.
-export const JWT_SECRET = resolveSigningSecret(process.env.JWT_SECRET,
-  process.env.NODE_ENV === 'production' && !isManagedPreviewRuntime());
+export const JWT_SECRET = resolveSigningSecret(process.env.JWT_SECRET, isStrictProductionRuntime());
 export const JWT_EXPIRY = resolveAccessTokenExpiry(process.env.JWT_EXPIRY);
 
 // Session & Token Utilities
@@ -277,7 +277,7 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
  */
 export const requireMetricsAuth: express.RequestHandler = async (req, res, next) => {
   const configuredToken = process.env.METRICS_AUTH_TOKEN?.trim();
-  const isProd = process.env.NODE_ENV === 'production';
+  const isProd = isStrictProductionRuntime();
 
   if (!configuredToken && !isProd) {
     return next();

@@ -371,6 +371,8 @@ jobs:
 
       - name: Run full security test harness (including BullMQ job enqueue/status)
         timeout-minutes: 5
+        env:
+          SECURITY_TEST_REQUIRE_REDIS: "true"
         run: |
           bun run test:security
           if ! kill -0 "$(cat /tmp/ci-redis-app.pid)" 2>/dev/null; then

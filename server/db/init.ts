@@ -4,10 +4,13 @@ import {
   activateEmbeddedPostgres,
   db,
   isExternalPostgresRequired,
-  isManagedPreviewRuntime,
   resolveEmbeddedPostgresDataDir,
   verifyRuntimeDatabaseRoles
 } from './client';
+import {
+  isManagedPreviewRuntime,
+  isStrictProductionRuntime
+} from '../security/runtimeEnvironment';
 import { sql } from 'drizzle-orm';
 
 import { execSync } from 'child_process';
@@ -49,7 +52,7 @@ export async function initializeDatabase(): Promise<void> {
 
   try {
     const strictExternalDb =
-      (process.env.NODE_ENV === 'production' && !isManagedPreviewRuntime()) ||
+      isStrictProductionRuntime() ||
       isExternalPostgresRequired();
     const forceEmbedded =
       !strictExternalDb &&
@@ -82,7 +85,7 @@ export async function initializeDatabase(): Promise<void> {
     }
 
     // Production runtime logins must never own schema or run DDL.
-    if (process.env.NODE_ENV === 'production' && !isManagedPreviewRuntime()) await verifyRuntimeDatabaseRoles();
+    if (isStrictProductionRuntime()) await verifyRuntimeDatabaseRoles();
     else await runMigrations();
 
     // 3. Run development provisioning if in development mode or managed preview and not explicitly skipped

@@ -8,7 +8,7 @@ import { classifyIdentity, requiresPrivilegedMfa } from '../security/identity';
 
 type SessionMetadata = { ip: string; userAgent?: string };
 type RotationResult =
-  | { ok: true; token: string; refreshToken: string; userId: string }
+  | { ok: true; token: string; refreshToken: string; userId: string; expiresAt: string }
   | { ok: false; code: 'INVALID_TOKEN' | 'TOKEN_EXPIRED' | 'TOKEN_REUSE_DETECTED' | 'TENANT_INACTIVE'; userId?: string };
 
 // The user row is the stable serialization point across all sessions belonging
@@ -72,7 +72,7 @@ export async function rotateRefreshSession(rawToken: string, metadata: SessionMe
       id: user.id, email: user.email, role: user.role as UserRole,
       tenantId: user.tenantId ?? undefined, isPlatformStaff: platformStaff
     }, id);
-    return { ok: true, token, refreshToken, userId: user.id };
+    return { ok: true, token, refreshToken, userId: user.id, expiresAt: expiresAt.toISOString() };
   });
 }
 

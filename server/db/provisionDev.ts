@@ -1,5 +1,6 @@
 import { hashPasswordAsync } from '../security/passwords';
-import { db, isManagedPreviewRuntime } from './client';
+import { db } from './client';
+import { isManagedPreviewRuntime, isStrictProductionRuntime } from '../security/runtimeEnvironment';
 import * as schema from './schema';
 import {
   INITIAL_TENANTS,
@@ -32,7 +33,7 @@ export async function provisionDevelopmentData(): Promise<void> {
     return;
   }
 
-  if (process.env.NODE_ENV === 'production' && !isPreview) {
+  if (isStrictProductionRuntime()) {
     console.error('[PROVISION CRITICAL ERROR] Refusing to run development provisioning in production mode!');
     return;
   }

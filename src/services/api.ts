@@ -210,12 +210,15 @@ export const api = {
     return res.json();
   },
 
-  async login(email: string, password: string, mfaCode?: string): Promise<{ user: User; token: string; securityContext?: any; permissions?: any }> {
+  async login(email: string, password: string, mfaCode?: string, rememberMe?: boolean): Promise<{ user: User; token: string; securityContext?: any; permissions?: any }> {
     return withSessionCookieLock(async () => {
+      const payload: Record<string, unknown> = { email, password };
+      if (mfaCode !== undefined) payload.mfaCode = mfaCode;
+      if (typeof rememberMe === 'boolean') payload.rememberMe = rememberMe;
       const res = await fetch('/api/auth/login', {
         method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, mfaCode }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(15000)
       });
       if (!res.ok) {

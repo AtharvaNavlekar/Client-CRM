@@ -32,7 +32,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ view, setView }) => {
 
     setIsSubmitting(true);
     try {
-      await login(email.trim(), password, mfaCode || undefined);
+      await login(email.trim(), password, mfaCode || undefined, rememberMe);
     } catch (err: any) {
       setError(
         err?.data?.error ||

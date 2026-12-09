@@ -425,23 +425,28 @@ export function validateTicketUpdatePayload(body: unknown): {
 }
 
 // --- DP-SEC-001-C: Auth, Sessions & MFA ---
-const LOGIN_KEYS: ReadonlySet<string> = new Set(['email', 'password', 'mfaCode']);
+const LOGIN_KEYS: ReadonlySet<string> = new Set(['email', 'password', 'mfaCode', 'rememberMe']);
 export function validateLoginPayload(body: unknown): {
   email: unknown;
   password: unknown;
   mfaCode: string | undefined;
+  rememberMe: boolean | undefined;
 } {
   const record = assertAllowedKeys(body, LOGIN_KEYS, 'login request');
-  const { email, password, mfaCode } = record;
+  const { email, password, mfaCode, rememberMe } = record;
   if (mfaCode !== undefined && mfaCode !== null && mfaCode !== '') {
     if (typeof mfaCode !== 'string' || mfaCode.length > 100 || mfaCode.includes('\0')) {
       throw new AppError('VALIDATION_ERROR', 400, 'Invalid authenticator code format');
     }
   }
+  if (rememberMe !== undefined && typeof rememberMe !== 'boolean') {
+    throw new AppError('VALIDATION_ERROR', 400, 'rememberMe must be a boolean');
+  }
   return {
     email,
     password,
-    mfaCode: typeof mfaCode === 'string' && mfaCode.trim() ? mfaCode.trim() : undefined
+    mfaCode: typeof mfaCode === 'string' && mfaCode.trim() ? mfaCode.trim() : undefined,
+    rememberMe: typeof rememberMe === 'boolean' ? rememberMe : undefined
   };
 }
 

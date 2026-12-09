@@ -33,6 +33,12 @@ import {
   validateTenantSuspendPayload
 } from './server/security/requestValidation';
 import { validateEnvironmentIsolation } from './server/security/environmentIsolation';
+import {
+  buildRefreshCookieOptions,
+  isAiStudioPreview,
+  isStrictProductionRuntime,
+  resolveServerPort
+} from './server/security/runtimeEnvironment';
 import { browserPolicy } from './server/security/browserPolicy';
 import { mountProductionUi } from './server/routes/productionUi';
 import { evaluateCompliance } from './server/compliance';
@@ -300,7 +306,12 @@ export async function configureApp(
   options: ConfigureAppOptions = {}
 ) {
   // H03: Fail-closed preview/staging/dev vs production environment isolation check
-  validateEnvironmentIsolation(process.env);
+  const envReport = validateEnvironmentIsolation(process.env);
+  logger.info('[INIT] Runtime environment classified', {
+    environment: envReport.environment,
+    strictProduction: envReport.strictProduction,
+    managedPreview: envReport.managedPreview
+  });
 
   const rlConfig = options.rateLimiterOptions?.config ?? loadRateLimitConfig();
 
@@ -328,11 +339,26 @@ export async function configureApp(
     next();
   });
 
-  // Strict production CSP; managed preview is the only iframe exception.
+  // Strict production CSP & DENY framing; verified AI Studio preview (ais-dev-/ais-pre-)
+  // permits embedding only by exact trusted AI Studio parent origins via frame-ancestors.
   const browser = browserPolicy();
+  const REMEMBERED_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const EPHEMERAL_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+  const refreshCookieOptions = (req: express.Request, maxAgeMs?: number): express.CookieOptions =>
+    buildRefreshCookieOptions({
+      reqSecure: req.secure,
+      host: req.get('host'),
+      maxAgeMs
+    });
   targetApp.disable('x-powered-by');
   targetApp.set('query parser', 'simple');
-  targetApp.use(helmet({ contentSecurityPolicy: { directives: browser.directives }, crossOriginEmbedderPolicy: false, frameguard: browser.strict ? { action: 'deny' } : false }));
+  targetApp.use(
+    helmet({
+      contentSecurityPolicy: { directives: browser.directives },
+      crossOriginEmbedderPolicy: false,
+      frameguard: browser.allowPreviewFraming ? false : { action: 'deny' }
+    })
+  );
   targetApp.use(cors({
     origin: (origin, callback) => callback(null, !origin || browser.allowsOrigin(origin)),
     credentials: true,
@@ -453,7 +479,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     async (req, res) => {
     const requestId = req.securityContext?.requestId || crypto.randomUUID();
     assertNoQueryParams(req.query as Record<string, unknown>);
-    const { email, password, mfaCode } = validateLoginPayload(req.body);
+    const { email, password, mfaCode, rememberMe } = validateLoginPayload(req.body);
     if (!email || !isBcryptPasswordInput(password)) return res.status(400).json({ error: 'Invalid email or password format' });
     if (!validateEmail(email)) return res.status(400).json({ error: 'Invalid email address format' });
 
@@ -529,7 +555,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const sessionId = crypto.randomUUID();
 
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    const sessionTtlMs = rememberMe === false ? EPHEMERAL_SESSION_TTL_MS : REMEMBERED_SESSION_TTL_MS;
+    const expiresAt = new Date(now.getTime() + sessionTtlMs);
 
     let setupOnly = false;
     try {
@@ -573,13 +600,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     await adapterLogAudit(req, 'USER_LOGIN', `${user.name} logged into DialPulse CRM`, { id: user.id, name: user.name, role: user.role }, getClientIp(req));
     
-    if (setupOnly) res.clearCookie('refreshToken', { path: '/api/auth', httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' });
-    else res.cookie('refreshToken', rawRefreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      path: '/api/auth'
-    });
+    if (setupOnly) res.clearCookie('refreshToken', refreshCookieOptions(req));
+    else res.cookie('refreshToken', rawRefreshToken, refreshCookieOptions(req, rememberMe === true ? sessionTtlMs : undefined));
 
     let rolePermission = null;
     try {
@@ -622,12 +644,9 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(401).json({ error: 'Refresh session is invalid or no longer active', code: rotated.code });
     }
 
-    res.cookie('refreshToken', rotated.refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      path: '/api/auth'
-    });
+    const remainingMs = new Date(rotated.expiresAt).getTime() - Date.now();
+    const persistentMaxAgeMs = remainingMs > EPHEMERAL_SESSION_TTL_MS ? remainingMs : undefined;
+    res.cookie('refreshToken', rotated.refreshToken, refreshCookieOptions(req, persistentMaxAgeMs));
     res.json({ token: rotated.token, userId: rotated.userId, expiresIn: JWT_EXPIRY });
   });
 
@@ -649,7 +668,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const { password, code } = validateMfaVerifyPayload(req.body);
     const result = await confirmMfa(req.user!.id, req.securityContext!.sessionId!, password, code);
     if (result.ok === false) return mfaFailure(res, result.code);
-    res.clearCookie('refreshToken', { path: '/api/auth', httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' });
+    res.clearCookie('refreshToken', refreshCookieOptions(req));
     await adapterLogAudit(req, 'SECURITY_ALERT', 'Authenticator MFA enrolled; previous sessions revoked', req.user, getClientIp(req));
     res.json({ success: true, reauthenticationRequired: true, recoveryCodes: result.recoveryCodes });
   });
@@ -705,7 +724,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(401).json({ error: 'Session is invalid', code: 'INVALID_SESSION' });
     }
 
-    res.clearCookie('refreshToken', { path: '/api/auth', httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' });
+    res.clearCookie('refreshToken', refreshCookieOptions(req));
     await adapterLogAudit(req, 'USER_LOGOUT', `${req.user?.name || 'User'} signed out`, { id: req.user?.id, name: req.user?.name, role: req.user?.role }, getClientIp(req));
     res.json({ success: true, message: 'Successfully logged out' });
   });
@@ -797,7 +816,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const permissions = await tenantConfigService.getEffectiveRolePermission(targetUser.role, targetUser.tenantId || undefined);
     // A switched identity must never silently recover the original user's cookie.
     // Switching remains access-token-only; a reload or expiry requires sign-in.
-    res.clearCookie('refreshToken', { path: '/api/auth', httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' });
+    res.clearCookie('refreshToken', refreshCookieOptions(req));
     res.json({ user: sanitizeUser(targetUser as any), token, permissions: permissions || null });
   });
 
@@ -2940,14 +2959,7 @@ async function startServer() {
     mountProductionUi(app);
   }
 
-  let serverPort =
-    parseInt(process.env.APP_PORT || '', 10) ||
-    parseInt(process.env.DEFAULT_APP_PORT || '', 10) ||
-    (process.env.NGINX_PORT ? 3000 : parseInt(process.env.PORT || '', 10) || 3000);
-  const portArgIdx = process.argv.indexOf('--port');
-  if (portArgIdx !== -1 && process.argv[portArgIdx + 1]) {
-    serverPort = parseInt(process.argv[portArgIdx + 1], 10) || serverPort;
-  }
+  const serverPort = resolveServerPort(process.env, process.argv);
   const httpServer = app.listen(serverPort, '0.0.0.0', () => {
     console.log(`[INIT] Server running on http://0.0.0.0:${serverPort}`);
   });

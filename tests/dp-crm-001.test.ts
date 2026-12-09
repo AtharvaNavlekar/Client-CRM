@@ -1230,6 +1230,7 @@ async function main() {
       `,
       {
         NODE_ENV: 'production',
+        K_SERVICE: '',
         DATABASE_URL: '',
       }
     );
