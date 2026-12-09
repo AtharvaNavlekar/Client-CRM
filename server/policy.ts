@@ -135,6 +135,14 @@ export async function can(
   }
 }
 
+export async function canBulkUpdateLeads(context: SecurityContext, executor?: any): Promise<boolean> {
+  return normalizeRoleName(context.actorRole) !== 'telecaller' && can(context, 'leads:update', {}, executor);
+}
+
+export async function canImportLeads(context: SecurityContext, executor?: any): Promise<boolean> {
+  return await can(context, 'leads:import', {}, executor) && can(context, 'leads:create', {}, executor);
+}
+
 export async function getScope(context: SecurityContext, executor?: any): Promise<ViewScope | 'DENY'> {
   if (!context || !context.actorRole) {
     return 'DENY';

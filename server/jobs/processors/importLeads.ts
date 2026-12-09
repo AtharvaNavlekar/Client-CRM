@@ -5,7 +5,7 @@ import crypto from 'crypto';
 import { ImportLeadsPayload } from '../types';
 import { db, withTenantTransaction } from '../../db/client';
 import { leads, users, tenants } from '../../db/schema';
-import { can } from '../../policy';
+import { canImportLeads } from '../../policy';
 import { auditService } from '../../services/auditService';
 import { AuditEvents, AuditOutcomes } from '../../constants/auditEvents';
 import {
@@ -55,7 +55,7 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
   return withTenantTransaction(tenantId, securityContext.actorUserId, async tx => {
   const { actor: actorUser, context: freshContext } = await reloadJobActor(tenantId, securityContext, tx);
 
-  if (!(await can(freshContext, 'leads:create', {}, tx)) || !(await can(freshContext, 'leads:import', {}, tx))) {
+  if (!(await canImportLeads(freshContext, tx))) {
     throw new UnrecoverableError('Authorization denied at execution time for lead import.');
   }
 

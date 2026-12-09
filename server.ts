@@ -1,4 +1,5 @@
-import { validateApiEnvelope, validateCompliancePatch, validateLeadComplianceFields, validateLeadOptionalFields, validateAudioPayload, isBoundedNumber } from './server/security/requestValidation';
+import { bulkLeadUpdateError } from './server/jobs/types';
+import { validateApiEnvelope, validateCompliancePatch, validateLeadComplianceFields, validateLeadOptionalFields, validateAudioPayload, isBoundedNumber, isLeadRevisionTimestamp } from './server/security/requestValidation';
 import { browserPolicy } from './server/security/browserPolicy';
 import { mountProductionUi } from './server/routes/productionUi';
 import { evaluateCompliance } from './server/compliance';
@@ -17,7 +18,7 @@ import { eq, sql, and, desc, or, ilike, inArray, isNull } from 'drizzle-orm';
 import * as schema from './server/db/schema';
 import express from 'express';
 import 'express-async-errors';
-import { can, getScope, canManageAssignee, canDelegateTenantRole, canEditTenantRolePolicy } from './server/policy';
+import { can, getScope, canBulkUpdateLeads, canImportLeads, canManageAssignee, canDelegateTenantRole, canEditTenantRolePolicy } from './server/policy';
 import {
   tenantConfigService,
   validateLeadCustomFieldValues,
@@ -957,8 +958,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       });
     }
 
+    const { format = 'csv', confirmed } = req.query;
+    if ((format !== 'csv' && format !== 'json') ||
+        (confirmed !== undefined && confirmed !== 'true' && confirmed !== 'false')) {
+      return res.status(400).json({ error: 'Invalid export format or confirmation.', code: 'VALIDATION_ERROR' });
+    }
     const requiresApproval = await actionRequiresApproval(req.user!, 'EXPORT');
-    if (requiresApproval && req.query.confirmed !== 'true' && req.user!.role !== 'owner' && (req.user!.role as any) !== 'Admin') {
+    if (requiresApproval && confirmed !== 'true' && req.user!.role !== 'owner' && (req.user!.role as any) !== 'Admin') {
       return res.status(202).json({
         requiresApproval: true,
         action: 'EXPORT',
@@ -966,8 +972,6 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
         warning: 'High-impact data export requires explicit confirmation.'
       });
     }
-
-    const format = req.query.format === 'json' ? 'json' : 'csv';
 
     // Queue the background job (fails truthfully with 503 if Redis/BullMQ unavailable)
     const job = await enqueueJob('EXPORT_LEADS', req.securityContext!, { format });
@@ -985,6 +989,11 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     });
   }));
 
+  async function denyLeadAccess(req: express.Request, res: express.Response, id: string, actionType: string) {
+    await adapterLogAudit(req, 'ACCESS_DENIED', 'Lead access denied', req.user, getClientIp(req), { actionType, resourceId: id });
+    return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
+  }
+
   // Lead Activity & Assignment History Timeline (F08 / F11)
   targetApp.get('/api/leads/:id/activity', tenantRoute(async (req, res) => {
     const tenantId = req.securityContext?.tenantId;
@@ -992,18 +1001,12 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
     const { id } = req.params;
-    const rows = await db.select().from(schema.leads).where(eq(schema.leads.id, id)).limit(1);
+    const rows = await db.select().from(schema.leads).where(and(eq(schema.leads.tenantId, tenantId), eq(schema.leads.id, id))).limit(1);
     const lead = rows[0];
-    if (!lead) return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
-
-    if (lead.tenantId !== tenantId) {
-      await adapterLogAudit(req, 'CROSS_TENANT_ACCESS_ATTEMPT', `Denied cross-tenant activity access to lead ${id}`, req.user, getClientIp(req), { severity: 'HIGH' });
-      return res.status(403).json({ error: 'Forbidden: Cannot access lead from another organization.', code: 'FORBIDDEN' });
-    }
+    if (!lead) return denyLeadAccess(req, res, id, 'VIEW_LEAD');
 
     if (!(await can(req.securityContext!, 'leads:read', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
-      await adapterLogAudit(req, 'ACCESS_DENIED', `Denied activity read access to lead ${id}`, req.user, getClientIp(req), { actionType: 'VIEW_LEAD' });
-      return res.status(403).json({ error: 'Forbidden: Cannot access this lead.', code: 'FORBIDDEN' });
+      return denyLeadAccess(req, res, id, 'VIEW_LEAD');
     }
 
     const [leadCalls, leadAuditHistory] = await Promise.all([
@@ -1035,18 +1038,12 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
     const { id } = req.params;
-    const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, id)).limit(1);
+    const leads = await db.select().from(schema.leads).where(and(eq(schema.leads.tenantId, tenantId), eq(schema.leads.id, id))).limit(1);
     const lead = leads[0];
-    if (!lead) return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
-
-    if (lead.tenantId !== tenantId) {
-      await adapterLogAudit(req, 'CROSS_TENANT_ACCESS_ATTEMPT', `Denied cross-tenant access to lead ${id}`, req.user, getClientIp(req), { severity: 'HIGH' });
-      return res.status(403).json({ error: 'Forbidden: Cannot access lead from another organization.', code: 'FORBIDDEN' });
-    }
+    if (!lead) return denyLeadAccess(req, res, id, 'VIEW_LEAD');
 
     if (!(await can(req.securityContext!, 'leads:read', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
-      await adapterLogAudit(req, 'ACCESS_DENIED', `Denied read access to lead ${id}`, req.user, getClientIp(req), { actionType: 'VIEW_LEAD' });
-      return res.status(403).json({ error: 'Forbidden: Cannot access this lead.', code: 'FORBIDDEN' });
+      return denyLeadAccess(req, res, id, 'VIEW_LEAD');
     }
     res.json(lead);
   }));
@@ -1129,7 +1126,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     validateLeadOptionalFields(req.body);
     if (!name || !validateText(name, 1, 100)) return res.status(400).json({ error: 'Invalid name (1-100 characters required)', code: 'VALIDATION_ERROR' });
     if (!phone || !validatePhone(phone)) return res.status(400).json({ error: 'Invalid phone number format', code: 'VALIDATION_ERROR' });
-    if (email !== undefined && email !== null && String(email).trim() !== '' && !validateEmail(email)) {
+    if (email != null && (typeof email !== 'string' || (email.trim() !== '' && !validateEmail(email)))) {
       return res.status(400).json({ error: 'Invalid email address format', code: 'VALIDATION_ERROR' });
     }
     if (notes !== undefined && notes !== null && typeof notes !== 'string') {
@@ -1284,18 +1281,12 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     }
 
     const { id } = req.params;
-    const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, id)).limit(1);
-    if (!leads.length) return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
+    const leads = await db.select().from(schema.leads).where(and(eq(schema.leads.tenantId, tenantId), eq(schema.leads.id, id))).limit(1);
+    if (!leads.length) return denyLeadAccess(req, res, id, 'UPDATE_LEAD');
     const lead = leads[0];
 
-    if (lead.tenantId !== tenantId) {
-      await adapterLogAudit(req, 'CROSS_TENANT_ACCESS_ATTEMPT', `Denied cross-tenant update to lead ${id}`, req.user, getClientIp(req), { severity: 'HIGH' });
-      return res.status(403).json({ error: 'Forbidden: Cannot modify lead from another organization.', code: 'FORBIDDEN' });
-    }
-
     if (!(await can(req.securityContext!, 'leads:update', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
-      await adapterLogAudit(req, 'ACCESS_DENIED', `Denied update to lead ${id}`, req.user, getClientIp(req), { actionType: 'UPDATE_LEAD' });
-      return res.status(403).json({ error: 'Forbidden', code: 'FORBIDDEN' });
+      return denyLeadAccess(req, res, id, 'UPDATE_LEAD');
     }
 
     const { name, phone, email, source, stage, notes, assignedRepId, version, updatedAt } = req.body;
@@ -1306,13 +1297,18 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       });
     }
 
-    let expectedVersion: number | undefined = undefined;
+    let precondition: { version: number } | { updatedAt: string };
     if (version !== undefined) {
-      const parsedVersion = Number(version);
-      if (!isBoundedNumber(version, 2147483647, true) || parsedVersion < 1) {
+      if (!isBoundedNumber(version, 2147483647, true) || Number(version) < 1) {
         return res.status(400).json({ error: 'Invalid version number', code: 'VALIDATION_ERROR' });
       }
-      expectedVersion = parsedVersion;
+      precondition = { version: Number(version) };
+    } else {
+      // Compare the timestamp exactly as supplied, preserving PostgreSQL fractional precision.
+      if (!isLeadRevisionTimestamp(updatedAt)) {
+        return res.status(400).json({ error: 'A valid update timestamp is required.', code: 'VALIDATION_ERROR' });
+      }
+      precondition = { updatedAt };
     }
 
     // Protect compliance state fields from non-admin tampering
@@ -1350,7 +1346,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       updates.phone = phone.trim();
     }
     if (email !== undefined) {
-      if (email === null || String(email).trim() === '') {
+      if (email === null || (typeof email === 'string' && email.trim() === '')) {
         updates.email = null;
       } else {
         if (!validateEmail(email)) {
@@ -1483,13 +1479,6 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       updates.callbackReminder !== undefined && updates.callbackReminder !== (lead.callbackReminder ?? null);
 
     // Atomic conditional update + transactional critical audit inside single PostgreSQL transaction
-    const precondition =
-      expectedVersion !== undefined
-        ? { version: expectedVersion }
-        : lead.updatedAt
-          ? { updatedAt: String(updatedAt) }
-          : { version: lead.version || 1 };
-
     const updatedLead = await db.transaction(async (tx) => {
       const updated = await leadRepository.updateWithConcurrency(id, tenantId, precondition, updates, tx);
       if (!updated) {
@@ -1582,22 +1571,15 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     const { id } = req.params;
     if (!(await can(req.securityContext!, 'leads:delete'))) {
-      await adapterLogAudit(req, 'ACCESS_DENIED', `Denied delete lead ${id}`, req.user, getClientIp(req), { actionType: 'DELETE_LEAD' });
-      return res.status(403).json({ error: 'Forbidden: Lacks leads:delete permission.', code: 'FORBIDDEN' });
+      return denyLeadAccess(req, res, id, 'DELETE_LEAD');
     }
 
-    const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, id)).limit(1);
-    if (!leads.length) return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
+    const leads = await db.select().from(schema.leads).where(and(eq(schema.leads.tenantId, tenantId), eq(schema.leads.id, id))).limit(1);
+    if (!leads.length) return denyLeadAccess(req, res, id, 'DELETE_LEAD');
     const lead = leads[0];
 
-    if (lead.tenantId !== tenantId) {
-      await adapterLogAudit(req, 'CROSS_TENANT_ACCESS_ATTEMPT', `Denied cross-tenant delete on lead ${id}`, req.user, getClientIp(req), { severity: 'HIGH' });
-      return res.status(403).json({ error: 'Forbidden: Cannot delete lead from another organization.', code: 'FORBIDDEN' });
-    }
-
     if (!(await can(req.securityContext!, 'leads:delete', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
-      await adapterLogAudit(req, 'ACCESS_DENIED', `Denied delete lead ${id}`, req.user, getClientIp(req), { actionType: 'DELETE_LEAD' });
-      return res.status(403).json({ error: 'Forbidden', code: 'FORBIDDEN' });
+      return denyLeadAccess(req, res, id, 'DELETE_LEAD');
     }
 
     await db.transaction(async (tx) => {
@@ -1629,7 +1611,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
 
-    if (!(await can(req.securityContext!, 'leads:import'))) {
+    if (!(await canImportLeads(req.securityContext!))) {
       await adapterLogAudit(req, 'ACCESS_DENIED', `Denied lead CSV import for ${req.user!.name}`, req.user, getClientIp(req), { actionType: 'REASSIGN' });
       return res.status(403).json({
         error: `Forbidden: Current role '${req.user!.role}' lacks permission to import leads.`,
@@ -1670,7 +1652,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
 
-    if (normalizeRoleName(req.user!.role) === 'telecaller' || !(await can(req.securityContext!, 'leads:update'))) {
+    if (!(await canBulkUpdateLeads(req.securityContext!))) {
       await adapterLogAudit(req, 'ACCESS_DENIED', `Denied bulk-update for ${req.user!.name}`, req.user, getClientIp(req), { actionType: 'EDIT' });
       return res.status(403).json({
         error: 'Forbidden: Bulk updates are restricted to authorized Team Lead and Admin roles.',
@@ -1679,15 +1661,11 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     }
 
     const { leadIds, stage, assignedRepId } = req.body;
-    if (!Array.isArray(leadIds) || leadIds.length === 0 || leadIds.length > 500) {
-      return res.status(400).json({ error: 'leadIds must be a non-empty array of at most 500 lead IDs.', code: 'VALIDATION_ERROR' });
-    }
-    if (!stage && !assignedRepId) {
-      return res.status(400).json({ error: 'At least one of stage or assignedRepId is required.', code: 'VALIDATION_ERROR' });
-    }
+    const inputError = bulkLeadUpdateError(req.body);
+    if (inputError) return res.status(400).json({ error: inputError, code: 'VALIDATION_ERROR' });
 
     if (stage) {
-      const stageValid = await tenantConfigService.isValidStageForTenant(tenantId, String(stage).trim());
+      const stageValid = await tenantConfigService.isValidStageForTenant(tenantId, stage.trim());
       if (!stageValid) {
         return res.status(400).json({ error: `Invalid pipeline stage "${stage}" for this organization.`, code: 'INVALID_STAGE' });
       }
@@ -1713,8 +1691,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     // Queue the background job (fails truthfully with 503 if Redis/BullMQ unavailable)
     const job = await enqueueJob('BULK_UPDATE_LEADS', req.securityContext!, {
       leadIds,
-      stage: stage ? String(stage).trim() : undefined,
-      assignedRepId: assignedRepId ? String(assignedRepId) : undefined
+      stage: stage?.trim(),
+      assignedRepId
     });
 
     await adapterLogAudit(req, 'BULK_LEAD_UPDATE_QUEUED', `Queued bulk update job for ${leadIds.length} leads.`, req.user, getClientIp(req), {

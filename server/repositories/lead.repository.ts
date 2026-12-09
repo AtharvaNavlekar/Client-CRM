@@ -34,16 +34,14 @@ export const leadRepository = {
   async updateWithConcurrency(
     id: string,
     tenantId: string,
-    precondition: { version?: number; updatedAt?: string | null },
+    precondition: { version: number } | { updatedAt: string },
     updates: Record<string, any>,
     tx: any = db
   ): Promise<Lead | undefined> {
-    const conditions = [eq(leads.id, id), eq(leads.tenantId, tenantId)];
-    if (precondition.version !== undefined) {
-      conditions.push(eq(leads.version, precondition.version));
-    } else if (precondition.updatedAt) {
-      conditions.push(eq(leads.updatedAt, precondition.updatedAt));
-    }
+    // Historical rows without a stored version begin at version one.
+    const matchesRevision = 'version' in precondition
+      ? sql`COALESCE(${leads.version}, 1) = ${precondition.version}`
+      : eq(leads.updatedAt, precondition.updatedAt);
 
     const [updated] = await tx
       .update(leads)
@@ -51,7 +49,7 @@ export const leadRepository = {
         ...updates,
         version: sql`COALESCE(${leads.version}, 1) + 1`,
       })
-      .where(and(...conditions))
+      .where(and(eq(leads.id, id), eq(leads.tenantId, tenantId), matchesRevision))
       .returning();
 
     return updated as unknown as Lead | undefined;

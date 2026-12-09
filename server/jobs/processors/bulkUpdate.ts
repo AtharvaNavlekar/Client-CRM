@@ -1,10 +1,10 @@
 import { reloadJobActor } from '../authorization';
 import { Job, UnrecoverableError } from 'bullmq';
 import { eq, inArray, and, sql, isNull } from 'drizzle-orm';
-import { BulkUpdateLeadsPayload } from '../types';
+import { bulkLeadUpdateError, type BulkUpdateLeadsPayload } from '../types';
 import { db, withTenantTransaction } from '../../db/client';
 import { leads, users, tenants } from '../../db/schema';
-import { can, canManageAssignee } from '../../policy';
+import { can, canBulkUpdateLeads, canManageAssignee } from '../../policy';
 import { auditService } from '../../services/auditService';
 import { AuditEvents, AuditOutcomes } from '../../constants/auditEvents';
 import { tenantConfigService } from '../../services/tenantConfigService';
@@ -16,17 +16,13 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
   if (!tenantId) {
     throw new UnrecoverableError('Tenant context is required for bulk update.');
   }
-  if (!Array.isArray(leadIds) || leadIds.length === 0 || leadIds.length > 500 || leadIds.some(id => typeof id !== 'string' || !id || id.length > 200)) {
-    throw new UnrecoverableError('leadIds array must be non-empty.');
-  }
-  if (!stage && !assignedRepId) {
-    throw new UnrecoverableError('At least one of stage or assignedRepId must be provided.');
-  }
+  const inputError = bulkLeadUpdateError(job.data);
+  if (inputError) throw new UnrecoverableError(inputError);
 
   return withTenantTransaction(tenantId, securityContext.actorUserId, async tx => {
-  const { actor: actorUser, context: freshContext } = await reloadJobActor(tenantId, securityContext, tx);
+  const { context: freshContext } = await reloadJobActor(tenantId, securityContext, tx);
 
-  if (!(await can(freshContext, 'leads:update', {}, tx))) {
+  if (!(await canBulkUpdateLeads(freshContext, tx))) {
     throw new UnrecoverableError('Authorization denied at execution time for bulk update.');
   }
 

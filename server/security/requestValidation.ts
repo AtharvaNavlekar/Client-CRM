@@ -102,6 +102,14 @@ export function validateAudioPayload(audio: unknown, mime: unknown): { base64: s
   return { base64, mime: type };
 }
 
+export function isLeadRevisionTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 40) return false;
+  const match = /^(\d{4}-\d{2}-\d{2})[T ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)?$/.exec(value);
+  if (!match || match[1].startsWith('0000')) return false;
+  const date = new Date(match[1] + 'T00:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === match[1];
+}
+
 export function validateLeadOptionalFields(body: Record<string, unknown>): void {
   const limits: Record<string, number> = { source:100, stage:60, industry:100, assignedRepId:200, declaredCallReason:200, assignedCampaign:100, callbackReminder:40, lastContactDate:40, updatedAt:40 };
   for (const [key, max] of Object.entries(limits)) {

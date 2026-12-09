@@ -206,6 +206,43 @@ async function main() {
     return `Created & verified lead ${createdLeadId}`;
   });
 
+  await record('SEC-LEAD-SCOPE', 'Direct lead access follows tenant, team and owner scope', async () => {
+    const path = `/api/leads/${createdLeadId}`;
+    const before = await apiReq(path, { token: apexOwner.token });
+    assert.equal(before.status, 200);
+    for (const actor of [apexRep, apexTL, apexTLHead]) {
+      for (const url of [path, path + '/activity']) {
+        assert.equal((await apiReq(url, { token: actor.token })).status, 200);
+      }
+    }
+    for (const actor of [apexDelhiRep, zenithOwner]) {
+      const list = await apiReq('/api/leads?search=Rajeshwari', { token: actor.token });
+      assert.equal(list.status, 200);
+      assert.ok(!list.data.some((lead: { id: string }) => lead.id === createdLeadId));
+      for (const request of [
+        { method: 'GET', suffix: '' }, { method: 'GET', suffix: '/activity' },
+        { method: 'PUT', suffix: '', body: { version: createdLeadVersion, notes: 'Synthetic scope check' } },
+        { method: 'DELETE', suffix: '' }
+      ]) {
+        const response = await apiReq(path + request.suffix, { ...request, token: actor.token });
+        assert.equal(response.status, 403);
+        assert.deepEqual(response.data, { code: 'FORBIDDEN', error: 'Lead access denied' });
+      }
+    }
+    const after = await apiReq(path, { token: apexOwner.token });
+    assert.deepEqual(after.data, before.data);
+  });
+
+  await record('SEC-LEAD-EXPORT', 'Export checks permission, format and required confirmation before queueing', async () => {
+    const path = '/api/leads/export?format=json';
+    assert.equal((await apiReq(path, { token: apexRep.token })).status, 403);
+    const approval = await apiReq(path, { token: apexTLHead.token });
+    assert.equal(approval.status, 202);
+    assert.equal(approval.data.requiresApproval, true);
+    assert.equal(approval.data.jobId, undefined);
+    assert.equal((await apiReq(path + '&confirmed=invalid', { token: apexTLHead.token })).status, 400);
+  });
+
   await record('F03', 'Custom field validation, partial updates, and optional field clearing', async () => {
     // Missing required field on create -> 400
     const missingReqRes = await apiReq('/api/leads', {
@@ -496,6 +533,23 @@ async function main() {
     assert.ok(typeof loser.data?.currentVersion === 'number', 'Expected currentVersion in 409 payload');
     createdLeadVersion = winner.data.version;
     return `Winner 200 (v${createdLeadVersion}), Loser 409 CONCURRENCY_CONFLICT (currentVersion=${loser.data.currentVersion})`;
+  });
+
+  await record('SEC-LEAD-REVISION', 'Timestamp-only writes enforce the submitted revision', async () => {
+    const path = `/api/leads/${createdLeadId}`;
+    const before = await apiReq(path, { token: apexOwner.token });
+    assert.equal(before.status, 200);
+    const update = (body: object) => apiReq(path, { method: 'PUT', token: apexOwner.token, body });
+    for (const updatedAt of [null, '', 'unparseable', '2026-02-31 00:00:00']) {
+      assert.equal((await update({ updatedAt, notes: 'Invalid revision' })).status, 400);
+    }
+    assert.equal((await update({ updatedAt: '2000-01-01T00:00:00Z', notes: 'Stale revision' })).status, 409);
+    assert.equal((await update({ version: before.data.version, email: [] })).status, 400);
+    assert.deepEqual((await apiReq(path, { token: apexOwner.token })).data, before.data);
+    const saved = await update({ updatedAt: before.data.updatedAt, notes: 'Synthetic timestamp edit' });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.version, before.data.version + 1);
+    createdLeadVersion = saved.data.version;
   });
 
   // F14: Multi-tenant configuration & data isolation
@@ -856,6 +910,16 @@ async function main() {
 
           const audits = await db.select().from(schema.auditLogs).where(eq(schema.auditLogs.resourceId, 'job-test-bulk-1'));
           assert.strictEqual(audits.length, 1);
+          // The queued role is historical. A current telecaller cannot run a bulk edit, even on a self-owned lead.
+          await db.update(schema.leads).set({ assignedRepId: priya.id }).where(eq(schema.leads.id, mId));
+          await db.update(schema.users).set({ role: 'telecaller' }).where(eq(schema.users.id, priya.id));
+          await assert.rejects(processBulkUpdate({ data: {
+            jobId: 'job-bulk-role-change', tenantId: priya.tenantId, leadIds: [mId], stage: 'New',
+            securityContext: { actorUserId: priya.id, actorRole: 'tl', tenantId: priya.tenantId }
+          } } as any), /Authorization denied/);
+          const [preserved] = await db.select().from(schema.leads).where(eq(schema.leads.id, mId));
+          assert.equal(preserved.stage, 'Contacted');
+          assert.equal(preserved.version, 2);
           console.log('BULK_PROCESSOR_OK');
           await closeDatabaseConnections();
         }

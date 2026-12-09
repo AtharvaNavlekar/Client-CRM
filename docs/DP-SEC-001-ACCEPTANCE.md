@@ -26,3 +26,21 @@ Browser-test dependency resolver run 48292492706: 411 packages audited with zero
 
 Workspace component state is identity/session keyed; stale directory and CRM loads are discarded after invalidation/unmount. Cookie-mutating MFA confirmation serializes with login/refresh/logout; unverified logout is not reported as successful. Real Chromium checks shared-cookie restoration, sibling-tab sign-out, cross-tab invalidation and reload after revocation. Protected API inventory tests anonymous denial for every directly declared route in server.ts; additional optional lead and custom-field type checks, structured query rejection and truthful unsupported reset. Inventory is not full schema or object-authorization proof. CI pending. See [MFA recovery operations](MFA-RECOVERY-OPERATIONS.md).
 Full synthetic Chromium MFA lifecycle added using an isolated ephemeral CI account: mandatory enrollment, fresh authenticator sign-in, single-code recovery in another browser context, previous session denial, replacement enrollment and new-factor sign-in. No real identity or credential logging. API regression additionally covers concurrent single-use recovery, replacement confirmation, regeneration, old-code invalidation and restricted next recovery. Execution requires fresh combined CI.
+
+## Signed-in access review — leads and queued lead operations
+
+The prior development baseline at `23f84f0` passed all three mandatory jobs in [run 48298694234](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48298694234). Status for changes after that baseline follows the latest PR run.
+
+| HTTP contract | Authorization and input checks | Regression evidence |
+| --- | --- | --- |
+| GET /api/leads | Actor scope limits the query before applying user filters. | F01, F04, F11, F14 and SEC-LEAD-SCOPE |
+| GET /api/leads/:id and /:id/activity | Session tenant plus record owner or team. Inaccessible records receive the same 403 response. | SEC-LEAD-SCOPE, S07, S20 |
+| POST /api/leads | Create permission, tenant-controlled stage and fields, bounded values and authorized assignment. Tenant and ownership come from the session and verified assignee. | F01, F03, F06 and api-security.test.ts |
+| PUT /api/leads/:id | Record-scoped edit, separate reassignment and compliance checks. SQL requires a client version or timestamp. Legacy null versions start at one. | SEC-LEAD-SCOPE, SEC-LEAD-REVISION, F05, F06, F12, S07, S09 and tenant-integrity.test.ts |
+| DELETE /api/leads/:id | Delete permission and record scope before a tenant-filtered delete and audit. | SEC-LEAD-SCOPE and S07 exercise denials |
+| GET /api/leads/export | Export grant, csv/json format and optional boolean confirmation. Worker reloads the actor and limits its count by current scope. File delivery remains unsupported. | SEC-LEAD-EXPORT and api-security.test.ts exercise the HTTP boundary |
+| POST /api/leads/import | Import and create grants at submission and execution. Per-row validation and duplicate handling happen in the worker. | F15, R03–R06 |
+| POST /api/leads/bulk-update | Same role and edit check at both boundaries. IDs and edit fields use one validated contract. Worker checks each current record and target assignee. | F16, R07–R09, R13–R15 and api-security.test.ts |
+| GET /api/jobs/:id | Tenant-scoped job lookup followed by creator or authorized tenant administrator check. | R10–R12 |
+
+Controls covered here include SEC-01, SEC-02, SEC-08, SEC-14 and SEC-29. No migration or dependency change. This review covers the lead surface and jobs listed above. The anonymous inventory covers 61 directly declared protected method/path pairs. Review the remaining signed-in route families and their payload contracts separately, including auth/session, communications, tickets, compliance, configuration, reports, platform operations and mounted health/metrics. Independent review and operational release gates still apply.

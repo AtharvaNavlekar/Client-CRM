@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { bulkLeadUpdateError } from '../server/jobs/types';
 import assert from 'node:assert/strict';
 import { validateJsonEnvelope, validateAudioPayload, validateCompliancePatch, validateLeadComplianceFields, validateLeadOptionalFields, isBoundedNumber } from '../server/security/requestValidation';
 import { browserPolicy } from '../server/security/browserPolicy';
@@ -50,6 +51,9 @@ test('live API rejects malformed JSON, duplicate query parameters and unsafe pay
   assert.equal((await request('/api/transcribe','POST',JSON.stringify({audioBase64:'abcd',mimeType:'text/html'}))).status, 400);
   assert.equal((await request('/api/leads?filter[stage]=New','GET')).status,400);
   assert.equal((await request('/api/leads','POST',JSON.stringify({name:'Synthetic',phone:'9999999999',source:{invalid:true}}))).status,400);
+  assert.equal((await request('/api/leads', 'POST', JSON.stringify({name:'Synthetic', phone:'9999999999', email:[]}))).status, 400);
+  assert.equal((await request('/api/leads/bulk-update', 'POST', JSON.stringify({leadIds:[null], stage:'New'}))).status, 400);
+  assert.equal((await request('/api/leads/export?format=other', 'GET')).status, 400);
   assert.equal((await request('/api/reset-data','POST','{}')).status,501);
   const oversized = await request('/api/leads','POST',JSON.stringify({notes:'x'.repeat(5*1024*1024)}));
   assert.equal(oversized.status, 413);
@@ -69,6 +73,17 @@ test('all declared protected API handlers reject anonymous requests', async () =
     await response.arrayBuffer();
   }
 });
+test('bulk edit payload uses the same bounded field contract for HTTP and queued work', () => {
+  const valid = { leadIds: ['synthetic-lead'], stage: 'Contacted' };
+  assert.equal(bulkLeadUpdateError(valid), undefined);
+  assert.equal(bulkLeadUpdateError({ leadIds: valid.leadIds, assignedRepId: 'synthetic-rep' }), undefined);
+  for (const changes of [
+    { leadIds: [] }, { leadIds: [false] }, { leadIds: ['  '] }, { leadIds: ['x'.repeat(201)] },
+    { leadIds: Array(501).fill('synthetic') }, { stage: ['New'] }, { stage: '  ' },
+    { stage: 'x'.repeat(61) }, { stage: undefined }, { assignedRepId: {} }
+  ]) assert.equal(typeof bulkLeadUpdateError({ ...valid, ...changes }), 'string');
+});
+
 test('optional lead fields reject structured values and invalid confirmation types', () => {
   for (const body of [{source:{}},{assignedRepId:[]},{callbackReminder:42},{lastContactDate:{}},{confirmed:'true'},{industry:'x'.repeat(101)}]) assert.throws(()=>validateLeadOptionalFields(body));
   validateLeadOptionalFields({source:'Synthetic',industry:null,confirmed:true});
