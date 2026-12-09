@@ -17,3 +17,7 @@ PostgreSQL RLS is desirable defense in depth, not a substitute for object permis
 ## Acceptance status
 
 Application and worker controls from previous increments have CI evidence; new integrity migration and concurrent revocation regression need fresh CI. Production readiness is blocked by historical relationship integrity, RLS implementation, HTTP authorization concurrency review and independent security review. Never mark the entire tenant boundary certified merely because automated tests pass.
+
+## Migration 0005
+
+Historical lead identities are retained in a tenant-bound registry; communication, ticket and job foreign keys prevent cross-tenant relationships without cascading historical deletion. Runtime RLS groups and policies are created. Runtime wiring and verification follow within this same batch. Do not deploy this intermediate commit.
