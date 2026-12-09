@@ -13,7 +13,7 @@
     "clean": "rimraf dist server.js",
     "lint": "tsc --noEmit",
     "worker": "tsx server/jobs/worker.ts",
-    "test": "tsx tests/auth-and-compliance.test.ts && tsx tests/lead-profile.test.ts && tsx tests/regression-fixes.test.ts && tsx tests/dp-crm-001.test.ts",
+    "test": "tsx tests/browser-session.test.ts && tsx tests/auth-and-compliance.test.ts && tsx tests/lead-profile.test.ts && tsx tests/regression-fixes.test.ts && tsx tests/dp-crm-001.test.ts",
     "test:security": "tsx security-tests/run-all.ts",
     "test:integration:redis": "tsx tests/redis-jobs-integration.test.ts",
     "test:rate-limit": "tsx tests/rate-limiting-comprehensive.test.ts",

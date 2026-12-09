@@ -37,7 +37,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   useEffect(() => {
+    let cancelled = false;
     const handleUnauthorized = () => {
+      setUsers([]);
       setCurrentUser(null);
       setSecurityContext(null);
       setPermissions(null);
@@ -50,40 +52,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const initAuth = async () => {
       setIsLoading(true);
-      const token = getStoredToken();
-
-      if (token) {
-        try {
-          // Verify token against server
+      try {
+        // Reloads restore using the HttpOnly cookie, not browser storage.
+        const token = getStoredToken() || await api.refreshToken();
+        if (cancelled) return;
+        if (token) {
           const me = await api.getCurrentUser();
-          if (me && me.user) {
+          if (cancelled) return;
+          if (me?.user) {
             setCurrentUser(me.user);
             setSecurityContext(me.securityContext || null);
             setPermissions(me.permissions || null);
             await fetchUsers();
-            setIsLoading(false);
             return;
           }
-        } catch (e) {
-          // Token is invalid or expired
-          setStoredToken(null);
-          setCurrentUser(null);
-          setSecurityContext(null);
-          setPermissions(null);
-          setSessionExpiredMessage('Previous session expired. Please sign in.');
         }
+      } catch {
+        if (cancelled) return;
+        setStoredToken(null);
+        setSessionExpiredMessage('Previous session expired. Please sign in.');
+      } finally {
+        if (!cancelled) setIsLoading(false);
       }
-
-      // If no valid session token exists, user must log in
-      setCurrentUser(null);
-      setSecurityContext(null);
-      setPermissions(null);
-      setIsLoading(false);
+      if (!cancelled) {
+        setUsers([]);
+        setCurrentUser(null);
+        setSecurityContext(null);
+        setPermissions(null);
+      }
     };
 
     initAuth();
 
     return () => {
+      cancelled = true;
       if (typeof window !== 'undefined') {
         window.removeEventListener('dialpulse:unauthorized', handleUnauthorized);
       }
@@ -113,8 +115,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await api.logout();
     } catch (e) {
-      console.error('Logout error:', e);
+      setSessionExpiredMessage('Server logout could not be confirmed. Close this session and sign in again before using a shared device.');
+      console.error('Logout request failed');
     } finally {
+      setUsers([]);
       setCurrentUser(null);
       setSecurityContext(null);
       setPermissions(null);

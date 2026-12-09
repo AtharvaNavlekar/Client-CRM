@@ -7,19 +7,21 @@ import type { UserRole } from '../../src/types';
 
 type SessionMetadata = { ip: string; userAgent?: string };
 type RotationResult =
-  | { ok: true; token: string; refreshToken: string }
+  | { ok: true; token: string; refreshToken: string; userId: string }
   | { ok: false; code: 'INVALID_TOKEN' | 'TOKEN_EXPIRED' | 'TOKEN_REUSE_DETECTED' | 'TENANT_INACTIVE'; userId?: string };
 
 // The user row is the stable serialization point across all sessions belonging
 // to that user. Every rotation and explicit family revocation takes this lock
 // before reading mutable session state. No process-local mutex is required.
-export async function rotateRefreshSession(rawToken: string, metadata: SessionMetadata): Promise<RotationResult> {
+export async function rotateRefreshSession(rawToken: string, metadata: SessionMetadata, expectedUserId?: string): Promise<RotationResult> {
   if (!/^[a-f0-9]{64}$/.test(rawToken)) return { ok: false, code: 'INVALID_TOKEN' };
   const tokenHash = hashToken(rawToken);
   return db.transaction(async (tx): Promise<RotationResult> => {
     const [candidate] = await tx.select({ id: sessions.id, userId: sessions.userId })
       .from(sessions).where(eq(sessions.refreshTokenHash, tokenHash)).limit(1);
-    if (!candidate) return { ok: false, code: 'INVALID_TOKEN' };
+    // A stale tab must not rotate a different account's shared browser cookie.
+    // This caller-provided constraint can only narrow authorization.
+    if (!candidate || (expectedUserId !== undefined && candidate.userId !== expectedUserId)) return { ok: false, code: 'INVALID_TOKEN' };
 
     const [user] = await tx.select().from(users).where(eq(users.id, candidate.userId)).for('update');
     if (!user) return { ok: false, code: 'INVALID_TOKEN' };
@@ -64,7 +66,7 @@ export async function rotateRefreshSession(rawToken: string, metadata: SessionMe
       id: user.id, email: user.email, role: user.role as UserRole,
       tenantId: user.tenantId ?? undefined, isPlatformStaff: platformStaff
     }, id);
-    return { ok: true, token, refreshToken };
+    return { ok: true, token, refreshToken, userId: user.id };
   });
 }
 

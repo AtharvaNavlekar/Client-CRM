@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { ShieldAlert, LogOut } from 'lucide-react';
-import { api } from '../../services/api';
+import { authFetch } from '../../services/api';
 
 export const ImpersonationBanner: React.FC = () => {
   const { securityContext, currentUser } = useAuth();
@@ -14,13 +14,10 @@ export const ImpersonationBanner: React.FC = () => {
   const handleEndImpersonation = async () => {
     setIsEnding(true);
     try {
-      // We don't have a specific api method for this yet, so we use fetch directly
-      const token = sessionStorage.getItem('dialpulse_access_token') || localStorage.getItem('dialpulse_access_token') || localStorage.getItem('dialpulse_token');
-      await fetch('/api/platform/impersonate/end', {
+      await authFetch('/api/platform/impersonate/end', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+          'Content-Type': 'application/json'
         }
       });
       // Force reload to clear all state and get fresh context

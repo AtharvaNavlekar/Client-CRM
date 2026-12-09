@@ -436,16 +436,21 @@ export async function configureApp(
   targetApp.use('/api/jobs', enforceImpersonationForRawData);
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
-  const list: Record<string, string> = {};
+  const list: Record<string, string> = Object.create(null);
   if (!cookieHeader) return list;
   cookieHeader.split(';').forEach(cookie => {
     const parts = cookie.split('=');
-    list[parts.shift()!.trim()] = decodeURI(parts.join('='));
+    const key = parts.shift()!.trim();
+    try { list[key] = decodeURI(parts.join('=')); } catch { /* Ignore malformed cookie values. */ }
   });
   return list;
 }
 
   // 3. Auth Routes
+  targetApp.use('/api/auth', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   targetApp.post(
     '/api/auth/login',
     rateLimiters.loginIpRequest,
@@ -597,9 +602,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const rawRefreshToken = cookies['refreshToken'];
     if (!rawRefreshToken) return res.status(401).json({ error: 'Refresh token is required', code: 'REFRESH_TOKEN_REQUIRED' });
 
+    const expectedUserId = req.body?.expectedUserId;
+    if (expectedUserId !== undefined && (typeof expectedUserId !== 'string' || !expectedUserId || expectedUserId.length > 200)) {
+      return res.status(400).json({ error: 'Invalid refresh request', code: 'INVALID_REQUEST' });
+    }
     const rotated = await rotateRefreshSession(rawRefreshToken, {
       ip: getClientIp(req), userAgent: req.headers['user-agent']?.substring(0, 255)
-    });
+    }, expectedUserId);
     if (rotated.ok === false) {
       if (rotated.code === 'TOKEN_REUSE_DETECTED') {
         adapterLogAudit(req, 'SECURITY_ALERT', 'Token reuse detected', { id: rotated.userId, role: 'unknown' }, getClientIp(req), { severity: 'HIGH' });
@@ -613,7 +622,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       sameSite: 'strict',
       path: '/api/auth'
     });
-    res.json({ token: rotated.token, expiresIn: 900 });
+    res.json({ token: rotated.token, userId: rotated.userId, expiresIn: 900 });
   });
 
   targetApp.get('/api/auth/me', async (req, res) => {
@@ -728,6 +737,9 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       newSessionId
     );
     const permissions = await tenantConfigService.getEffectiveRolePermission(targetUser.role, targetUser.tenantId || undefined);
+    // A switched identity must never silently recover the original user's cookie.
+    // Switching remains access-token-only; a reload or expiry requires sign-in.
+    res.clearCookie('refreshToken', { path: '/api/auth', httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' });
     res.json({ user: sanitizeUser(targetUser as any), token, permissions: permissions || null });
   });
 

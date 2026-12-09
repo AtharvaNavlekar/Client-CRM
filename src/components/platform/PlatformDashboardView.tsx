@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { api } from '../../services/api';
+import { api, authFetch } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { 
   Building2, 
@@ -59,20 +59,20 @@ export const PlatformDashboardView: React.FC = () => {
   const fetchData = async (tab: string) => {
     try {
       if (tab === 'tenants') {
-        const res = await fetch('/api/platform/tenants', { headers: { Authorization: `Bearer ${currentUser?.token}` } });
+        const res = await authFetch('/api/platform/tenants');
         if (res.ok) setTenants(await res.json());
       } else if (tab === 'soc') {
-        const res = await fetch('/api/platform/soc/alerts', { headers: { Authorization: `Bearer ${currentUser?.token}` } });
+        const res = await authFetch('/api/platform/soc/alerts');
         if (res.ok) {
           const data = await res.json();
           setAlerts(data.alerts);
           setImpersonationSessions(data.impersonationSessions);
         }
       } else if (tab === 'billing') {
-        const res = await fetch('/api/platform/billing', { headers: { Authorization: `Bearer ${currentUser?.token}` } });
+        const res = await authFetch('/api/platform/billing');
         if (res.ok) setBilling(await res.json());
       } else if (tab === 'features') {
-        const res = await fetch('/api/platform/features', { headers: { Authorization: `Bearer ${currentUser?.token}` } });
+        const res = await authFetch('/api/platform/features');
         if (res.ok) setFeatures(await res.json());
       }
     } catch (err) {
@@ -84,11 +84,10 @@ export const PlatformDashboardView: React.FC = () => {
     const reason = prompt(`Reason for impersonating ${tenantName}?`);
     if (!reason) return;
     try {
-      const res = await fetch('/api/platform/impersonate', {
+      const res = await authFetch('/api/platform/impersonate', {
         method: 'POST',
         headers: { 
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${currentUser?.token}` 
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({ targetTenantId: tenantId, reason })
       });
@@ -117,11 +116,10 @@ export const PlatformDashboardView: React.FC = () => {
     }
 
     try {
-      const res = await fetch(`/api/platform/tenants/${t.id}/${action}`, {
+      const res = await authFetch(`/api/platform/tenants/${t.id}/${action}`, {
         method: 'POST',
         headers: { 
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${currentUser?.token}` 
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({ confirmed: true, reason })
       });

@@ -272,6 +272,11 @@ async function runTests() {
 
   const rotationLogin = await loginForRefresh();
   const originalCookie = refreshCookie(rotationLogin);
+  const wrongSubject = await httpRequest('/api/auth/refresh', {
+    method: 'POST', headers: { Cookie: originalCookie }, body: { expectedUserId: 'unrelated-test-user' }
+  });
+  checkSession('Refresh rejects stale-tab identity mismatch without consuming cookie',
+    wrongSubject.status === 401, `Mismatched refresh: ${wrongSubject.status}`);
   const rotated = await refresh(originalCookie);
   const newCookie = refreshCookie(rotated);
   const currentAccess = await access(rotated.data?.token);

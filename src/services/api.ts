@@ -15,34 +15,36 @@ import {
   LeadActivityResponse
 } from '../types';
 
-const TOKEN_STORAGE_KEY = 'dialpulse_access_token';
+import { sessionSnapshot, replaceBrowserSession, applyRefreshedSession, withSessionCookieLock } from './browserSession';
 
 export function getStoredToken(): string | null {
-  try {
-    return sessionStorage.getItem(TOKEN_STORAGE_KEY) || localStorage.getItem(TOKEN_STORAGE_KEY) || localStorage.getItem('dialpulse_token');
-  } catch {
-    return null;
-  }
+  return sessionSnapshot().token;
 }
 
-export function setStoredTokens(token: string | null): void {
-  try {
-    if (token) {
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-      localStorage.setItem(TOKEN_STORAGE_KEY, token); // compatibility
-      localStorage.setItem('dialpulse_token', token);
-    } else {
-      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-      localStorage.removeItem(TOKEN_STORAGE_KEY);
-      localStorage.removeItem('dialpulse_token');
-      localStorage.removeItem('telecrm_token');
-      localStorage.removeItem('telecrm_user_id');
-    }
-  } catch {}
+export function setStoredTokens(token: string | null, userId: string | null = null): void {
+  replaceBrowserSession(token, userId);
 }
 
 export function setStoredToken(token: string | null): void {
   setStoredTokens(token);
+}
+
+// Only an invalidation signal is shared. Never send access or refresh tokens
+// over BroadcastChannel or use storage events to distribute credentials.
+const authChannel = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
+  ? new BroadcastChannel('dialpulse-auth-state-v1') : null;
+if (authChannel) {
+  authChannel.onmessage = event => {
+    if (event.data !== 'identity-changed') return;
+    replaceBrowserSession(null);
+    notifyUnauthorized();
+  };
+}
+function notifyIdentityChange(): void {
+  authChannel?.postMessage('identity-changed');
+}
+function notifyUnauthorized(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('dialpulse:unauthorized'));
 }
 
 export function extractErrorMessage(data: any, fallback: string = 'An error occurred'): string {
@@ -79,8 +81,7 @@ export class ApiError extends Error {
   }
 }
 
-let isRefreshing = false;
-let refreshSubscribers: ((token: string) => void)[] = [];
+let refreshFlight: { generation: number; promise: Promise<string | null> } | null = null;
 let appSecurityLocked = false;
 
 export function setAppSecurityLocked(locked: boolean): void {
@@ -91,16 +92,48 @@ export function isAppSecurityLocked(): boolean {
   return appSecurityLocked;
 }
 
-function subscribeTokenRefresh(cb: (token: string) => void) {
-  refreshSubscribers.push(cb);
+async function requestRefresh(expectedSubject: string | null): Promise<{ token: string; userId: string } | null> {
+  const res = await fetch('/api/auth/refresh', {
+    method: 'POST', credentials: 'include', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(expectedSubject ? { expectedUserId: expectedSubject } : {}),
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (typeof data.token !== 'string' || !data.token || typeof data.userId !== 'string' || !data.userId) return null;
+  return data;
 }
 
-function onRefreshed(token: string) {
-  refreshSubscribers.forEach(cb => cb(token));
-  refreshSubscribers = [];
+function refreshSession(): Promise<string | null> {
+  const before = sessionSnapshot();
+  if (refreshFlight?.generation === before.generation) return refreshFlight.promise;
+  const promise = withSessionCookieLock(async () => {
+    if (sessionSnapshot().generation !== before.generation) return null;
+    try {
+      const data = await requestRefresh(before.subject);
+      if (!data || !applyRefreshedSession(before.generation, data.token, data.userId)) {
+        if (sessionSnapshot().generation === before.generation) replaceBrowserSession(null);
+        return null;
+      }
+      return data.token;
+    } catch {
+      if (sessionSnapshot().generation === before.generation) replaceBrowserSession(null);
+      return null;
+    }
+  });
+  refreshFlight = { generation: before.generation, promise };
+  void promise.then(
+    () => { if (refreshFlight?.promise === promise) refreshFlight = null; },
+    () => { if (refreshFlight?.promise === promise) refreshFlight = null; }
+  );
+  return promise;
 }
 
-async function authFetch(url: string, options: RequestInit = {}): Promise<Response> {
+export async function authFetch(url: string, options: RequestInit = {}): Promise<Response> {
+  if (!url.startsWith('/api/') || url.startsWith('//') || url.includes('\\\\')) {
+    throw new ApiError('Only same-origin API paths are permitted', 400);
+  }
   // If application is in SECURITY_LOCKED state, block outgoing CRM API calls
   if (appSecurityLocked) {
     const isAllowed =
@@ -116,7 +149,8 @@ async function authFetch(url: string, options: RequestInit = {}): Promise<Respon
     }
   }
 
-  const token = getStoredToken();
+  const before = sessionSnapshot();
+  const token = before.token;
   const headers = new Headers(options.headers || {});
 
   if (token && !headers.has('Authorization')) {
@@ -129,60 +163,26 @@ async function authFetch(url: string, options: RequestInit = {}): Promise<Respon
     headers
   });
 
-  // If 401 Unauthorized, attempt silent refresh before giving up
-  if (response.status === 401 && !url.includes('/api/auth/login') && !url.includes('/api/auth/refresh')) {
-    
-    if (!isRefreshing) {
-      isRefreshing = true;
-      try {
-        const refreshRes = await fetch('/api/auth/refresh', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' }
-        });
-
-        if (refreshRes.ok) {
-          const data = await refreshRes.json();
-          setStoredTokens(data.token);
-          isRefreshing = false;
-          onRefreshed(data.token);
-
-          // Retry original request
-          headers.set('Authorization', `Bearer ${data.token}`);
-          response = await fetch(url, { ...options, credentials: 'include', headers });
-        } else {
-          isRefreshing = false;
-          setStoredTokens(null);
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('dialpulse:unauthorized', { detail: { url } }));
-          }
-        }
-      } catch {
-        isRefreshing = false;
-        setStoredTokens(null);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('dialpulse:unauthorized', { detail: { url } }));
-        }
-      }
-    } else if (isRefreshing) {
-      // Wait for ongoing refresh
-      return new Promise<Response>((resolve, reject) => {
-        subscribeTokenRefresh(async (newToken) => {
-          headers.set('Authorization', `Bearer ${newToken}`);
-          try {
-            const retryRes = await fetch(url, { ...options, credentials: 'include', headers });
-            resolve(retryRes);
-          } catch (err) {
-            reject(err);
-          }
-        });
-      });
+  // Never retry a pending request under a different identity. All waiting
+  // requests share one settled promise, including failure paths.
+  if (sessionSnapshot().generation !== before.generation) {
+    throw new ApiError('Authentication context changed', 401);
+  }
+  if (response.status === 401 && token && !new Headers(options.headers).has('Authorization') &&
+      !url.startsWith('/api/auth/login') && !url.startsWith('/api/auth/refresh') &&
+      !url.startsWith('/api/auth/logout') && !url.startsWith('/api/auth/switch-user')) {
+    const latest = sessionSnapshot();
+    const refreshed = latest.token && latest.token !== token ? latest.token : await refreshSession();
+    if (refreshed && sessionSnapshot().generation === before.generation) {
+      headers.set('Authorization', `Bearer ${refreshed}`);
+      response = await fetch(url, { ...options, credentials: 'include', headers });
     } else {
-      setStoredTokens(null);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('dialpulse:unauthorized', { detail: { url } }));
-      }
+      if (!sessionSnapshot().token) notifyUnauthorized();
+      throw new ApiError('Session expired or authentication context changed', 401);
     }
+  }
+  if (sessionSnapshot().generation !== before.generation) {
+    throw new ApiError('Authentication context changed', 401);
   }
 
   if (!response.ok) {
@@ -208,49 +208,41 @@ export const api = {
   },
 
   async login(email: string, password: string): Promise<{ user: User; token: string; securityContext?: any; permissions?: any }> {
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password })
+    return withSessionCookieLock(async () => {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST', credentials: 'include', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+        signal: AbortSignal.timeout(15000)
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: 'Login failed' }));
+        throw new ApiError(extractErrorMessage(err, 'Login failed'), res.status, err);
+      }
+      const data = await res.json();
+      setStoredTokens(data.token, data.user.id);
+      notifyIdentityChange();
+      return data;
     });
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Login failed' }));
-      const msg = extractErrorMessage(err, 'Login failed');
-      throw new ApiError(msg, res.status, err);
-    }
-
-    const data = await res.json();
-    setStoredTokens(data.token);
-    return data;
   },
 
   async switchUser(userId: string): Promise<{ user: User; token: string }> {
-    const res = await authFetch('/api/auth/switch-user', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId })
+    return withSessionCookieLock(async () => {
+      const res = await authFetch('/api/auth/switch-user', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId }),
+        signal: AbortSignal.timeout(15000)
+      });
+      const data = await res.json();
+      setStoredTokens(data.token, data.user.id);
+      notifyIdentityChange();
+      return data;
     });
-    const data = await res.json();
-    setStoredTokens(data.token);
-    return data;
   },
 
   async refreshToken(): Promise<string | null> {
-    const res = await fetch('/api/auth/refresh', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' }
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      setStoredTokens(data.token);
-      return data.token;
-    }
-    setStoredTokens(null);
-    return null;
+    return refreshSession();
   },
 
   async getCurrentUser(): Promise<{ user: User; securityContext?: any; permissions?: any }> {
@@ -259,14 +251,32 @@ export const api = {
   },
 
   async logout(): Promise<void> {
-    try {
-      await authFetch('/api/auth/logout', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' }
-      });
-    } catch {}
-    setStoredTokens(null);
+    return withSessionCookieLock(async () => {
+      const before = sessionSnapshot();
+      try {
+        let token = before.token;
+        const sendLogout = (value: string) => fetch('/api/auth/logout', {
+          method: 'POST', credentials: 'include', cache: 'no-store',
+          headers: { Authorization: `Bearer ${value}`, 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(15000)
+        });
+        if (token) {
+          let response = await sendLogout(token);
+          if (response.status === 401 && before.subject && sessionSnapshot().generation === before.generation) {
+            const refreshed = await requestRefresh(before.subject);
+            if (refreshed?.userId === before.subject && sessionSnapshot().generation === before.generation) {
+              response = await sendLogout(refreshed.token);
+            }
+          }
+          if (!response.ok) throw new ApiError('Server logout could not be confirmed', response.status);
+        }
+      } finally {
+        if (sessionSnapshot().generation === before.generation) {
+          setStoredTokens(null);
+          notifyIdentityChange();
+        }
+      }
+    });
   },
 
   async createUser(userData: Partial<User> & { password?: string }): Promise<User> {
