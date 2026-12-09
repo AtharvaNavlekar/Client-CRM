@@ -100,6 +100,7 @@ export async function verifyRuntimeDatabaseRoles(): Promise<void> {
   for (const [runner, group, forbidden] of [[primaryDb, 'dialpulse_control_runtime', 'dialpulse_tenant_runtime'], [tenantDb, 'dialpulse_tenant_runtime', 'dialpulse_control_runtime']] as const) {
     const rows = await runner.execute(sql`
       SELECT r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolcreatedb,
+        EXISTS (SELECT 1 FROM pg_roles elevated WHERE (elevated.rolsuper OR elevated.rolbypassrls OR elevated.rolcreaterole OR elevated.rolcreatedb) AND pg_has_role(current_user,elevated.oid,'MEMBER')) AS elevated_member,
         pg_has_role(current_user, ${group}, 'MEMBER') AS expected,
         pg_has_role(current_user, ${forbidden}, 'MEMBER') AS forbidden,
         EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND pg_has_role(current_user,c.relowner,'MEMBER')) AS owns_tables,
@@ -107,9 +108,9 @@ export async function verifyRuntimeDatabaseRoles(): Promise<void> {
       FROM pg_roles r WHERE r.rolname=current_user
     `);
     const row = rows[0] as any;
-    if (!row || row.rolsuper || row.rolbypassrls || row.rolcreaterole || row.rolcreatedb || !row.expected || row.forbidden || row.owns_tables || Number(row.protected_count) !== 16) throw new Error('Unsafe runtime database role or missing RLS migration');
+    if (!row || row.rolsuper || row.rolbypassrls || row.rolcreaterole || row.rolcreatedb || row.elevated_member || !row.expected || row.forbidden || row.owns_tables || Number(row.protected_count) !== 16) throw new Error('Unsafe runtime database role or missing RLS migration');
   }
-  const [permissions] = await primaryDb.execute(sql`SELECT has_table_privilege(current_user, 'public.leads', 'SELECT') OR has_table_privilege(current_user, 'public.calls', 'SELECT') OR has_table_privilege(current_user, 'public.messages', 'SELECT') OR has_table_privilege(current_user, 'public.tickets', 'SELECT') AS raw_access`);
+  const [permissions] = await primaryDb.execute(sql`SELECT EXISTS (SELECT 1 FROM unnest(ARRAY['leads','calls','messages','tickets','ticket_replies','tenant_lead_keys']) t(name) WHERE has_table_privilege(current_user, 'public.' || t.name, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')) AS raw_access`);
   if ((permissions as any)?.raw_access) throw new Error('Control database login has raw tenant data privileges');
 }
 

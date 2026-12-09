@@ -78,79 +78,107 @@ DO $$ BEGIN
 END $$;
 --> statement-breakpoint
 GRANT USAGE ON SCHEMA public TO dialpulse_tenant_runtime, dialpulse_control_runtime;
+--> statement-breakpoint
 GRANT SELECT ON "tenants", "users", "teams", "leads", "calls", "messages", "tickets", "ticket_replies", "tenant_settings", "compliance_rules", "jobs", "ai_usage", "audit_logs", "sessions", "mfa_factors", "tenant_lead_keys", role_permissions TO dialpulse_tenant_runtime;
+--> statement-breakpoint
 GRANT INSERT, UPDATE, DELETE ON leads TO dialpulse_tenant_runtime;
+--> statement-breakpoint
 GRANT INSERT, UPDATE ON calls, messages, tickets, tenant_settings, compliance_rules, jobs TO dialpulse_tenant_runtime;
+--> statement-breakpoint
 GRANT INSERT ON users, ticket_replies, ai_usage, audit_logs, tenant_lead_keys TO dialpulse_tenant_runtime;
+--> statement-breakpoint
 GRANT UPDATE (id) ON tenants, users, sessions TO dialpulse_tenant_runtime;
+--> statement-breakpoint
 GRANT SELECT, UPDATE ON tenants TO dialpulse_control_runtime;
+--> statement-breakpoint
 GRANT SELECT, INSERT, UPDATE ON users, sessions, mfa_factors TO dialpulse_control_runtime;
+--> statement-breakpoint
 GRANT SELECT ON role_permissions, tenant_settings, compliance_rules TO dialpulse_control_runtime;
+--> statement-breakpoint
 GRANT SELECT, INSERT, UPDATE ON jobs TO dialpulse_control_runtime;
+--> statement-breakpoint
 GRANT SELECT, INSERT ON audit_logs TO dialpulse_control_runtime;
+--> statement-breakpoint
 GRANT SELECT, UPDATE ON impersonation_sessions TO dialpulse_control_runtime;
+--> statement-breakpoint
 GRANT SELECT ON security_alerts, billing_records, feature_flags TO dialpulse_control_runtime;
 --> statement-breakpoint
 ALTER TABLE "tenants" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "tenants" TO dialpulse_tenant_runtime USING (id = NULLIF(current_setting('dialpulse.tenant_id', true), '')) WITH CHECK (id = NULLIF(current_setting('dialpulse.tenant_id', true), ''));
 --> statement-breakpoint
 CREATE POLICY dialpulse_control_scope ON "tenants" TO dialpulse_control_runtime USING (true) WITH CHECK (true);
 --> statement-breakpoint
 ALTER TABLE "users" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "users" TO dialpulse_tenant_runtime USING (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')) WITH CHECK (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''));
 --> statement-breakpoint
 CREATE POLICY dialpulse_control_scope ON "users" TO dialpulse_control_runtime USING (true) WITH CHECK (true);
 --> statement-breakpoint
 ALTER TABLE "teams" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "teams" TO dialpulse_tenant_runtime USING (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')) WITH CHECK (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''));
 --> statement-breakpoint
 ALTER TABLE "leads" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "leads" TO dialpulse_tenant_runtime USING (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')) WITH CHECK (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''));
 --> statement-breakpoint
 ALTER TABLE "calls" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "calls" TO dialpulse_tenant_runtime USING (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')) WITH CHECK (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''));
 --> statement-breakpoint
 ALTER TABLE "messages" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "messages" TO dialpulse_tenant_runtime USING (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')) WITH CHECK (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''));
 --> statement-breakpoint
 ALTER TABLE "tickets" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "tickets" TO dialpulse_tenant_runtime USING (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')) WITH CHECK (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''));
 --> statement-breakpoint
 ALTER TABLE "ticket_replies" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "ticket_replies" TO dialpulse_tenant_runtime USING (EXISTS (SELECT 1 FROM public.tickets t WHERE t.id = ticket_id AND t.tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''))) WITH CHECK (EXISTS (SELECT 1 FROM public.tickets t WHERE t.id = ticket_id AND t.tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')));
 --> statement-breakpoint
 ALTER TABLE "tenant_settings" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "tenant_settings" TO dialpulse_tenant_runtime USING (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')) WITH CHECK (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''));
 --> statement-breakpoint
 CREATE POLICY dialpulse_control_scope ON "tenant_settings" TO dialpulse_control_runtime USING (true) WITH CHECK (true);
 --> statement-breakpoint
 ALTER TABLE "compliance_rules" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "compliance_rules" TO dialpulse_tenant_runtime USING (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')) WITH CHECK (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''));
 --> statement-breakpoint
 CREATE POLICY dialpulse_control_scope ON "compliance_rules" TO dialpulse_control_runtime USING (true) WITH CHECK (true);
 --> statement-breakpoint
 ALTER TABLE "jobs" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "jobs" TO dialpulse_tenant_runtime USING (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')) WITH CHECK (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''));
 --> statement-breakpoint
 CREATE POLICY dialpulse_control_scope ON "jobs" TO dialpulse_control_runtime USING (true) WITH CHECK (true);
 --> statement-breakpoint
 ALTER TABLE "ai_usage" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "ai_usage" TO dialpulse_tenant_runtime USING (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')) WITH CHECK (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''));
 --> statement-breakpoint
 ALTER TABLE "audit_logs" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "audit_logs" TO dialpulse_tenant_runtime USING (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')) WITH CHECK (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''));
 --> statement-breakpoint
 CREATE POLICY dialpulse_control_scope ON "audit_logs" TO dialpulse_control_runtime USING (true) WITH CHECK (true);
 --> statement-breakpoint
 ALTER TABLE "sessions" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "sessions" TO dialpulse_tenant_runtime USING (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '') AND user_id = NULLIF(current_setting('dialpulse.actor_id', true), '')) WITH CHECK (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '') AND user_id = NULLIF(current_setting('dialpulse.actor_id', true), ''));
 --> statement-breakpoint
 CREATE POLICY dialpulse_control_scope ON "sessions" TO dialpulse_control_runtime USING (true) WITH CHECK (true);
 --> statement-breakpoint
 ALTER TABLE "mfa_factors" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "mfa_factors" TO dialpulse_tenant_runtime USING (user_id = NULLIF(current_setting('dialpulse.actor_id', true), '') AND EXISTS (SELECT 1 FROM public.users u WHERE u.id = user_id AND u.tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''))) WITH CHECK (user_id = NULLIF(current_setting('dialpulse.actor_id', true), '') AND EXISTS (SELECT 1 FROM public.users u WHERE u.id = user_id AND u.tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')));
 --> statement-breakpoint
 CREATE POLICY dialpulse_control_scope ON "mfa_factors" TO dialpulse_control_runtime USING (true) WITH CHECK (true);
 --> statement-breakpoint
 ALTER TABLE "tenant_lead_keys" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
 CREATE POLICY dialpulse_tenant_scope ON "tenant_lead_keys" TO dialpulse_tenant_runtime USING (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')) WITH CHECK (tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''));

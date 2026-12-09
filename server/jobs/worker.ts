@@ -15,7 +15,7 @@ import { processImportLeads } from './processors/importLeads';
 import { processBulkUpdate } from './processors/bulkUpdate';
 import { logger } from '../infrastructure/logger';
 import { jobProcessedCount, jobFailedCount, jobDuration } from '../infrastructure/metrics';
-import { db, closeDatabaseConnections } from '../db/client';
+import { db, closeDatabaseConnections, verifyRuntimeDatabaseRoles } from '../db/client';
 
 /**
  * Strips stack traces, file paths, connection URLs, tokens, and excessive detail
@@ -113,6 +113,7 @@ async function startWorker(): Promise<void> {
   // 2. Verify PostgreSQL connectivity
   try {
     await verifyDatabaseReady(dbTimeoutMs);
+    await verifyRuntimeDatabaseRoles();
     logger.info('[WORKER] PostgreSQL connectivity verified.');
   } catch (err: any) {
     await workerConnection.quit().catch(() => {

@@ -1,8 +1,8 @@
 import type { Request, Response, NextFunction } from 'express';
 import { and, eq } from 'drizzle-orm';
 import { withTenantTransaction } from '../db/client';
-import { tenants, users, sessions } from '../db/schema';
-import { classifyIdentity } from '../security/identity';
+import { tenants, users, sessions, mfaFactors } from '../db/schema';
+import { classifyIdentity, requiresPrivilegedMfa } from '../security/identity';
 import { AppError } from './errorHandler';
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
@@ -28,6 +28,8 @@ export function tenantRoute(handler: Handler, allowPlatform = false) {
             JSON.stringify(actor.managesTeamIds || []) !== JSON.stringify(ctx.actorManagesTeamIds || [])) throw new AppError('AUTHORIZATION_ERROR', 403, 'Account permissions changed; retry');
         const [session] = await tx.select().from(sessions).where(and(eq(sessions.id, ctx.sessionId!), eq(sessions.userId, actor.id), eq(sessions.tenantId, ctx.tenantId!))).for('share');
         if (!session || session.revokedAt || session.mfaSetupOnly || new Date(session.expiresAt).getTime() <= Date.now()) throw new AppError('AUTHENTICATION_ERROR', 401, 'Session is no longer active');
+        const [factor] = await tx.select({ enabledAt: mfaFactors.enabledAt }).from(mfaFactors).where(eq(mfaFactors.userId, actor.id));
+        if ((factor?.enabledAt || requiresPrivilegedMfa(actor.role)) && !session.mfaVerifiedAt) throw new AppError('AUTHENTICATION_ERROR', 401, 'MFA verification required');
         res.json = function (value: unknown) { if (captured) throw new Error('Multiple tenant responses'); captured = true; body = value; return res; } as Response['json'];
         await handler(req, res);
         if (!captured) throw new Error('Tenant route did not return JSON');
