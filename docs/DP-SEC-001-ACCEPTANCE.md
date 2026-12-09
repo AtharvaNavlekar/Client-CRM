@@ -1,0 +1,15 @@
+# DP-SEC-001 acceptance record
+
+Status: implementation evidence collected; exact final branch CI pending; production release not approved.
+
+| Area | Development evidence | Release limitations |
+|---|---|---|
+| Authentication, sessions, MFA | CI 48264528954 and later regressions; recovery, step-up, encryption and rotation implemented | Browser E2E, all-factors-lost procedure, notifications and key operations need production-like verification |
+| Tenant isolation | CI 48277477272; transaction-bound RLS, restricted roles, historical FK constraints, concurrency regressions | Migration rehearsal on restored production-like data, load and independent review |
+| API security | CI 48282366913 and later; input limits, origin and CSP checks, typed sensitive fields | Full endpoint schema review, actual browser CSP/CSRF, independent SAST/DAST |
+| Secrets/dependencies | CI 48289266971: zero detected high-confidence secret matches, zero critical/high; resolver 48289840687: 8/9 moderate findings removed | Exact final locked CI, one nested esbuild advisory risk-owner review, scanner coverage and exposure/rotation review |
+| Transaction/AI | CI 48282366913; request receipts, bounded provider handling, disabled unsupported settlement | Delivery guarantees and real provider/billing integrations not implemented; data-processing approval and provider budgets |
+| Architecture | CI 48289266971: 168 source files, 438 import edges, zero unresolved; local index and ownership docs | Incremental folder extraction, Understand Anything adoption not installed or approved |
+| Infrastructure/recovery | CI 48289266971: synthetic backup, isolated restore, RLS and tamper checks passed | Actual encrypted storage, restore/rollback drill, measured RPO/RTO, monitoring, TLS, credential rotation and staging load tests |
+
+All three mandatory jobs passed at 838e169. The final lockfile change requires a fresh successful combined run. See DEPENDENCY-TRIAGE.md, TENANT-ISOLATION.md and RELEASE-CHECKLIST.md. Automated checks are not an independent security assessment. DP-SEC-001 remains a standing engineering policy. No merge, production migration or deployment without founder approval.

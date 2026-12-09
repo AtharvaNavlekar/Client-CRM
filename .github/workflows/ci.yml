@@ -421,13 +421,6 @@ jobs:
           bun-version: "1.4.5"
       - name: Scan tracked source and reachable history
         run: bun run security:scan
-      # Temporary dependency resolution step; commit generated lock before acceptance.
-      - name: Resolve moderate advisory remediation candidate
-        run: |
-          bun install --lockfile-only --ignore-scripts
-          echo 'LOCK_DIFF_BEGIN'
-          git diff --no-color -- bun.lock
-          echo 'LOCK_DIFF_END'
       - name: Install dependencies (frozen Bun lockfile)
         run: bun install --frozen-lockfile --ignore-scripts
 
