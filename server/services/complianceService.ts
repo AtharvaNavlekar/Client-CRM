@@ -31,14 +31,14 @@ async function countRecentCalls(leadId: string, tenantId: string, windowDays: nu
       .from(schema.calls)
       .where(
         and(
+          eq(schema.calls.tenantId, tenantId),
           eq(schema.calls.leadId, leadId),
           gte(schema.calls.timestamp, cutoffIso)
         )
       );
     return rows.length;
   } catch {
-    // If PG is unavailable, return 0 (fail-open for counts, but policy still applies)
-    return 0;
+    throw new Error('Compliance activity counts unavailable');
   }
 }
 
@@ -55,6 +55,7 @@ async function countRecentMessages(leadId: string, tenantId: string, windowDays:
       .from(schema.messages)
       .where(
         and(
+          eq(schema.messages.tenantId, tenantId),
           eq(schema.messages.leadId, leadId),
           eq(schema.messages.direction, 'outbound'),
           gte(schema.messages.timestamp, cutoffIso)
@@ -62,7 +63,7 @@ async function countRecentMessages(leadId: string, tenantId: string, windowDays:
       );
     return rows.length;
   } catch {
-    return 0;
+    throw new Error('Compliance activity counts unavailable');
   }
 }
 
@@ -86,7 +87,8 @@ export async function checkLeadCompliance(
   options?: { timestamp?: Date }
 ): Promise<ComplianceCheckResult> {
   // Resolve effective tenant ID
-  const effectiveTenantId = tenantId || securityContext.tenantId || lead.tenantId || 'tenant-apex';
+  const effectiveTenantId = securityContext.tenantId;
+  if (!effectiveTenantId || lead.tenantId !== effectiveTenantId || (tenantId && tenantId !== effectiveTenantId)) throw new Error('Invalid compliance tenant context');
 
   // 1. Fetch effective compliance policy (tenant-scoped, with safe defaults)
   const policy = await compliancePolicyRepository.getEffectivePolicy(effectiveTenantId);

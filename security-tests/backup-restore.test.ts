@@ -1,128 +1,36 @@
-import { execSync } from 'child_process';
-import { existsSync, readFileSync, rmSync } from 'fs';
-import path from 'path';
-
-console.log('--- STARTING BACKUP & RESTORE SECURITY TEST ---');
-
-// 1. Setup Environment
-const sourceDb = process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/crm_local';
-const testDbName = 'crm_test_restore_' + Date.now();
-const testDbUrl = `postgres://postgres:postgres@localhost:5432/${testDbName}`;
-const rootDbUrl = 'postgres://postgres:postgres@localhost:5432/postgres';
-
-try {
-  execSync('psql --version', { stdio: 'ignore' });
-} catch (e) {
-  console.warn('[Test] Skipping backup/restore test: psql is not installed or not in PATH.');
-  process.exit(0);
-}
-
-try {
-  console.log(`[Test] Creating isolated test database: ${testDbName}`);
-  execSync(`psql "${rootDbUrl}" -c "CREATE DATABASE ${testDbName};"`, { stdio: 'pipe' });
-} catch (e: any) {
-  console.error(`[Test] Failed to create test database. Make sure PostgreSQL is running locally.`);
-  process.exit(1);
-}
-
-let backupFilePath = '';
-let metaFilePath = '';
-
-try {
-  // 2. Test Backup
-  console.log(`[Test] Running backup script against source DB...`);
-  const backupOutput = execSync(`npx tsx scripts/backup.ts`, { 
-    stdio: 'pipe',
-    env: { ...process.env, DATABASE_URL: sourceDb } 
-  }).toString();
-  
-  console.log(backupOutput);
-
-  // Extract the generated backup path from stdout
-  const match = backupOutput.match(/Target:\s+(.*\.dump)/);
-  if (!match || !match[1]) {
-    throw new Error("Could not parse backup path from script output.");
-  }
-  backupFilePath = match[1].trim();
-  metaFilePath = backupFilePath.replace('.dump', '.meta.json');
-
-  if (!existsSync(backupFilePath)) {
-    throw new Error(`Backup file does not exist at ${backupFilePath}`);
-  }
-  if (!existsSync(metaFilePath)) {
-    throw new Error(`Metadata file does not exist at ${metaFilePath}`);
-  }
-
-  const meta = JSON.parse(readFileSync(metaFilePath, 'utf8'));
-  if (!meta.timestamp || !meta.sizeBytes) {
-    throw new Error("Metadata file is missing required fields.");
-  }
-  console.log(`[Test] Backup successful and metadata validated.`);
-
-  // 3. Test Restore (Without confirmation - should fail)
-  console.log(`[Test] Verifying restore fails without RESTORE_CONFIRM...`);
-  try {
-    execSync(`npx tsx scripts/restore.ts "${backupFilePath}"`, {
-      stdio: 'pipe',
-      env: { ...process.env, DATABASE_URL: testDbUrl }
-    });
-    throw new Error("Restore script should have failed without RESTORE_CONFIRM=true");
-  } catch (e: any) {
-    if (e.message.includes("Restore script should have failed")) {
-      throw e;
-    }
-    console.log(`[Test] Restore correctly aborted without confirmation.`);
-  }
-
-  // 4. Test Restore (With confirmation - should succeed)
-  console.log(`[Test] Running restore script against isolated test DB...`);
-  const restoreOutput = execSync(`npx tsx scripts/restore.ts "${backupFilePath}"`, {
-    stdio: 'pipe',
-    env: { ...process.env, DATABASE_URL: testDbUrl, RESTORE_CONFIRM: 'true' }
-  }).toString();
-
-  console.log(restoreOutput);
-  if (!restoreOutput.includes("SUCCESS. Restoration verified.")) {
-    throw new Error("Restore output did not contain success message.");
-  }
-  console.log(`[Test] Restore successful.`);
-
-  // 5. Deep Validation of Restored Data
-  console.log(`[Test] Validating restored data...`);
-  const userCount = execSync(`psql "${testDbUrl}" -t -c "SELECT count(*) FROM users;"`, { stdio: 'pipe' }).toString().trim();
-  if (parseInt(userCount, 10) === 0) {
-    console.warn(`[Test] Warning: 0 users restored. If the source database was empty, this is expected.`);
-  } else {
-    console.log(`[Test] Verified ${userCount} users restored successfully.`);
-  }
-
-  const auditCount = execSync(`psql "${testDbUrl}" -t -c "SELECT count(*) FROM audit_logs;"`, { stdio: 'pipe' }).toString().trim();
-  console.log(`[Test] Verified ${auditCount} audit logs restored securely.`);
-
-} catch (error: any) {
-  console.error(`[Test] ERROR during backup/restore tests:`, error.message);
-  process.exitCode = 1;
-} finally {
-  // 6. Cleanup
-  console.log(`[Test] Cleaning up isolated test database...`);
-  try {
-    // Drop connections before dropping DB
-    execSync(`psql "${rootDbUrl}" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${testDbName}';"`, { stdio: 'ignore' });
-    execSync(`psql "${rootDbUrl}" -c "DROP DATABASE IF EXISTS ${testDbName};"`, { stdio: 'pipe' });
-    console.log(`[Test] Cleaned up ${testDbName}.`);
-  } catch (e) {
-    console.error(`[Test] Failed to clean up test database ${testDbName}.`);
-  }
-
-  if (backupFilePath && existsSync(backupFilePath)) {
-    rmSync(backupFilePath);
-    rmSync(metaFilePath);
-    console.log(`[Test] Cleaned up test backup artifacts.`);
-  }
-}
-
-if (process.exitCode !== 1) {
-  console.log('--- BACKUP & RESTORE TESTS PASSED ---');
-} else {
-  console.error('--- BACKUP & RESTORE TESTS FAILED ---');
-}
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, statSync, appendFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { databaseConfig, pgTool } from '../scripts/lib/postgres-tools';
+test('synthetic PostgreSQL backup, isolated restore, RLS and tamper rejection',async()=>{
+ assert.equal(process.env.CI,'true','Recovery rehearsal is restricted to synthetic CI infrastructure');
+ const raw=process.env.DATABASE_URL!;
+ const source=databaseConfig(raw);
+ assert.match(source.database,/^dialpulse_ci_/);
+ const name='dp_restore_'+randomBytes(6).toString('hex');
+ const targetUrl=new URL(raw);targetUrl.pathname='/'+name;
+ const target=databaseConfig(targetUrl.toString());
+ const folder=mkdtempSync(path.join(tmpdir(),'dp-recovery-'));
+ const run=(script:string,args:string[],env:NodeJS.ProcessEnv)=>execFileSync(process.execPath,['--import','tsx',script,...args],{env:{...process.env,...env},stdio:['ignore','pipe','pipe'],timeout:300000});
+ let created=false;
+ try{
+  pgTool('psql',['-X','-v','ON_ERROR_STOP=1','-c','CREATE DATABASE '+name],source.env);created=true;
+  run('scripts/backup.ts',[],{MAINTENANCE_DATABASE_URL:raw,BACKUP_DIR:folder});
+  const file=path.join(folder,readdirSync(folder).find(x=>x.endsWith('.dump'))!);
+  assert.equal(statSync(file).mode & 0o077,0);
+  const env={MAINTENANCE_DATABASE_URL:targetUrl.toString(),RESTORE_CONFIRM:'true',RESTORE_TARGET_DATABASE:name};
+  assert.throws(()=>run('scripts/restore.ts',[file],{...env,RESTORE_CONFIRM:'false'}));
+  run('scripts/restore.ts',[file],env);
+  const count=(e:NodeJS.ProcessEnv)=>pgTool('psql',['-X','-At','-v','ON_ERROR_STOP=1','-c','SELECT count(*) FROM leads'],e).trim();
+  assert.equal(count(target.env),count(source.env));
+  const denied=pgTool('psql',['-X','-qAt','-v','ON_ERROR_STOP=1','-c',"BEGIN; SET LOCAL ROLE dialpulse_tenant_runtime; SELECT count(*) FROM leads; ROLLBACK;"],target.env).trim();
+  assert.equal(denied,'0','Restored RLS must deny reads without tenant context');
+  assert.throws(()=>run('scripts/restore.ts',[file],env));
+  appendFileSync(file,'tampered');
+  assert.throws(()=>run('scripts/restore.ts',[file],env));
+ }finally{if(created)pgTool('psql',['-X','-v','ON_ERROR_STOP=1','-c','DROP DATABASE '+name+' WITH (FORCE)'],source.env);rmSync(folder,{recursive:true,force:true});}
+});

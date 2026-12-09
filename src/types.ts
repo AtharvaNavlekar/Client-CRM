@@ -77,6 +77,7 @@ export interface ImpersonationSession {
 
 export interface SecurityContext {
   sessionId?: string;
+  mfaSetupOnly?: boolean;
   actorUserId: string;
   actorRole: UserRole | string;
   actorTenantId?: string;

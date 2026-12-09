@@ -1,4 +1,4 @@
-import bcryptjs from 'bcryptjs';
+import { hashPasswordAsync } from '../security/passwords';
 import { db, isManagedPreviewRuntime } from './client';
 import * as schema from './schema';
 import {
@@ -41,7 +41,7 @@ export async function provisionDevelopmentData(): Promise<void> {
 
   // Configurable demo password with 'password123' compatibility for dev
   const demoPassword = process.env.DIALPULSE_DEV_DEMO_PASSWORD || 'password123';
-  const demoPasswordHash = bcryptjs.hashSync(demoPassword, 10);
+  const demoPasswordHash = await hashPasswordAsync(demoPassword);
 
   // 1. Provision Tenants (Non-destructive: never overwrites runtime changes)
   for (const tenant of INITIAL_TENANTS) {

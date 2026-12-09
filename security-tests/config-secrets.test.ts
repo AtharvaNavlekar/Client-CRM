@@ -60,17 +60,23 @@ export async function runConfigSecretsTests(): Promise<TestResult[]> {
       const distAssetsDir = path.join(process.cwd(), 'dist', 'assets');
       let leakedSecrets: string[] = [];
 
-      if (fs.existsSync(distAssetsDir)) {
-        const files = fs.readdirSync(distAssetsDir);
-        for (const file of files) {
-          if (file.endsWith('.js')) {
-            const content = fs.readFileSync(path.join(distAssetsDir, file), 'utf-8');
-            if (content.includes('GEMINI_API_KEY') || content.includes('AIzaSy')) {
-              leakedSecrets.push(`GEMINI_API_KEY pattern in ${file}`);
-            }
-            if (content.includes('dialpulse-crm-jwt-secret')) {
-              leakedSecrets.push(`JWT_SECRET fallback string in ${file}`);
-            }
+      if (!fs.existsSync(distAssetsDir)) throw new Error('Client build missing; run the production build before verification');
+      const files = fs.readdirSync(distAssetsDir).filter(file => /\.(js|css|map|html)$/i.test(file));
+      if (!files.some(file => file.endsWith('.js'))) throw new Error('No client JavaScript artifacts to verify');
+      const sensitiveKeys = ['JWT_SECRET', 'RATE_LIMIT_KEY_SECRET', 'MFA_ENCRYPTION_KEY', 'MFA_PREVIOUS_ENCRYPTION_KEY', 'DATABASE_URL', 'TENANT_DATABASE_URL', 'REDIS_URL', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'METRICS_AUTH_TOKEN', 'WHATSAPP_API_TOKEN'];
+      for (const file of files) {
+        const content = fs.readFileSync(path.join(distAssetsDir, file), 'utf-8');
+        if (content.includes('GEMINI_API_KEY') || content.includes('AIzaSy')) {
+          leakedSecrets.push(`Gemini key pattern in ${file}`);
+        }
+        if (content.includes('dialpulse-crm-jwt-secret')) {
+          leakedSecrets.push(`JWT fallback pattern in ${file}`);
+        }
+        for (const key of sensitiveKeys) {
+          const value = process.env[key]?.trim();
+          if (value && value.length >= 12 && content.includes(value)) {
+            // Log only variable names and file names, never matched values.
+            leakedSecrets.push(`${key} value detected in ${file}`);
           }
         }
       }
@@ -82,7 +88,7 @@ export async function runConfigSecretsTests(): Promise<TestResult[]> {
         passed,
         severity: 'Critical',
         details: passed
-          ? 'Secure: No server secrets or Gemini API keys found in client-shipped assets (dist/assets/*.js).'
+          ? 'No configured secret values or known key patterns detected in scanned client assets.'
           : `CRITICAL LEAK: Server secrets detected in client assets: ${leakedSecrets.join(', ')}`,
         executionTimeMs: Date.now() - start
       });
@@ -146,7 +152,7 @@ export async function runConfigSecretsTests(): Promise<TestResult[]> {
       const regex = /process\.env\.([A-Z0-9_]+)\s*\|\|\s*['"`]([^'"`]+)['"`]/g;
       let match;
       while ((match = regex.exec(serverCode)) !== null) {
-        fallbackMatches.push(`${match[1]} fallback: "${match[2]}"`);
+        fallbackMatches.push(match[1]);
       }
 
       const hasHardcodedSecret = fallbackMatches.some(m => m.includes('JWT_SECRET') || m.includes('SECRET') || m.includes('KEY'));

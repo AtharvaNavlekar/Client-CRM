@@ -170,6 +170,8 @@ export function validateCustomFieldDefinitions(fields: unknown): CustomFieldDefi
       );
     }
 
+    if (['__proto__', 'constructor', 'prototype'].includes(id)) throw new AppError('INVALID_CUSTOM_FIELDS', 400, 'Reserved custom field identifier');
+    if (raw.required !== undefined && typeof raw.required !== 'boolean') throw new AppError('INVALID_CUSTOM_FIELDS', 400, 'Required flag must be a boolean');
     if (seenIds.has(id)) {
       throw new AppError('INVALID_CUSTOM_FIELDS', 400, `Duplicate custom field id "${id}".`);
     }
@@ -186,7 +188,7 @@ export function validateCustomFieldDefinitions(fields: unknown): CustomFieldDefi
 
     let options: string[] | undefined = undefined;
     if (type === 'select') {
-      if (!Array.isArray(raw.options)) {
+      if (!Array.isArray(raw.options) || raw.options.length > 100 || raw.options.some((item: unknown) => typeof item !== 'string' || item.trim().length < 1 || item.trim().length > 100)) {
         throw new AppError('INVALID_CUSTOM_FIELDS', 400, `Select field "${name}" must provide an options array.`);
       }
       options = Array.from(
@@ -397,7 +399,7 @@ export function validateLeadCustomFieldValues(
       }
       case 'number': {
         const num = typeof rawValue === 'number' ? rawValue : Number(rawValue);
-        if (!Number.isFinite(num)) {
+        if ((typeof rawValue !== 'number' && (typeof rawValue !== 'string' || rawValue.length > 32 || !/^-?\d+(?:\.\d+)?$/.test(rawValue))) || !Number.isFinite(num) || Math.abs(num) > 1e12) {
           throw new AppError('VALIDATION_ERROR', 400, `Custom field "${def.name}" must be a valid number.`);
         }
         merged[key] = num;
@@ -439,8 +441,8 @@ export function validateLeadCustomFieldValues(
 }
 
 export const tenantConfigService = {
-  async getCustomFields(tenantId: string): Promise<CustomFieldDefinition[]> {
-    const settings = await readTenantSettingsRow(tenantId);
+  async getCustomFields(tenantId: string, executor: any = db): Promise<CustomFieldDefinition[]> {
+    const settings = await readTenantSettingsRow(tenantId, executor);
     if (Array.isArray(settings.customFields)) {
       return settings.customFields;
     }
@@ -455,6 +457,9 @@ export const tenantConfigService = {
     const validated = validateCustomFieldDefinitions(fields);
 
     await db.transaction(async (tx) => {
+      // Match the job transaction lock order, including absent settings rows.
+      const [tenant] = await tx.select({ id: schema.tenants.id }).from(schema.tenants).where(eq(schema.tenants.id, tenantId)).for('update');
+      if (!tenant) throw new AppError('NO_TENANT_SCOPE', 403, 'Tenant not found');
       const current = await readTenantSettingsRow(tenantId, tx);
       const next: TenantSettingsPayload = {
         ...current,
@@ -477,8 +482,8 @@ export const tenantConfigService = {
     return validated;
   },
 
-  async getPipelineStages(tenantId: string): Promise<PipelineStageConfig[]> {
-    const settings = await readTenantSettingsRow(tenantId);
+  async getPipelineStages(tenantId: string, executor: any = db): Promise<PipelineStageConfig[]> {
+    const settings = await readTenantSettingsRow(tenantId, executor);
     if (Array.isArray(settings.pipelineStages) && settings.pipelineStages.length > 0) {
       return [...settings.pipelineStages].sort((a, b) => a.order - b.order);
     }
@@ -494,6 +499,9 @@ export const tenantConfigService = {
     const validStageIds = new Set(validated.map((s) => s.id));
 
     await db.transaction(async (tx) => {
+      // Match the job transaction lock order, including absent settings rows.
+      const [tenant] = await tx.select({ id: schema.tenants.id }).from(schema.tenants).where(eq(schema.tenants.id, tenantId)).for('update');
+      if (!tenant) throw new AppError('NO_TENANT_SCOPE', 403, 'Tenant not found');
       // Prevent orphaned leads in removed pipeline stages
       const existingLeads = await tx
         .select({ id: schema.leads.id, stage: schema.leads.stage })
@@ -563,13 +571,14 @@ export const tenantConfigService = {
 
   async getEffectiveRolePermission(
     role: string,
-    tenantId?: string
+    tenantId?: string,
+    executor: any = db
   ): Promise<RolePermission | undefined> {
     const normalized = normalizeRoleName(role);
 
     // Platform roles are strictly resolved from global rolePermissions / defaults and cannot be overridden by tenants
     if (PLATFORM_ROLES.has(normalized)) {
-      const dbRecords = await db
+      const dbRecords = await executor
         .select()
         .from(schema.rolePermissions)
         .where(eq(schema.rolePermissions.role, normalized))
@@ -586,7 +595,7 @@ export const tenantConfigService = {
 
     // Tenant-scoped override takes priority when tenantId is present
     if (tenantId) {
-      const settings = await readTenantSettingsRow(tenantId);
+      const settings = await readTenantSettingsRow(tenantId, executor);
       if (Array.isArray(settings.rolePermissions)) {
         const tenantPerm = settings.rolePermissions.find((p) => p.role === normalized);
         if (tenantPerm && tenantPerm.scope !== 'PLATFORM') {
@@ -599,7 +608,7 @@ export const tenantConfigService = {
     }
 
     // Fallback to global table (sanitized of any platform privileges) then static defaults
-    const dbRecords = await db
+    const dbRecords = await executor
       .select()
       .from(schema.rolePermissions)
       .where(eq(schema.rolePermissions.role, normalized))
@@ -628,6 +637,9 @@ export const tenantConfigService = {
     const validated = validateTenantRolePermissions(permissions);
 
     await db.transaction(async (tx) => {
+      // Match the job transaction lock order, including absent settings rows.
+      const [tenant] = await tx.select({ id: schema.tenants.id }).from(schema.tenants).where(eq(schema.tenants.id, tenantId)).for('update');
+      if (!tenant) throw new AppError('NO_TENANT_SCOPE', 403, 'Tenant not found');
       const current = await readTenantSettingsRow(tenantId, tx);
       const next: TenantSettingsPayload = {
         ...current,
@@ -650,8 +662,8 @@ export const tenantConfigService = {
     return validated;
   },
 
-  async isValidStageForTenant(tenantId: string, stage: string): Promise<boolean> {
-    const stages = await this.getPipelineStages(tenantId);
+  async isValidStageForTenant(tenantId: string, stage: string, executor: any = db): Promise<boolean> {
+    const stages = await this.getPipelineStages(tenantId, executor);
     return stages.some((s) => s.id === stage);
   },
 

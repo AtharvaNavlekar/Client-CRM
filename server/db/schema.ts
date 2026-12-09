@@ -1,4 +1,5 @@
-import { pgTable, text, timestamp, boolean, jsonb, integer, real, index } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { pgTable, text, timestamp, boolean, jsonb, integer, real, index, unique, foreignKey, check } from 'drizzle-orm/pg-core';
 
 export const sessions = pgTable('sessions', {
   id: text('id').primaryKey(), // Session ID
@@ -9,6 +10,8 @@ export const sessions = pgTable('sessions', {
   createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
   expiresAt: timestamp('expires_at', { mode: 'string' }).notNull(),
   lastUsedAt: timestamp('last_used_at', { mode: 'string' }).notNull(),
+  mfaVerifiedAt: timestamp('mfa_verified_at', { mode: 'string' }),
+  mfaSetupOnly: boolean('mfa_setup_only').notNull().default(false),
   revokedAt: timestamp('revoked_at', { mode: 'string' }),
   revokeReason: text('revoke_reason'),
   createdIp: text('created_ip'),
@@ -53,6 +56,22 @@ export const users = pgTable('users', {
   phone: text('phone'),
   teamId: text('team_id'),
   managesTeamIds: jsonb('manages_team_ids'), // array of strings
+}, (table) => ({
+    usersTenantIdIdUnique: unique('users_tenant_id_id_unique').on(table.tenantId, table.id),
+    usersTenantFk: foreignKey({ name: 'users_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+    usersTenantTeamFk: foreignKey({ name: 'users_tenant_team_fk', columns: [table.tenantId, table.teamId], foreignColumns: [teams.tenantId, teams.id] }),
+    usersTeamRequiresTenant: check('users_team_requires_tenant', sql`${table.teamId} IS NULL OR ${table.tenantId} IS NOT NULL`)
+}));
+
+export const mfaFactors = pgTable('mfa_factors', {
+  userId: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  encryptedSecret: text('encrypted_secret').notNull(),
+  enabledAt: timestamp('enabled_at', { mode: 'string' }),
+  pendingExpiresAt: timestamp('pending_expires_at', { mode: 'string' }).notNull(),
+  pendingEncryptedSecret: text('pending_encrypted_secret'),
+  pendingSessionId: text('pending_session_id'),
+  recoveryHashes: jsonb('recovery_hashes').$type<string[]>().notNull().default([]),
+  lastCounter: integer('last_counter').notNull().default(-1)
 });
 
 export const teams = pgTable('teams', {
@@ -60,7 +79,19 @@ export const teams = pgTable('teams', {
   name: text('name').notNull(),
   location: text('location').notNull(),
   tenantId: text('tenant_id'),
-});
+}, (table) => ({
+    teamsTenantIdIdUnique: unique('teams_tenant_id_id_unique').on(table.tenantId, table.id),
+    teamsTenantFk: foreignKey({ name: 'teams_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+    teamsTenantRequired: check('teams_tenant_required', sql`${table.tenantId} IS NOT NULL`)
+}));
+
+export const tenantLeadKeys = pgTable('tenant_lead_keys', {
+  id: text('id').primaryKey(),
+  tenantId: text('tenant_id').notNull(),
+}, (table) => ({
+  tenantIdIdUnique: unique('tenant_lead_keys_tenant_id_id_unique').on(table.tenantId, table.id),
+  tenantFk: foreignKey({ name: 'tenant_lead_keys_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] })
+}));
 
 export const leads = pgTable('leads', {
   id: text('id').primaryKey(),
@@ -90,6 +121,11 @@ export const leads = pgTable('leads', {
   customFields: jsonb('custom_fields'),
 }, (table) => {
   return {
+    leadsTenantIdentityFk: foreignKey({ name: 'leads_tenant_identity_fk', columns: [table.tenantId, table.id], foreignColumns: [tenantLeadKeys.tenantId, tenantLeadKeys.id] }),
+    leadsTenantFk: foreignKey({ name: 'leads_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+    leadsTenantAssigneeFk: foreignKey({ name: 'leads_tenant_assignee_fk', columns: [table.tenantId, table.assignedRepId], foreignColumns: [users.tenantId, users.id] }),
+    leadsTenantTeamFk: foreignKey({ name: 'leads_tenant_team_fk', columns: [table.tenantId, table.teamId], foreignColumns: [teams.tenantId, teams.id] }),
+    leadsTenantRequired: check('leads_tenant_required', sql`${table.tenantId} IS NOT NULL`),
     tenantStageIdx: index('idx_leads_tenant_stage').on(table.tenantId, table.stage),
     tenantRepIdx: index('idx_leads_tenant_rep').on(table.tenantId, table.assignedRepId),
     tenantCreatedIdx: index('idx_leads_tenant_created').on(table.tenantId, table.createdDate),
@@ -114,6 +150,11 @@ export const calls = pgTable('calls', {
   recordingSimulated: boolean('recording_simulated'),
 }, (table) => {
   return {
+    callsTenantRequired: check('calls_tenant_required', sql`${table.tenantId} IS NOT NULL`),
+    callsTenantFk: foreignKey({ name: 'calls_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+    callsTenantLeadFk: foreignKey({ name: 'calls_tenant_lead_fk', columns: [table.tenantId, table.leadId], foreignColumns: [tenantLeadKeys.tenantId, tenantLeadKeys.id] }),
+    callsTenantRepFk: foreignKey({ name: 'calls_tenant_rep_fk', columns: [table.tenantId, table.repId], foreignColumns: [users.tenantId, users.id] }),
+    callsTenantTeamFk: foreignKey({ name: 'calls_tenant_team_fk', columns: [table.tenantId, table.teamId], foreignColumns: [teams.tenantId, teams.id] }),
     tenantLeadIdx: index('idx_calls_tenant_lead').on(table.tenantId, table.leadId),
     tenantRepIdx: index('idx_calls_tenant_rep').on(table.tenantId, table.repId),
     tenantTimeIdx: index('idx_calls_tenant_time').on(table.tenantId, table.timestamp)
@@ -135,6 +176,11 @@ export const messages = pgTable('messages', {
   retryCount: integer('retry_count'),
 }, (table) => {
   return {
+    messagesTenantRequired: check('messages_tenant_required', sql`${table.tenantId} IS NOT NULL`),
+    messagesTenantFk: foreignKey({ name: 'messages_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+    messagesTenantLeadFk: foreignKey({ name: 'messages_tenant_lead_fk', columns: [table.tenantId, table.leadId], foreignColumns: [tenantLeadKeys.tenantId, tenantLeadKeys.id] }),
+    messagesTenantRepFk: foreignKey({ name: 'messages_tenant_rep_fk', columns: [table.tenantId, table.repId], foreignColumns: [users.tenantId, users.id] }),
+    messagesTenantTeamFk: foreignKey({ name: 'messages_tenant_team_fk', columns: [table.tenantId, table.teamId], foreignColumns: [teams.tenantId, teams.id] }),
     tenantLeadIdx: index('idx_messages_tenant_lead').on(table.tenantId, table.leadId),
     tenantTimeIdx: index('idx_messages_tenant_time').on(table.tenantId, table.timestamp)
   };
@@ -153,6 +199,10 @@ export const tickets = pgTable('tickets', {
   assignedRepId: text('assigned_rep_id'),
 }, (table) => {
   return {
+    ticketsTenantRequired: check('tickets_tenant_required', sql`${table.tenantId} IS NOT NULL`),
+    ticketsTenantFk: foreignKey({ name: 'tickets_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+    ticketsTenantLeadFk: foreignKey({ name: 'tickets_tenant_lead_fk', columns: [table.tenantId, table.leadId], foreignColumns: [tenantLeadKeys.tenantId, tenantLeadKeys.id] }),
+    ticketsTenantRepFk: foreignKey({ name: 'tickets_tenant_rep_fk', columns: [table.tenantId, table.assignedRepId], foreignColumns: [users.tenantId, users.id] }),
     tenantStatusIdx: index('idx_tickets_tenant_status').on(table.tenantId, table.status),
     tenantRepIdx: index('idx_tickets_tenant_rep').on(table.tenantId, table.assignedRepId),
     tenantLeadIdx: index('idx_tickets_tenant_lead').on(table.tenantId, table.leadId)
@@ -166,7 +216,9 @@ export const ticketReplies = pgTable('ticket_replies', {
   senderRole: text('sender_role').notNull(),
   text: text('text').notNull(),
   timestamp: timestamp('timestamp', { mode: 'string' }).notNull(),
-});
+}, (table) => ({
+    ticketRepliesTicketFk: foreignKey({ name: 'ticket_replies_ticket_fk', columns: [table.ticketId], foreignColumns: [tickets.id] })
+}));
 
 export const auditLogs = pgTable('audit_logs', {
   id: text('id').primaryKey(),
@@ -301,7 +353,9 @@ export const complianceRules = pgTable('compliance_rules', {
   updatedAt: timestamp('updated_at', { mode: 'string' }),
   updatedBy: text('updated_by'),
   version: integer('version').notNull().default(1),
-});
+}, (table) => ({
+    complianceRulesTenantFk: foreignKey({ name: 'compliance_rules_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] })
+}));
 
 export const jobs = pgTable('jobs', {
   id: text('id').primaryKey(),
@@ -320,6 +374,8 @@ export const jobs = pgTable('jobs', {
   failedAt: timestamp('failed_at', { mode: 'string' })
 }, (table) => {
   return {
+    jobsTenantFk: foreignKey({ name: 'jobs_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+    jobsTenantCreatorFk: foreignKey({ name: 'jobs_tenant_creator_fk', columns: [table.tenantId, table.createdBy], foreignColumns: [users.tenantId, users.id] }),
     tenantStatusIdx: index('idx_jobs_tenant_status').on(table.tenantId, table.status),
     tenantTypeIdx: index('idx_jobs_tenant_type').on(table.tenantId, table.type),
     queueJobIdIdx: index('idx_jobs_queue_job_id').on(table.queueJobId)
@@ -337,6 +393,8 @@ export const aiUsage = pgTable('ai_usage', {
   occurredAt: timestamp('occurred_at', { mode: 'string' }).notNull(),
 }, (table) => {
   return {
+    aiUsageTenantFk: foreignKey({ name: 'ai_usage_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+    aiUsageTenantUserFk: foreignKey({ name: 'ai_usage_tenant_user_fk', columns: [table.tenantId, table.userId], foreignColumns: [users.tenantId, users.id] }),
     tenantTimeIdx: index('idx_ai_usage_tenant_time').on(table.tenantId, table.occurredAt)
   };
 });
@@ -344,4 +402,20 @@ export const aiUsage = pgTable('ai_usage', {
 export const tenantSettings = pgTable('tenant_settings', {
   tenantId: text('tenant_id').primaryKey(),
   settings: jsonb('settings').notNull(),
-});
+}, (table) => ({
+    tenantSettingsTenantFk: foreignKey({ name: 'tenant_settings_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] })
+}));
+
+// Per-actor request deduplication; no auth credentials or media stored here.
+export const requestReceipts = pgTable('request_receipts', {
+  id: text('id').primaryKey(),
+  tenantId: text('tenant_id').notNull(),
+  actorId: text('actor_id').notNull(),
+  requestHash: text('request_hash').notNull(),
+  response: jsonb('response').notNull(),
+  statusCode: integer('status_code').notNull(),
+  expiresAt: timestamp('expires_at', { mode: 'string' }).notNull()
+}, table => ({
+  tenantActorFk: foreignKey({ name: 'request_receipts_tenant_actor_fk', columns: [table.tenantId, table.actorId], foreignColumns: [users.tenantId, users.id] }),
+  expiryIdx: index('request_receipts_expiry_idx').on(table.tenantId, table.actorId, table.expiresAt)
+}));

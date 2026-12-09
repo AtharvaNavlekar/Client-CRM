@@ -1,3 +1,4 @@
+import { AccountSecurity } from './components/auth/AccountSecurity';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
@@ -39,8 +40,8 @@ import { ImpersonationBanner } from './components/common/ImpersonationBanner';
 export const ENABLE_DEVTOOLS_DETERRENCE = true;
 export const ENABLE_AUTOMATION_DETECTION = true;
 
-const AppContent: React.FC = () => {
-  const { currentUser, users, isLoading, logout } = useAuth();
+const AppContent: React.FC<{ key?: string }> = () => {
+  const { currentUser, users, isLoading, logout, securityContext } = useAuth();
 
   // Feature 1 & 2 Security Deterrence Hooks
   const { isSecurityLocked, lockState } = useDevToolsDeterrence(ENABLE_DEVTOOLS_DETERRENCE, {
@@ -111,20 +112,25 @@ const AppContent: React.FC = () => {
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const isDesktop = useIsDesktop();
 
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
   // Tenant Settings Fetcher
   const loadSettings = useCallback(async () => {
-    if (isSecurityLocked) return;
+    if (isSecurityLocked || !mounted.current || !currentUser) return;
     try {
       const settings = await api.getSettings();
+      if (!mounted.current) return;
       if (settings?.pipelineStages) setPipelineStages(settings.pipelineStages);
       if (settings?.customFields) setCustomFields(settings.customFields);
     } catch (err) {
       console.error('Failed to load tenant settings:', err);
     }
-  }, [isSecurityLocked]);
+  }, [isSecurityLocked, currentUser]);
 
   // Real Data Fetcher
   const loadCrmData = useCallback(async () => {
+    if (!mounted.current || !currentUser) return;
     if (isSecurityLocked) {
       setIsLoadingData(false);
       setIsRefreshing(false);
@@ -139,6 +145,7 @@ const AppContent: React.FC = () => {
         api.getMessages().catch(() => []),
         api.getSettings().catch(() => null)
       ]);
+      if (!mounted.current) return;
       setLeads(fetchedLeads);
       setCalls(fetchedCalls);
       setMessages(fetchedMessages || []);
@@ -151,14 +158,14 @@ const AppContent: React.FC = () => {
       setIsLoadingData(false);
       setIsRefreshing(false);
     }
-  }, [isSecurityLocked]);
+  }, [isSecurityLocked, currentUser]);
 
   // Fetch when authenticated user is available and not locked
   useEffect(() => {
-    if (currentUser && !isSecurityLocked) {
+    if (currentUser && !isSecurityLocked && !securityContext?.mfaSetupOnly) {
       loadCrmData();
     }
-  }, [currentUser, isSecurityLocked, loadCrmData]);
+  }, [currentUser, isSecurityLocked, loadCrmData, securityContext?.mfaSetupOnly]);
 
   // Refresh handler
   const handleRefreshAll = () => {
@@ -289,6 +296,8 @@ const AppContent: React.FC = () => {
     );
   }
 
+  if (securityContext?.mfaSetupOnly) return <div className="min-h-[100dvh] p-6 bg-slate-50 dark:bg-slate-950"><DevToolsWarningOverlay isOpen={isSecurityLocked} /><h1 className="text-xl font-semibold mb-4">Authenticator setup required</h1><AccountSecurity key={currentUser.id} setupOnly /><button className="mt-4 underline" onClick={() => void logout()}>Sign out</button></div>;
+
   return (
     <div
       className="flex h-[100dvh] w-full overflow-hidden bg-[#F8FAF9] dark:bg-[#111514] font-body text-[#0F172A] dark:text-[#F1F5F9] antialiased selection:bg-[#00695C] selection:text-white relative"
@@ -343,6 +352,7 @@ const AppContent: React.FC = () => {
           isRefreshing={isRefreshing}
         />
 
+        <AccountSecurity key={currentUser.id} />
         <ImpersonationBanner />
 
         {actionError && (
@@ -586,11 +596,19 @@ const AppContent: React.FC = () => {
   );
 };
 
+// Remount every workspace on authenticated identity/session changes. Old
+// tenant data and pending component state cannot render in the new workspace.
+const SessionWorkspace: React.FC = () => {
+  const { currentUser, securityContext } = useAuth();
+  const key = currentUser ? JSON.stringify([currentUser.id, securityContext?.sessionId ?? '', !!securityContext?.mfaSetupOnly]) : 'anonymous';
+  return <AppContent key={key} />;
+};
+
 export const App: React.FC = () => {
   const auth = React.useContext(AuthContext);
   const theme = React.useContext(ThemeContext);
 
-  let content = <AppContent />;
+  let content = <SessionWorkspace />;
   if (!auth) {
     content = <AuthProvider>{content}</AuthProvider>;
   }

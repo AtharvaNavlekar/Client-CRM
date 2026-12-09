@@ -1,12 +1,13 @@
 import crypto from 'crypto';
-import bcryptjs from 'bcryptjs';
+import { hashPasswordAsync, isBcryptPasswordInput } from './security/passwords';
 import { db } from './db/client';
 import { users } from './db/schema';
 import { eq } from 'drizzle-orm';
 
 async function run() {
   const email = process.argv[2];
-  const password = process.argv[3];
+  // Prefer injecting the secret via environment rather than process arguments.
+  const password = process.env.DIALPULSE_BOOTSTRAP_PASSWORD || process.argv[3];
   const name = process.argv[4] || 'Platform Admin';
 
   if (!email || !password) {
@@ -14,8 +15,8 @@ async function run() {
     process.exit(1);
   }
 
-  if (password.length < 8) {
-    console.error('Password must be at least 8 characters long.');
+  if (!isBcryptPasswordInput(password) || password.length < 12) {
+    console.error('Bootstrap password must have at least 12 characters and at most 72 UTF-8 bytes.');
     process.exit(1);
   }
 
@@ -36,7 +37,7 @@ async function run() {
   await db.insert(users).values({
     id: userId,
     email: email.toLowerCase(),
-    passwordHash: bcryptjs.hashSync(password, 10),
+    passwordHash: await hashPasswordAsync(password),
     name,
     role: 'platform_admin',
     isPlatformStaff: true,
@@ -47,6 +48,6 @@ async function run() {
 }
 
 run().catch(err => {
-  console.error('Error provisioning admin:', err);
+  console.error('Error provisioning admin; inspect protected database diagnostics.');
   process.exit(1);
 });

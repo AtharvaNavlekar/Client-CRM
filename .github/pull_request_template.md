@@ -58,7 +58,8 @@
 - [ ] `npm run lint` — **Passed with 0 errors**
 - [ ] `npm run build` — **Passed (Vite + ESBuild)**
 - [ ] `npm test` — **100% Passed**
-- [ ] `npm run test:security` — **38 / 38 Passed (Zero Vulnerabilities)**
+- [ ] `bun run test:security` — all applicable checks passed; attach actual counts (not a security certification).
+- [ ] Read [AGENTS.md](../AGENTS.md) and assess applicable controls in [security checklist](../docs/SECURITY-CHECKLIST.md); record evidence, exceptions and unverified items.
 
 *Paste relevant test output or execution summary below:*
 ```text

@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { authFetch } from '../../services/api';
 import {
   Mic,
   Square,
@@ -153,12 +154,10 @@ export const AudioTranscriberModal: React.FC<AudioTranscriberModalProps> = ({
       reader.readAsDataURL(blob);
       const base64Audio = await base64Promise;
 
-      const token = localStorage.getItem('dialpulse_token');
-      const response = await fetch('/api/transcribe', {
+      const response = await authFetch('/api/transcribe', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {})
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({
           audioBase64: base64Audio,

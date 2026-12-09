@@ -72,6 +72,9 @@ jobs:
           echo "::add-mask::${RATE_LIMIT_SECRET_VAL}"
           echo "JWT_SECRET=${JWT_SECRET_VAL}" >> "$GITHUB_ENV"
           echo "RATE_LIMIT_KEY_SECRET=${RATE_LIMIT_SECRET_VAL}" >> "$GITHUB_ENV"
+          MFA_KEY_VAL="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+          echo "::add-mask::${MFA_KEY_VAL}"
+          echo "MFA_ENCRYPTION_KEY=${MFA_KEY_VAL}" >> "$GITHUB_ENV"
 
       - name: Install dependencies (frozen Bun lockfile)
         run: bun install --frozen-lockfile
@@ -81,10 +84,39 @@ jobs:
           bun run db:migrate
           bun run db:seed
 
+      - name: Select maintenance clients from the running PostgreSQL service image
+        env:
+          PG_SERVICE_ID: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          IMAGE="$(docker inspect --format '{{.Image}}' "$PG_SERVICE_ID")"
+          [[ "$IMAGE" =~ ^sha256:[a-f0-9]{64}$ ]]
+          TOOL_DIR="$(mktemp -d "$RUNNER_TEMP/dp-pg-tools.XXXXXX")"
+          for TOOL in psql pg_dump pg_restore; do
+            cat > "$TOOL_DIR/$TOOL" <<EOF
+          #!/bin/bash
+          set -euo pipefail
+          exec /usr/bin/docker run --rm --network host --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges --mount type=bind,source=/tmp,target=/tmp -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGCONNECT_TIMEOUT -e PGSSLMODE "$IMAGE" "$TOOL" "\$@"
+          EOF
+            chmod 700 "$TOOL_DIR/$TOOL"
+          done
+          "$TOOL_DIR/pg_dump" --version
+          "$TOOL_DIR/pg_restore" --version
+          echo "$TOOL_DIR" >> "$GITHUB_PATH"
+
+      - name: Synthetic database backup and isolated restore rehearsal
+        run: bun run test:recovery
+
       - name: Typecheck and production build
         run: |
           bun run lint
           bun run build
+
+      - name: Install locked Chromium test browser
+        run: bun run test:browser-install
+
+      - name: Verify patched migration generation toolchain
+        run: ./node_modules/.bin/drizzle-kit generate --dialect=postgresql --schema=./server/db/schema.ts --out="$RUNNER_TEMP/dp-schema-check"
 
       - name: Start API server and verify external PostgreSQL readiness
         run: |
@@ -123,7 +155,9 @@ jobs:
             exit 1
           fi
 
-      - name: Run canonical regression, DP-CRM-001, and Redis-unavailable (R20) tests
+      - name: Run canonical regression, DP-CRM-001, Chromium and Redis-unavailable (R20) tests
+        env:
+          DP_BROWSER_E2E: "true"
         run: |
           bun run test
           APP_PID="$(cat /tmp/ci-core-app.pid)"
@@ -225,6 +259,9 @@ jobs:
           echo "::add-mask::${RATE_LIMIT_SECRET_VAL}"
           echo "JWT_SECRET=${JWT_SECRET_VAL}" >> "$GITHUB_ENV"
           echo "RATE_LIMIT_KEY_SECRET=${RATE_LIMIT_SECRET_VAL}" >> "$GITHUB_ENV"
+          MFA_KEY_VAL="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+          echo "::add-mask::${MFA_KEY_VAL}"
+          echo "MFA_ENCRYPTION_KEY=${MFA_KEY_VAL}" >> "$GITHUB_ENV"
 
       - name: Install dependencies (frozen Bun lockfile)
         run: bun install --frozen-lockfile
@@ -371,3 +408,37 @@ jobs:
             fi
           fi
           rm -f /tmp/ci-redis-app.log /tmp/ci-redis-worker.log "$WORKER_READY_FILE"
+
+  supply-chain:
+    name: Supply chain and repository security
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout full reachable history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.14.0"
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
+        with:
+          bun-version: "1.4.5"
+      - name: Scan tracked source and reachable history
+        run: bun run security:scan
+      - name: Install dependencies (frozen Bun lockfile)
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Generate local architecture index
+        if: always()
+        run: bun run arch:map
+      - name: Audit dependencies (mandatory high/critical gate)
+        if: always()
+        run: bun run security:audit
+      - name: Report all dependency advisories for triage
+        if: always()
+        continue-on-error: true
+        run: bun audit --audit-level=low

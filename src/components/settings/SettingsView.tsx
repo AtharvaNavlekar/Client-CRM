@@ -92,8 +92,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserRole, setNewUserRole] = useState<UserRole>('telecaller');
   const [newUserPhone, setNewUserPhone] = useState('');
-  const [newUserTeamId, setNewUserTeamId] = useState<string>('team-mumbai');
-  const [newUserManagesTeams, setNewUserManagesTeams] = useState<string[]>(['team-mumbai', 'team-delhi']);
+  const [newUserTeamId, setNewUserTeamId] = useState<string>('');
+  const [newUserManagesTeams, setNewUserManagesTeams] = useState<string[]>([]);
   const [newUserPassword, setNewUserPassword] = useState('');
 
   // Backups State
@@ -117,6 +117,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
 
       if (teamsData && Array.isArray(teamsData)) {
         setTeams(teamsData);
+        setNewUserTeamId(prev => teamsData.some(t => t.id === prev) ? prev : (teamsData[0]?.id || ''));
+        setNewUserManagesTeams(prev => prev.filter(id => teamsData.some(t => t.id === id)));
       }
 
       if (data) {
@@ -1021,7 +1023,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                         { value: 'it', label: 'IT Admin (SYSTEM Scope)' },
                         { value: 'owner', label: 'Owner (COMPANY Scope)' },
                         { value: 'cto', label: 'CTO (COMPANY Scope)' },
-                      ]}
+                      ].filter(option => currentUser?.role === 'owner' || (currentUser?.role === 'cto' && option.value !== 'owner') || (currentUser?.role === 'it' && ['telecaller', 'tl', 'tl_head'].includes(option.value)))}
                     />
                   </div>
                   <div>
@@ -1044,10 +1046,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                         value={newUserTeamId}
                         onChange={(val) => setNewUserTeamId(val)}
                         variant="form"
-                        options={[
-                          { value: 'team-mumbai', label: 'Team Mumbai (Western Region)' },
-                          { value: 'team-delhi', label: 'Team Delhi (Northern Region)' },
-                        ]}
+                        options={teams.map(team => ({ value: team.id, label: team.name }))}
                       />
                     </div>
                   )}
@@ -1056,30 +1055,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                     <div className="sm:col-span-2">
                       <label className="block text-[10px] font-bold text-slate-500 mb-1">Supervised Teams *</label>
                       <div className="flex items-center space-x-4 mt-1 text-xs">
-                        <label className="flex items-center space-x-1.5">
-                          <input
-                            type="checkbox"
-                            checked={newUserManagesTeams.includes('team-mumbai')}
-                            onChange={(e) => {
-                              if (e.target.checked) setNewUserManagesTeams(prev => [...prev, 'team-mumbai']);
-                              else setNewUserManagesTeams(prev => prev.filter(t => t !== 'team-mumbai'));
-                            }}
-                            className="rounded text-[#00695C]"
-                          />
-                          <span>Team Mumbai</span>
-                        </label>
-                        <label className="flex items-center space-x-1.5">
-                          <input
-                            type="checkbox"
-                            checked={newUserManagesTeams.includes('team-delhi')}
-                            onChange={(e) => {
-                              if (e.target.checked) setNewUserManagesTeams(prev => [...prev, 'team-delhi']);
-                              else setNewUserManagesTeams(prev => prev.filter(t => t !== 'team-delhi'));
-                            }}
-                            className="rounded text-[#00695C]"
-                          />
-                          <span>Team Delhi</span>
-                        </label>
+                        {teams.map(team => (
+                          <label key={team.id} className="flex items-center space-x-1.5">
+                            <input type="checkbox" checked={newUserManagesTeams.includes(team.id)}
+                              onChange={e => setNewUserManagesTeams(prev => e.target.checked
+                                ? [...new Set([...prev, team.id])] : prev.filter(id => id !== team.id))}
+                              className="rounded text-[#00695C]" />
+                            <span>{team.name}</span>
+                          </label>
+                        ))}
                       </div>
                     </div>
                   )}

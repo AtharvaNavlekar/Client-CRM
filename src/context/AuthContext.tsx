@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { User, UserRole, SecurityContext, RolePermission, Action } from '../types';
 import { api, getStoredToken, setStoredToken } from '../services/api';
+import { sessionSnapshot } from '../services/browserSession';
 
 interface AuthContextType {
   currentUser: User | null;
@@ -9,7 +10,7 @@ interface AuthContextType {
   users: User[];
   isLoading: boolean;
   sessionExpiredMessage: string | null;
-  login: (email: string, password?: string) => Promise<void>;
+  login: (email: string, password?: string, mfaCode?: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshUsers: () => Promise<void>;
   updateCurrentRole: (role: UserRole | string) => Promise<void>;
@@ -27,8 +28,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState<string | null>(null);
 
   const fetchUsers = async () => {
+    const before = sessionSnapshot();
+    if (!before.token) return [];
     try {
       const userList = await api.getUsers();
+      if (sessionSnapshot().generation !== before.generation) return [];
       setUsers(userList);
       return userList;
     } catch (e) {
@@ -37,7 +41,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   useEffect(() => {
+    let cancelled = false;
     const handleUnauthorized = () => {
+      setUsers([]);
       setCurrentUser(null);
       setSecurityContext(null);
       setPermissions(null);
@@ -50,56 +56,61 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const initAuth = async () => {
       setIsLoading(true);
-      const token = getStoredToken();
-
-      if (token) {
-        try {
-          // Verify token against server
+      const initialGeneration = sessionSnapshot().generation;
+      try {
+        // Reloads restore using the HttpOnly cookie, not browser storage.
+        const token = getStoredToken() || await api.refreshToken();
+        if (cancelled) return;
+        if (token) {
+          const before = sessionSnapshot();
           const me = await api.getCurrentUser();
-          if (me && me.user) {
+          if (cancelled || sessionSnapshot().generation !== before.generation) return;
+          if (me?.user) {
             setCurrentUser(me.user);
             setSecurityContext(me.securityContext || null);
             setPermissions(me.permissions || null);
-            await fetchUsers();
-            setIsLoading(false);
+            if (!me.securityContext?.mfaSetupOnly) await fetchUsers();
             return;
           }
-        } catch (e) {
-          // Token is invalid or expired
-          setStoredToken(null);
-          setCurrentUser(null);
-          setSecurityContext(null);
-          setPermissions(null);
-          setSessionExpiredMessage('Previous session expired. Please sign in.');
         }
+      } catch {
+        if (cancelled || sessionSnapshot().generation !== initialGeneration) return;
+        setStoredToken(null);
+        setSessionExpiredMessage('Previous session expired. Please sign in.');
+      } finally {
+        if (!cancelled) setIsLoading(false);
       }
-
-      // If no valid session token exists, user must log in
-      setCurrentUser(null);
-      setSecurityContext(null);
-      setPermissions(null);
-      setIsLoading(false);
+      if (!cancelled) {
+        setUsers([]);
+        setCurrentUser(null);
+        setSecurityContext(null);
+        setPermissions(null);
+      }
     };
 
     initAuth();
 
     return () => {
+      cancelled = true;
       if (typeof window !== 'undefined') {
         window.removeEventListener('dialpulse:unauthorized', handleUnauthorized);
       }
     };
   }, []);
 
-  const login = async (email: string, password = 'password123') => {
+  const login = async (email: string, password?: string, mfaCode?: string) => {
+    if (!password) throw new Error('Password is required');
     setIsLoading(true);
     setSessionExpiredMessage(null);
     try {
-      const res = await api.login(email, password);
+      const res = await api.login(email, password, mfaCode);
+      if (!sessionSnapshot().token || sessionSnapshot().subject !== res.user.id) throw new Error('Authentication context changed. Sign in again.');
       setCurrentUser(res.user);
       setSecurityContext(res.securityContext || null);
       setPermissions(res.permissions || null);
       try {
-        await fetchUsers();
+        if (res.securityContext?.mfaSetupOnly) setUsers([]);
+        else await fetchUsers();
       } catch (userErr) {
         console.warn('Non-fatal: could not prefetch user list after login', userErr);
       }
@@ -113,8 +124,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await api.logout();
     } catch (e) {
-      console.error('Logout error:', e);
+      setSessionExpiredMessage('Server logout could not be confirmed. Close this session and sign in again before using a shared device.');
+      console.error('Logout request failed');
     } finally {
+      setUsers([]);
       setCurrentUser(null);
       setSecurityContext(null);
       setPermissions(null);
@@ -141,9 +154,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const { user } = await api.switchUser(targetUser.id);
+    const before = sessionSnapshot();
+    if (!before.token || before.subject !== user.id) return;
     setCurrentUser(user);
     try {
       const me = await api.getCurrentUser();
+      if (sessionSnapshot().generation !== before.generation) return;
       if (me.securityContext) setSecurityContext(me.securityContext);
       if (me.permissions) setPermissions(me.permissions);
     } catch {

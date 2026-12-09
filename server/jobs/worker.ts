@@ -7,6 +7,7 @@ dotenv.config();
 
 import { createBullMQWorkerConnection } from '../infrastructure/redis';
 import { jobRepository } from '../repositories/jobRepository';
+import { boundJob } from './authorization';
 import { JobType, JobPayload } from './types';
 import { CRM_QUEUE_NAME } from './queue';
 import { processExportLeads } from './processors/exportLeads';
@@ -14,7 +15,7 @@ import { processImportLeads } from './processors/importLeads';
 import { processBulkUpdate } from './processors/bulkUpdate';
 import { logger } from '../infrastructure/logger';
 import { jobProcessedCount, jobFailedCount, jobDuration } from '../infrastructure/metrics';
-import { db, closeDatabaseConnections } from '../db/client';
+import { db, closeDatabaseConnections, verifyRuntimeDatabaseRoles } from '../db/client';
 
 /**
  * Strips stack traces, file paths, connection URLs, tokens, and excessive detail
@@ -112,6 +113,7 @@ async function startWorker(): Promise<void> {
   // 2. Verify PostgreSQL connectivity
   try {
     await verifyDatabaseReady(dbTimeoutMs);
+    await verifyRuntimeDatabaseRoles();
     logger.info('[WORKER] PostgreSQL connectivity verified.');
   } catch (err: any) {
     await workerConnection.quit().catch(() => {
@@ -124,7 +126,9 @@ async function startWorker(): Promise<void> {
     CRM_QUEUE_NAME,
     async (job: Job<JobPayload>) => {
       logger.info(`Processing job ${job.id} of type ${job.name}`, { jobId: job.id, jobType: job.name });
-      const jobId = job.data.jobId;
+      const jobId = job.data?.jobId;
+      const bound = await boundJob(jobId, job.id, job.name, job.data?.tenantId, job.data?.securityContext?.actorUserId);
+      if (!bound || !['QUEUED', 'RUNNING', 'RETRYING'].includes(bound.status)) throw new UnrecoverableError('Invalid durable job binding or terminal job state');
       const startTime = Date.now();
 
       try {
@@ -217,6 +221,9 @@ async function startWorker(): Promise<void> {
     });
 
     if (!job?.data?.jobId) return;
+    // Ignore unbound envelopes even in the terminal failure event handler.
+    const bound = await boundJob(job.data.jobId, job.id, job.name, job.data.tenantId, job.data.securityContext?.actorUserId).catch(() => undefined);
+    if (!bound || bound.status === 'COMPLETED' || bound.status === 'CANCELLED') return;
     const maxAttempts = job.opts?.attempts || 1;
     const isUnrecoverable =
       err instanceof UnrecoverableError || err?.name === 'UnrecoverableError';

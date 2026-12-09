@@ -15,6 +15,41 @@
       "when": 1791125049191,
       "tag": "0001_sturdy_big_bertha",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796810000000,
+      "tag": "0002_mfa_assurance",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796811000000,
+      "tag": "0003_mfa_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796812000000,
+      "tag": "0004_tenant_integrity",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796813000000,
+      "tag": "0005_tenant_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796814000000,
+      "tag": "0006_request_receipts",
+      "breakpoints": true
     }
   ]
 }

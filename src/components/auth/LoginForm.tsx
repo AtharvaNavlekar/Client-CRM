@@ -14,6 +14,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ view, setView }) => {
   const { login, sessionExpiredMessage, clearSessionExpiredMessage } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [mfaCode, setMfaCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +32,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ view, setView }) => {
 
     setIsSubmitting(true);
     try {
-      await login(email.trim(), password);
+      await login(email.trim(), password, mfaCode || undefined);
     } catch (err: any) {
       setError(
         err?.data?.error ||
@@ -151,6 +152,10 @@ export const LoginForm: React.FC<LoginFormProps> = ({ view, setView }) => {
             </div>
           </div>
 
+          <div className="space-y-1.5 text-left">
+            <label htmlFor="login-mfa-code" className="block text-xs font-semibold text-slate-700">Authenticator or recovery code (if enrolled)</label>
+            <input id="login-mfa-code" autoComplete="one-time-code" value={mfaCode} onChange={e => setMfaCode(e.target.value.trim().slice(0, 32))} className="w-full min-h-[44px] px-4 py-3 rounded-xl border border-slate-300 bg-white text-slate-900" placeholder="6-digit authenticator or backup code" />
+          </div>
           {/* Remember Me and Forgot Password */}
           <div className="flex items-center justify-between pt-1">
             <label className="flex items-center space-x-2.5 min-h-[40px] cursor-pointer select-none group">

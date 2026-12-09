@@ -56,11 +56,15 @@ export function globalErrorHandler(err: any, req: express.Request, res: express.
     statusCode = 400;
     category = 'VALIDATION_ERROR';
     message = 'Invalid JSON payload';
-  } else if (err.code === '23505') { // Postgres unique violation
+  } else if (err.type === 'entity.too.large') {
+    statusCode = 413; category = 'VALIDATION_ERROR'; message = 'Request body exceeds limits';
+  } else if (err.type === 'encoding.unsupported' || err.type === 'charset.unsupported') {
+    statusCode = 415; category = 'VALIDATION_ERROR'; message = 'Unsupported request encoding';
+  } else if (err.code === '23505' || err.cause?.code === '23505') { // Postgres unique violation
     statusCode = 409;
     category = 'CONFLICT';
     message = 'Resource already exists';
-  } else if (err.code === '23503') { // Postgres foreign key violation
+  } else if (err.code === '23503' || err.cause?.code === '23503') { // Postgres foreign key violation
     statusCode = 400;
     category = 'VALIDATION_ERROR';
     message = 'Referenced resource does not exist';
@@ -68,7 +72,7 @@ export function globalErrorHandler(err: any, req: express.Request, res: express.
     if (req.log) {
       req.log.error('Unhandled Rejection/Exception', err, { errorCategory: category });
     } else {
-      console.error('Unhandled Exception outside request context:', err?.message || 'Unknown error');
+      console.error('Unhandled Exception outside request context:', category);
     }
   }
 

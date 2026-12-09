@@ -1,9 +1,10 @@
+import { reloadJobActor } from '../authorization';
 import { Job, UnrecoverableError } from 'bullmq';
-import { eq, inArray, and, sql } from 'drizzle-orm';
-import { BulkUpdateLeadsPayload } from '../types';
-import { db } from '../../db/client';
+import { eq, inArray, and, sql, isNull } from 'drizzle-orm';
+import { bulkLeadUpdateError, type BulkUpdateLeadsPayload } from '../types';
+import { db, withTenantTransaction } from '../../db/client';
 import { leads, users, tenants } from '../../db/schema';
-import { can, canManageAssignee } from '../../policy';
+import { can, canBulkUpdateLeads, canManageAssignee } from '../../policy';
 import { auditService } from '../../services/auditService';
 import { AuditEvents, AuditOutcomes } from '../../constants/auditEvents';
 import { tenantConfigService } from '../../services/tenantConfigService';
@@ -15,48 +16,17 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
   if (!tenantId) {
     throw new UnrecoverableError('Tenant context is required for bulk update.');
   }
-  if (!Array.isArray(leadIds) || leadIds.length === 0) {
-    throw new UnrecoverableError('leadIds array must be non-empty.');
-  }
-  if (!stage && !assignedRepId) {
-    throw new UnrecoverableError('At least one of stage or assignedRepId must be provided.');
-  }
+  const inputError = bulkLeadUpdateError(job.data);
+  if (inputError) throw new UnrecoverableError(inputError);
 
-  // 1. Reload tenant status & actor user from DB at execution time
-  const [tenantRow] = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-  if (!tenantRow || (tenantRow.status !== 'active' && tenantRow.status !== 'trial')) {
-    throw new UnrecoverableError('Tenant organization is inactive or not found.');
-  }
+  return withTenantTransaction(tenantId, securityContext.actorUserId, async tx => {
+  const { context: freshContext } = await reloadJobActor(tenantId, securityContext, tx);
 
-  const [actorUser] = await db.select().from(users).where(eq(users.id, securityContext.actorUserId)).limit(1);
-  if (!actorUser) {
-    throw new UnrecoverableError('Actor user no longer exists.');
-  }
-
-  const isPlatformStaff = Boolean(
-    actorUser.isPlatformStaff ||
-    ['platform_admin', 'platform_support', 'platform_security'].includes(actorUser.role)
-  );
-  if (!isPlatformStaff && actorUser.tenantId !== tenantId) {
-    throw new UnrecoverableError('Actor user does not belong to target tenant.');
-  }
-
-  const freshContext: SecurityContext = {
-    ...securityContext,
-    actorUserId: actorUser.id,
-    actorRole: actorUser.role,
-    actorTenantId: actorUser.tenantId || undefined,
-    actorTeamId: actorUser.teamId || undefined,
-    actorManagesTeamIds: (actorUser.managesTeamIds as string[] | null) || undefined,
-    isPlatformStaff,
-    tenantId,
-  };
-
-  if (!(await can(freshContext, 'leads:update'))) {
+  if (!(await canBulkUpdateLeads(freshContext, tx))) {
     throw new UnrecoverableError('Authorization denied at execution time for bulk update.');
   }
 
-  if (assignedRepId && !(await can(freshContext, 'leads:reassign'))) {
+  if (assignedRepId && !(await can(freshContext, 'leads:reassign', {}, tx))) {
     throw new UnrecoverableError('Authorization denied at execution time for bulk reassignment.');
   }
 
@@ -64,7 +34,7 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
   let validatedStage: string | undefined = undefined;
   if (stage) {
     const trimmedStage = String(stage).trim();
-    const valid = await tenantConfigService.isValidStageForTenant(tenantId, trimmedStage);
+    const valid = await tenantConfigService.isValidStageForTenant(tenantId, trimmedStage, tx);
     if (!valid) {
       throw new UnrecoverableError(`Invalid pipeline stage "${trimmedStage}" for this tenant.`);
     }
@@ -74,22 +44,22 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
   // 3. Validate target assignee belongs to tenant & is within actor's supervisory scope
   let targetRep: { id: string; name: string; teamId: string | null } | null = null;
   if (assignedRepId) {
-    const [rep] = await db
+    const [rep] = await tx
       .select()
       .from(users)
       .where(and(eq(users.id, assignedRepId), eq(users.tenantId, tenantId)))
-      .limit(1);
+      .limit(1).for('share');
     if (!rep) {
       throw new UnrecoverableError('Invalid rep ID or rep does not belong to tenant.');
     }
-    if (!(await canManageAssignee(freshContext, rep))) {
+    if (!(await canManageAssignee(freshContext, rep, tx))) {
       throw new UnrecoverableError('Authorization denied: target representative is outside managed team scope.');
     }
     targetRep = { id: rep.id, name: rep.name, teamId: rep.teamId || null };
   }
 
   // 4. Fetch target leads in tenant and enforce per-record authorization
-  const tenantLeads = await db
+  const tenantLeads = await tx
     .select()
     .from(leads)
     .where(and(inArray(leads.id, leadIds), eq(leads.tenantId, tenantId)));
@@ -103,8 +73,8 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
       teamId: lead.teamId ?? '',
       ownerId: lead.assignedRepId,
     };
-    const canUpdate = await can(freshContext, 'leads:update', resource);
-    const canReassign = !targetRep || (await can(freshContext, 'leads:reassign', resource));
+    const canUpdate = await can(freshContext, 'leads:update', resource, tx);
+    const canReassign = !targetRep || (await can(freshContext, 'leads:reassign', resource, tx));
 
     if (canUpdate && canReassign) {
       authorizedLeadIds.push(lead.id);
@@ -136,11 +106,20 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
     updateData.teamId = targetRep.teamId;
   }
 
-  await db.transaction(async (tx) => {
-    await tx
-      .update(leads)
-      .set(updateData)
-      .where(and(inArray(leads.id, authorizedLeadIds), eq(leads.tenantId, tenantId)));
+  const updatedIds: string[] = [];
+  {
+    // Compare authorization-relevant ownership and version at write time.
+    // Concurrent reassignment must not turn an earlier decision into a bypass.
+    for (const lead of tenantLeads.filter(item => authorizedLeadIds.includes(item.id))) {
+      const rows = await tx.update(leads).set(updateData).where(and(
+        eq(leads.id, lead.id), eq(leads.tenantId, tenantId),
+        eq(leads.assignedRepId, lead.assignedRepId),
+        lead.teamId === null ? isNull(leads.teamId) : eq(leads.teamId, lead.teamId),
+        lead.version === null ? isNull(leads.version) : eq(leads.version, lead.version)
+      )).returning({ id: leads.id });
+      if (rows.length) updatedIds.push(rows[0].id);
+      else skippedUnauthorizedCount++;
+    }
 
     await auditService.logCritical({
       eventType: AuditEvents.BULK_LEAD_UPDATE,
@@ -149,10 +128,10 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
       resourceType: 'Job',
       resourceId: jobId,
       action: 'BULK_LEAD_UPDATE',
-      reason: `Background job updated ${authorizedLeadIds.length} leads (${skippedUnauthorizedCount} skipped out-of-scope).`,
+      reason: `Background job updated ${updatedIds.length} leads (${skippedUnauthorizedCount} skipped out-of-scope).`,
       metadata: {
         jobId,
-        updatedCount: authorizedLeadIds.length,
+        updatedCount: updatedIds.length,
         skippedUnauthorizedCount,
         stage: validatedStage || null,
         assignedRepId: targetRep?.id || null,
@@ -160,12 +139,13 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
       },
       tx,
     });
-  });
+  }
 
   return {
     success: true,
-    count: authorizedLeadIds.length,
-    updatedLeadIds: authorizedLeadIds,
+    count: updatedIds.length,
+    updatedLeadIds: updatedIds,
     skippedUnauthorizedCount,
   };
+  });
 }

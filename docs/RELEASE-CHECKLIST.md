@@ -44,7 +44,8 @@
 
 ### 2.3 Automated Testing Gates
 - [ ] Unit & Integration suite passed: `npm test` (**100% pass rate**).
-- [ ] Automated security harness passed: `npm run test:security` (**38 / 38 passed, 0 vulnerabilities**).
+- [ ] Automated security harness passed: `bun run test:security` (all checks passed; record actual counts, not a security certification).
+- [ ] Complete applicable controls in [DP-SEC-001 security checklist](SECURITY-CHECKLIST.md); unresolved critical/high findings block release.
 - [ ] Zero skipped or flaky tests in the test run.
 - [ ] Test execution logs attached or referenced in the Release Ticket.
 
@@ -143,3 +144,17 @@ Release will NOT proceed to general user traffic without all three signatures:
 
 3. **Product Owner / Business Sign-Off:**  
    *Name:* ___________________________ *Date:* _______________ *Signature:* _________________
+
+## Additional DP-SEC-001 acceptance evidence
+
+- [ ] Exact release commit passes core/Redis/supply-chain CI, repository secret scan and dependency audit.
+- [ ] Review scan limitations, actual exposures and rotations; independent SAST/DAST review; no unresolved critical/high findings.
+- [ ] Production-like browser auth/MFA/CSRF/CSP/tenant isolation and recovery tests.
+- [ ] Encrypted offsite backup, isolated restore rehearsal, runtime-role/RLS verification and measured RPO/RTO.
+- [ ] TLS, private databases/Redis, monitoring, alert routing, provider budgets, load and rollback evidence.
+- [ ] No unsupported payment/export/provider behavior described as real.
+- [ ] Independent security reviewer and founder approve the exact release commit.
+
+- [ ] Review and approve remaining moderate dependency findings in DEPENDENCY-TRIAGE.md; no implicit waiver. Recheck full inventory on exact release commit.
+
+- [ ] Independently approve and rehearse all-factors-lost identity proofing and recovery operations; review historical credential exposure and rotate any verified exposures. See MFA-RECOVERY-OPERATIONS.md. No bypass shipped.

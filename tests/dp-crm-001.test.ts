@@ -2,6 +2,7 @@
  * DIALPULSE CRM — DP-CRM-001 Comprehensive Functional (F01-F16) & Security (S01-S20) Verification Suite
  */
 import assert from 'node:assert';
+import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -203,6 +204,43 @@ async function main() {
     assert.strictEqual(detailRes.status, 200);
     assert.strictEqual(detailRes.data.email, 'rajeshwari@example.com');
     return `Created & verified lead ${createdLeadId}`;
+  });
+
+  await record('SEC-LEAD-SCOPE', 'Direct lead access follows tenant, team and owner scope', async () => {
+    const path = `/api/leads/${createdLeadId}`;
+    const before = await apiReq(path, { token: apexOwner.token });
+    assert.equal(before.status, 200);
+    for (const actor of [apexRep, apexTL, apexTLHead]) {
+      for (const url of [path, path + '/activity']) {
+        assert.equal((await apiReq(url, { token: actor.token })).status, 200);
+      }
+    }
+    for (const actor of [apexDelhiRep, zenithOwner]) {
+      const list = await apiReq('/api/leads?search=Rajeshwari', { token: actor.token });
+      assert.equal(list.status, 200);
+      assert.ok(!list.data.some((lead: { id: string }) => lead.id === createdLeadId));
+      for (const request of [
+        { method: 'GET', suffix: '' }, { method: 'GET', suffix: '/activity' },
+        { method: 'PUT', suffix: '', body: { version: createdLeadVersion, notes: 'Synthetic scope check' } },
+        { method: 'DELETE', suffix: '' }
+      ]) {
+        const response = await apiReq(path + request.suffix, { ...request, token: actor.token });
+        assert.equal(response.status, 403);
+        assert.deepEqual(response.data, { code: 'FORBIDDEN', error: 'Lead access denied' });
+      }
+    }
+    const after = await apiReq(path, { token: apexOwner.token });
+    assert.deepEqual(after.data, before.data);
+  });
+
+  await record('SEC-LEAD-EXPORT', 'Export checks permission, format and required confirmation before queueing', async () => {
+    const path = '/api/leads/export?format=json';
+    assert.equal((await apiReq(path, { token: apexRep.token })).status, 403);
+    const approval = await apiReq(path, { token: apexTLHead.token });
+    assert.equal(approval.status, 202);
+    assert.equal(approval.data.requiresApproval, true);
+    assert.equal(approval.data.jobId, undefined);
+    assert.equal((await apiReq(path + '&confirmed=invalid', { token: apexTLHead.token })).status, 400);
   });
 
   await record('F03', 'Custom field validation, partial updates, and optional field clearing', async () => {
@@ -497,6 +535,23 @@ async function main() {
     return `Winner 200 (v${createdLeadVersion}), Loser 409 CONCURRENCY_CONFLICT (currentVersion=${loser.data.currentVersion})`;
   });
 
+  await record('SEC-LEAD-REVISION', 'Timestamp-only writes enforce the submitted revision', async () => {
+    const path = `/api/leads/${createdLeadId}`;
+    const before = await apiReq(path, { token: apexOwner.token });
+    assert.equal(before.status, 200);
+    const update = (body: object) => apiReq(path, { method: 'PUT', token: apexOwner.token, body });
+    for (const updatedAt of [null, '', 'unparseable', '2026-02-31 00:00:00']) {
+      assert.equal((await update({ updatedAt, notes: 'Invalid revision' })).status, 400);
+    }
+    assert.equal((await update({ updatedAt: '2000-01-01T00:00:00Z', notes: 'Stale revision' })).status, 409);
+    assert.equal((await update({ version: before.data.version, email: [] })).status, 400);
+    assert.deepEqual((await apiReq(path, { token: apexOwner.token })).data, before.data);
+    const saved = await update({ updatedAt: before.data.updatedAt, notes: 'Synthetic timestamp edit' });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.version, before.data.version + 1);
+    createdLeadVersion = saved.data.version;
+  });
+
   // F14: Multi-tenant configuration & data isolation
   await record('F14', 'Strict tenant isolation across settings, leads, calls, and reports', async () => {
     const zenithSettings = await apiReq('/api/settings', { token: zenithOwner.token });
@@ -519,6 +574,48 @@ async function main() {
     assert.strictEqual(apexReports.status, 200);
     assert.notStrictEqual(JSON.stringify(zenithReports.data), JSON.stringify(apexReports.data));
     return 'Apex and Zenith settings, leads, and reports completely isolated';
+  });
+
+  await record('S_REPORT_SCOPE', 'Reports respect SELF and TEAM visibility, not only tenant membership', async () => {
+    for (const actor of [apexRep, apexTL, apexTLHead]) {
+      const report = await apiReq('/api/reports', { token: actor.token });
+      const visibleLeads = await apiReq('/api/leads', { token: actor.token });
+      const visibleUsers = await apiReq('/api/users', { token: actor.token });
+      assert.equal(report.status, 200);
+      assert.equal(visibleLeads.status, 200);
+      assert.equal(visibleUsers.status, 200);
+      assert.equal(report.data.totalLeads, visibleLeads.data.length);
+      const permitted = new Set(visibleUsers.data.map((u: any) => u.id));
+      assert.ok(report.data.repLeaderboard.every((r: any) => permitted.has(r.repId)));
+    }
+    return 'Report aggregates and representative identities follow the verified actor scope';
+  });
+
+  await record('S_TICKET_SCOPE', 'Support and compliance object access fails closed across tenant and owner boundaries', async () => {
+    const created = await apiReq('/api/tickets', { method: 'POST', token: apexRep.token, body: { subject: 'Synthetic scope regression', initialMessage: 'Synthetic only' } });
+    assert.equal(created.status, 200);
+    assert.equal(created.data.assignedRepId, apexRep.user.id);
+    const id = created.data.id;
+    for (const actor of [apexDelhiRep, zenithOwner, platformAdmin]) {
+      const list = await apiReq('/api/tickets', { token: actor.token });
+      assert.ok(list.status === 403 || (list.status === 200 && !list.data.some((t: any) => t.id === id)));
+      const reply = await apiReq('/api/tickets/' + id + '/replies', { method: 'POST', token: actor.token, body: { text: 'Must not be inserted' } });
+      assert.equal(reply.status, 403);
+      const update = await apiReq('/api/tickets/' + id, { method: 'PUT', token: actor.token, body: { status: 'Resolved' } });
+      assert.equal(update.status, 403);
+    }
+    const invalid = await apiReq('/api/tickets', { method: 'POST', token: apexRep.token, body: { subject: 'Invalid assignment', assignedRepId: zenithOwner.user.id } });
+    assert.equal(invalid.status, 403);
+    const crossLead = await apiReq('/api/tickets', { method: 'POST', token: zenithOwner.token, body: { subject: 'Invalid link', leadId: createdLeadId } });
+    assert.equal(crossLead.status, 403);
+    const check = await apiReq('/api/compliance/check?leadId=' + encodeURIComponent(createdLeadId), { token: zenithOwner.token });
+    assert.equal(check.status, 403);
+    const rules = await apiReq('/api/compliance/rules', { token: platformAdmin.token });
+    assert.equal(rules.status, 403);
+    const ownReply = await apiReq('/api/tickets/' + id + '/replies', { method: 'POST', token: apexRep.token, body: { text: 'Allowed reply' } });
+    assert.equal(ownReply.status, 200);
+    assert.equal(ownReply.data.replies.length, 2);
+    return 'Cross-tenant and out-of-scope support operations rejected; authorized reply succeeds';
   });
 
   // F13: Real server restart persistence test (isolated child process + isolated PGLITE_DATA_DIR)
@@ -813,6 +910,16 @@ async function main() {
 
           const audits = await db.select().from(schema.auditLogs).where(eq(schema.auditLogs.resourceId, 'job-test-bulk-1'));
           assert.strictEqual(audits.length, 1);
+          // The queued role is historical. A current telecaller cannot run a bulk edit, even on a self-owned lead.
+          await db.update(schema.leads).set({ assignedRepId: priya.id }).where(eq(schema.leads.id, mId));
+          await db.update(schema.users).set({ role: 'telecaller' }).where(eq(schema.users.id, priya.id));
+          await assert.rejects(processBulkUpdate({ data: {
+            jobId: 'job-bulk-role-change', tenantId: priya.tenantId, leadIds: [mId], stage: 'New',
+            securityContext: { actorUserId: priya.id, actorRole: 'tl', tenantId: priya.tenantId }
+          } } as any), /Authorization denied/);
+          const [preserved] = await db.select().from(schema.leads).where(eq(schema.leads.id, mId));
+          assert.equal(preserved.stage, 'Contacted');
+          assert.equal(preserved.version, 2);
           console.log('BULK_PROCESSOR_OK');
           await closeDatabaseConnections();
         }
@@ -1136,7 +1243,11 @@ async function main() {
 
   await record('S20', 'Error responses sanitized & /metrics auth enforced when METRICS_AUTH_TOKEN or production enabled', async () => {
     const badRoute = await apiReq('/api/leads/non-existent-lead-id', { token: apexOwner.token });
-    assert.strictEqual(badRoute.status, 404);
+    // RLS intentionally hides record existence: missing and foreign IDs share a denial.
+    assert.strictEqual(badRoute.status, 403);
+    const foreign = await apiReq('/api/leads/' + createdLeadId, { token: zenithOwner.token });
+    assert.equal(foreign.status, badRoute.status);
+    assert.deepEqual(foreign.data, badRoute.data);
     assert.ok(!JSON.stringify(badRoute.data).includes('stack'), 'Error response must not expose stack traces');
 
     const res = runIsolatedScript(
@@ -1185,6 +1296,49 @@ async function main() {
     assert.strictEqual(res.status, 0, `S20 script failed: ${res.stderr}\n${res.stdout}`);
     assert.ok(res.stdout.includes('S20_METRICS_OK'));
     return 'Error payloads sanitized & requireMetricsAuth enforced (401 unauth/wrong token, 200 valid token)';
+  });
+
+  await record('SEC-DELEGATION', 'Role delegation and team assignments cannot cross tenant boundaries', async () => {
+    const it = await login('karan@telecrm.in');
+    const invite = (token: string, role: string, extra: Record<string, unknown> = {}) =>
+      apiReq('/api/users', { method: 'POST', token, body: {
+        name: 'Synthetic security fixture', email: `delegation-${randomUUID()}@example.test`, role, ...extra
+      } });
+    const ownerFromIT = await invite(it.token, 'owner');
+    assert.strictEqual(ownerFromIT.status, 403);
+    assert.strictEqual(ownerFromIT.data.code, 'FORBIDDEN_DELEGATION');
+    const foreignTeam = await invite(apexOwner.token, 'telecaller', { teamId: 'team-zenith-bengaluru' });
+    assert.strictEqual(foreignTeam.status, 400);
+    assert.strictEqual(foreignTeam.data.code, 'INVALID_TEAM');
+    const foreignManaged = await invite(apexOwner.token, 'tl_head', { managesTeamIds: ['team-mumbai', 'team-zenith-bengaluru'] });
+    assert.strictEqual(foreignManaged.status, 400);
+    assert.strictEqual(foreignManaged.data.code, 'INVALID_TEAM');
+    assert.strictEqual((await invite(zenithOwner.token, 'tl', { teamId: 'team-mumbai' })).status, 400);
+    const itPolicy = await apiReq('/api/settings/roles', { method: 'PUT', token: it.token,
+      body: { rolePermissions: [{ role: 'it', scope: 'COMPANY', actions: ['VIEW', 'MANAGE_POLICY', 'DELETE'] }] } });
+    assert.strictEqual(itPolicy.status, 403);
+    return 'Five negative invitation and policy checks passed';
+  });
+
+  await record('SEC-PLATFORM', 'Platform support cannot perform lifecycle, billing or feature mutations', async () => {
+    const support = await login('support@platform.internal');
+    assert.strictEqual((await apiReq('/api/platform/tenants', { token: support.token })).status, 200);
+    for (const [method, url] of [
+      ['POST', '/api/platform/tenants/nonexistent-test-tenant/suspend'],
+      ['POST', '/api/platform/tenants/nonexistent-test-tenant/reactivate'],
+      ['POST', '/api/platform/billing/nonexistent-test-id/mark-paid'],
+      ['PUT', '/api/platform/features/nonexistent-test-id']
+    ]) {
+      const denied = await apiReq(url, { method, token: support.token, body: {} });
+      assert.strictEqual(denied.status, 403, url);
+    }
+    const impersonation = await apiReq('/api/platform/impersonate', { method: 'POST', token: support.token,
+      body: { targetUserId: apexRep.user.id, reason: 'Synthetic regression' } });
+    assert.strictEqual(impersonation.status, 501);
+    assert.strictEqual(impersonation.data.code, 'IMPERSONATION_UNSUPPORTED');
+    assert.ok(!impersonation.data.token && !impersonation.data.impersonating);
+    assert.strictEqual((await apiReq('/api/crawler-telemetry', { token: apexOwner.token })).status, 403);
+    return 'Support directory allowed; privileged mutations, unsafe impersonation and tenant access to global telemetry denied';
   });
 
   // Cleanup test leads and restore initial Apex settings

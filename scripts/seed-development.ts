@@ -32,10 +32,16 @@ async function seed() {
       await tx.delete(schema.messages);
       await tx.delete(schema.calls);
       await tx.delete(schema.leads);
+      await tx.delete(schema.tenantLeadKeys);
+      await tx.delete(schema.jobs);
+      await tx.delete(schema.aiUsage);
+      await tx.delete(schema.tenantSettings);
+      await tx.delete(schema.complianceRules);
       await tx.delete(schema.auditLogs);
       await tx.delete(schema.securityAlerts);
       await tx.delete(schema.impersonationSessions);
       await tx.delete(schema.billingRecords);
+      await tx.delete(schema.requestReceipts);
       await tx.delete(schema.sessions);
       await tx.delete(schema.users);
       await tx.delete(schema.teams);
@@ -44,7 +50,6 @@ async function seed() {
       await tx.delete(schema.customFields);
       await tx.delete(schema.rolePermissions);
       await tx.delete(schema.pipelineStages);
-      await tx.delete(schema.complianceRules);
 
       // 1. Tenants
       if (INITIAL_TENANTS.length > 0) {

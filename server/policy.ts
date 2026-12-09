@@ -40,21 +40,22 @@ const PLATFORM_ACTIONS = new Set<string>([
   'users:impersonate_tenant'
 ]);
 
-export async function getRolePermission(role: string, tenantId?: string): Promise<RolePermission | undefined> {
-  return tenantConfigService.getEffectiveRolePermission(role, tenantId);
+export async function getRolePermission(role: string, tenantId?: string, executor?: any): Promise<RolePermission | undefined> {
+  return tenantConfigService.getEffectiveRolePermission(role, tenantId, executor);
 }
 
 export async function can(
   context: SecurityContext,
   action: Action,
-  resource: { tenantId?: string; teamId?: string | null; ownerId?: string } = {}
+  resource: { tenantId?: string; teamId?: string | null; ownerId?: string } = {},
+  executor?: any
 ): Promise<boolean> {
   if (!context || !context.actorUserId || !context.actorRole) {
     return false;
   }
 
   const normalizedRole = normalizeRoleName(context.actorRole as string);
-  const perm = await getRolePermission(normalizedRole, context.tenantId);
+  const perm = await getRolePermission(normalizedRole, context.tenantId, executor);
 
   // Fail closed when role has no valid permission record
   if (!perm) {
@@ -134,12 +135,20 @@ export async function can(
   }
 }
 
-export async function getScope(context: SecurityContext): Promise<ViewScope | 'DENY'> {
+export async function canBulkUpdateLeads(context: SecurityContext, executor?: any): Promise<boolean> {
+  return normalizeRoleName(context.actorRole) !== 'telecaller' && can(context, 'leads:update', {}, executor);
+}
+
+export async function canImportLeads(context: SecurityContext, executor?: any): Promise<boolean> {
+  return await can(context, 'leads:import', {}, executor) && can(context, 'leads:create', {}, executor);
+}
+
+export async function getScope(context: SecurityContext, executor?: any): Promise<ViewScope | 'DENY'> {
   if (!context || !context.actorRole) {
     return 'DENY';
   }
   const normalizedRole = normalizeRoleName(context.actorRole as string);
-  const perm = await getRolePermission(normalizedRole, context.tenantId);
+  const perm = await getRolePermission(normalizedRole, context.tenantId, executor);
   if (!perm) {
     return 'DENY';
   }
@@ -160,7 +169,8 @@ export async function getScope(context: SecurityContext): Promise<ViewScope | 'D
  */
 export async function canManageAssignee(
   context: SecurityContext,
-  targetUser: { id: string; tenantId?: string | null; teamId?: string | null }
+  targetUser: { id: string; tenantId?: string | null; teamId?: string | null },
+  executor?: any
 ): Promise<boolean> {
   if (!context || !context.tenantId) {
     return false;
@@ -173,7 +183,7 @@ export async function canManageAssignee(
     return true;
   }
 
-  const scope = await getScope(context);
+  const scope = await getScope(context, executor);
   switch (scope) {
     case 'COMPANY':
     case 'SYSTEM':
@@ -217,4 +227,21 @@ export function requirePolicy(
       return res.status(500).json({ error: 'Internal server error during authorization', code: 'INTERNAL_ERROR' });
     }
   };
+}
+
+// Fixed delegation ceiling independent of tenant-editable action grants.
+export function canDelegateTenantRole(actorRole: string, targetRole: string): boolean {
+  const actor = normalizeRoleName(actorRole);
+  const operational = ['telecaller', 'tl', 'tl_head'];
+  if (actor === 'owner') return [...operational, 'it', 'cto', 'owner'].includes(targetRole);
+  if (actor === 'cto') return [...operational, 'it', 'cto'].includes(targetRole);
+  if (actor === 'it') return operational.includes(targetRole);
+  return false;
+}
+
+export async function canEditTenantRolePolicy(context: SecurityContext): Promise<boolean> {
+  return Boolean(context && !context.isPlatformStaff && !context.impersonating &&
+    ['owner', 'cto'].includes(normalizeRoleName(context.actorRole)) &&
+    ['COMPANY', 'SYSTEM'].includes(await getScope(context)) &&
+    await can(context, 'MANAGE_POLICY'));
 }

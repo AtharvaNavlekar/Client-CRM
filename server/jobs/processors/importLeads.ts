@@ -1,10 +1,13 @@
+import { importContactRestrictions, importPauseEnd, normalizeImportedLead } from '../../../src/utils/leadImport';
+import { isBoundedNumber, validateLeadComplianceFields, validateLeadOptionalFields } from '../../security/requestValidation';
+import { reloadJobActor } from '../authorization';
 import { Job, UnrecoverableError } from 'bullmq';
 import { eq, and } from 'drizzle-orm';
 import crypto from 'crypto';
 import { ImportLeadsPayload } from '../types';
-import { db } from '../../db/client';
+import { db, withTenantTransaction } from '../../db/client';
 import { leads, users, tenants } from '../../db/schema';
-import { can } from '../../policy';
+import { canImportLeads } from '../../policy';
 import { auditService } from '../../services/auditService';
 import { AuditEvents, AuditOutcomes } from '../../constants/auditEvents';
 import {
@@ -47,49 +50,22 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
     throw new UnrecoverableError('Tenant context is required for lead import.');
   }
 
-  if (!Array.isArray(rawLeads) || rawLeads.length === 0) {
+  if (!Array.isArray(rawLeads) || rawLeads.length === 0 || rawLeads.length > 500) {
     throw new UnrecoverableError('Import payload must include a non-empty leads array.');
   }
 
-  // 1. Reload tenant status and actor user from DB at execution time (never trust stale queued permissions)
-  const [tenantRow] = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-  if (!tenantRow || (tenantRow.status !== 'active' && tenantRow.status !== 'trial')) {
-    throw new UnrecoverableError('Tenant organization is inactive or not found.');
-  }
+  return withTenantTransaction(tenantId, securityContext.actorUserId, async tx => {
+  const { actor: actorUser, context: freshContext } = await reloadJobActor(tenantId, securityContext, tx);
 
-  const [actorUser] = await db.select().from(users).where(eq(users.id, securityContext.actorUserId)).limit(1);
-  if (!actorUser) {
-    throw new UnrecoverableError('Actor user no longer exists.');
-  }
-
-  const isPlatformStaff = Boolean(
-    actorUser.isPlatformStaff ||
-    ['platform_admin', 'platform_support', 'platform_security'].includes(actorUser.role)
-  );
-  if (!isPlatformStaff && actorUser.tenantId !== tenantId) {
-    throw new UnrecoverableError('Actor user does not belong to target tenant.');
-  }
-
-  const freshContext: SecurityContext = {
-    ...securityContext,
-    actorUserId: actorUser.id,
-    actorRole: actorUser.role,
-    actorTenantId: actorUser.tenantId || undefined,
-    actorTeamId: actorUser.teamId || undefined,
-    actorManagesTeamIds: (actorUser.managesTeamIds as string[] | null) || undefined,
-    isPlatformStaff,
-    tenantId,
-  };
-
-  if (!(await can(freshContext, 'leads:create')) || !(await can(freshContext, 'leads:import'))) {
+  if (!(await canImportLeads(freshContext, tx))) {
     throw new UnrecoverableError('Authorization denied at execution time for lead import.');
   }
 
   // 2. Load tenant-specific pipeline stages, custom fields, and existing phone index
   const [pipelineStages, customFieldDefs, existingTenantLeads] = await Promise.all([
-    tenantConfigService.getPipelineStages(tenantId),
-    tenantConfigService.getCustomFields(tenantId),
-    db.select({ phone: leads.phone }).from(leads).where(eq(leads.tenantId, tenantId)),
+    tenantConfigService.getPipelineStages(tenantId, tx),
+    tenantConfigService.getCustomFields(tenantId, tx),
+    tx.select({ phone: leads.phone }).from(leads).where(eq(leads.tenantId, tenantId)),
   ]);
 
   const validStageIds = new Set(pipelineStages.map((s) => s.id));
@@ -110,14 +86,16 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
     const item = rawLeads[i] as any;
 
     try {
-      if (!item || typeof item !== 'object') {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
         failedCount++;
         errors.push({ rowNumber, type: 'VALIDATION_ERROR', reason: 'Row is not a valid object.' });
         continue;
       }
 
+      validateLeadOptionalFields(item);
+      const restrictions = importContactRestrictions(item);
       const rawName = typeof item.name === 'string' ? item.name.trim() : '';
-      const rawPhone = item.phone !== undefined && item.phone !== null ? String(item.phone).trim() : '';
+      const rawPhone = typeof item.phone === 'string' || Number.isSafeInteger(item.phone) ? String(item.phone).trim() : '';
 
       if (!rawName || rawName.length > 100 || rawName.includes('\0')) {
         failedCount++;
@@ -138,9 +116,10 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
         continue;
       }
 
+      if (item.email != null && typeof item.email !== 'string') throw new Error('Invalid email type');
       let email: string | null = null;
       if (item.email !== undefined && item.email !== null && String(item.email).trim() !== '') {
-        if (!isValidEmail(String(item.email))) {
+        if (!isValidEmail(item.email)) {
           failedCount++;
           errors.push({ rowNumber, type: 'VALIDATION_ERROR', reason: 'Invalid email address format.' });
           continue;
@@ -157,20 +136,19 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
         errors.push({
           rowNumber,
           type: 'VALIDATION_ERROR',
-          reason: `Stage "${requestedStage}" is not configured for this tenant.`
+          reason: 'Stage is not configured for this tenant.'
         });
         continue;
       }
 
       let value = 0;
       if (item.value !== undefined && item.value !== null && item.value !== '') {
-        const parsedVal = Number(item.value);
-        if (!Number.isFinite(parsedVal) || parsedVal < 0) {
+        if (!isBoundedNumber(item.value, 1e12)) {
           failedCount++;
           errors.push({ rowNumber, type: 'VALIDATION_ERROR', reason: 'Deal value must be a non-negative number.' });
           continue;
         }
-        value = parsedVal;
+        value = Number(item.value);
       }
 
       let validatedCustomFields: Record<string, any> = {};
@@ -183,17 +161,15 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
         );
       }
 
-      const importedOptOut = item.isOptedOut === true || item.optedOut === true;
-      const importedPaused = item.isPaused30Days === true || item.paused === true;
-      const importedBlocked = typeof item.blockedReason === 'string' && item.blockedReason.trim()
-        ? item.blockedReason.trim().slice(0, 200)
-        : null;
-
-      const preferences: Record<string, any> = {};
-      if (importedOptOut) preferences.optedOut = true;
-      if (importedPaused) preferences.paused30Days = true;
-
       const nowIso = new Date().toISOString();
+      const { preferences: nested } = normalizeImportedLead({ preferences: item.preferences });
+      const preferences: Record<string, unknown> = { ...nested };
+      if (restrictions.isOptedOut) preferences.isOptedOut = true;
+      if (restrictions.isPaused30Days) {
+        preferences.isPaused30Days = true;
+        preferences.pausedUntil ??= importPauseEnd(nowIso);
+      }
+      validateLeadComplianceFields({ preferences });
       const newLead = {
         id: `ld-${crypto.randomUUID()}`,
         tenantId,
@@ -214,12 +190,12 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
         value,
         fatigueStatus: 'normal',
         contactAttempts7d: { calls: 0, whatsapp: 0, sms: 0 },
-        blockedReason: importedBlocked,
+        blockedReason: restrictions.blockedReason,
         preferences: Object.keys(preferences).length > 0 ? preferences : null,
         customFields: validatedCustomFields,
       };
 
-      const [inserted] = await db.insert(leads).values(newLead as any).returning({ id: leads.id });
+      const [inserted] = await tx.transaction(savepoint => savepoint.insert(leads).values(newLead as any).returning({ id: leads.id }));
       knownPhones.add(normalizedPhone);
       importedCount++;
       if (inserted?.id) {
@@ -230,7 +206,7 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
       errors.push({
         rowNumber,
         type: 'VALIDATION_ERROR',
-        reason: err?.message || 'Row validation failed.'
+        reason: 'Row validation or persistence failed.'
       });
     }
 
@@ -254,7 +230,8 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
       importedCount,
       skippedCount,
       failedCount,
-    }
+    },
+    tx
   });
 
   return {
@@ -267,4 +244,5 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
     importedIds,
     errors,
   };
+  });
 }

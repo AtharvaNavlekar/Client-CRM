@@ -242,8 +242,8 @@ async function main() {
         headers: { 'Idempotency-Key': `imp-${crypto.randomUUID()}` },
         body: {
           leads: [
-            { name: '=HYPERLINK("http://evil.test","FormulaLead")', phone: importPhone1, source: 'CSV-CI', stage: 'New' },
-            { name: 'Second Valid NBFC Lead', phone: importPhone2, source: 'CSV-CI', stage: 'Contacted' },
+            { name: '=HYPERLINK("http://evil.test","FormulaLead")', phone: importPhone1, source: 'CSV-CI', stage: 'New', optedOut: true },
+            { name: 'Second Valid NBFC Lead', phone: importPhone2, source: 'CSV-CI', stage: 'Contacted', isPaused30Days: 'yes' },
             { name: 'Duplicate Normalized Phone', phone: importPhone1.replace(/\s+/g, ''), source: 'CSV-CI', stage: 'New' },
             { name: 'Bad Phone Row', phone: 'not-a-phone', source: 'CSV-CI', stage: 'New' },
           ],
@@ -276,6 +276,22 @@ async function main() {
       }
       const formulaLead = rows.find((r) => r.phone === importPhone1);
       assert.ok(formulaLead && formulaLead.name.startsWith("'="), `Expected CWE-1236 neutralization, got ${formulaLead?.name}`);
+      const paused = rows.find(row => row.phone === importPhone2)!;
+      assert.deepEqual(formulaLead.preferences, { isOptedOut: true });
+      assert.deepEqual(paused.preferences, { isPaused30Days: true, pausedUntil: new Date(Date.parse(paused.createdDate) + 30 * 86400000).toISOString() });
+      async function assertRestriction(id: string, expected: string) {
+        const response = await apiReq('/api/compliance/check?leadId=' + id, { token: apexOwner.token });
+        assert.equal(response.status, 200);
+        assert.equal(response.data.allowed, false);
+        assert.equal(response.data.code, expected);
+      }
+      await assertRestriction(formulaLead.id, 'LEAD_OPTED_OUT');
+      await assertRestriction(paused.id, 'PAUSED');
+      await db.update(schema.leads).set({ preferences: { optedOut: true } }).where(eq(schema.leads.id, formulaLead.id));
+      const legacy = await apiReq('/api/leads/' + formulaLead.id, { token: apexOwner.token });
+      assert.equal(legacy.status, 200);
+      assert.deepEqual(legacy.data.preferences, { isOptedOut: true });
+      await assertRestriction(formulaLead.id, 'LEAD_OPTED_OUT');
       return `Verified 2 imported leads in PostgreSQL; formula neutralized (${formulaLead.name.slice(0, 12)}...)`;
     });
 
@@ -465,20 +481,29 @@ async function main() {
             canManageTemplates: false,
           },
         ];
+        await db.transaction(async tx => {
+          await tx.select().from(schema.tenants).where(eq(schema.tenants.id, 'tenant-apex')).for('update');
         if (origApexSettingsRows.length === 0) {
-          await db.insert(schema.tenantSettings).values({
+          await tx.insert(schema.tenantSettings).values({
             tenantId: 'tenant-apex',
             settings: { ...currentSettings, rolePermissions: revokedRolePerms },
           });
         } else {
-          await db
+          await tx
             .update(schema.tenantSettings)
             .set({ settings: { ...currentSettings, rolePermissions: revokedRolePerms } })
             .where(eq(schema.tenantSettings.tenantId, 'tenant-apex'));
         }
 
-        // Resume queue so separate worker processes the job under revoked permissions
+        // Resume while revocation is uncommitted and tenant row remains locked.
         await controlQueue!.resume();
+        const queued = await controlQueue!.getJob(r15JobId);
+        assert.ok(queued);
+        const deadline = Date.now() + 10000;
+        while (Date.now() < deadline && await queued!.getState() !== 'active') await new Promise(resolve => setTimeout(resolve, 100));
+        assert.equal(await queued!.getState(), 'active');
+
+        });
 
         r15FinalJob = await pollJobViaHttp(r15JobId, apexOwner.token, ['COMPLETED', 'FAILED']);
         assert.strictEqual(r15FinalJob.status, 'FAILED', `Expected FAILED after permission revocation, got ${r15FinalJob.status}`);
@@ -560,6 +585,7 @@ async function main() {
         createdBy: apexOwner.user.id,
       });
       retryJobId = dbJob.id;
+      await jobRepository.updateJob(dbJob.id, { queueJobId: dbJob.id });
 
       const bullJob = await controlQueue!.add(
         'CONTROLLED_RETRY_EXHAUSTION_FIXTURE',
@@ -577,11 +603,12 @@ async function main() {
           },
         },
         {
+          jobId: dbJob.id,
           attempts: 2,
           backoff: { type: 'fixed', delay: 150 },
         }
       );
-      await jobRepository.updateJob(dbJob.id, { queueJobId: bullJob.id });
+      assert.equal(bullJob.id, dbJob.id);
 
       retryFinalJob = await pollJobViaHttp(retryJobId, apexOwner.token, ['FAILED', 'COMPLETED'], 15000);
       assert.strictEqual(retryFinalJob.status, 'FAILED', `Expected terminal FAILED after retries exhausted, got ${retryFinalJob.status}`);
@@ -592,6 +619,20 @@ async function main() {
     });
 
     // -----------------------------------------------------------------------
+    await record('R_BINDING', 'Mismatched queue envelope cannot mutate another durable job', async () => {
+      const victim = await jobRepository.createJob({ type: 'BULK_UPDATE_LEADS', tenantId: 'tenant-apex', createdBy: apexOwner.user.id });
+      await jobRepository.updateJob(victim.id, { queueJobId: victim.id });
+      const forged = await controlQueue!.add('BULK_UPDATE_LEADS', {
+        jobId: victim.id, tenantId: 'tenant-zenith', securityContext: { actorUserId: apexOwner.user.id, tenantId: 'tenant-zenith' }, leadIds: [], stage: 'Contacted'
+      }, { attempts: 1, jobId: crypto.randomUUID() });
+      const until = Date.now() + 10000;
+      while (Date.now() < until && await forged.getState() !== 'failed') await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(await forged.getState(), 'failed');
+      const unchanged = await jobRepository.getJobById(victim.id, 'tenant-apex');
+      assert.equal(unchanged?.status, 'QUEUED');
+      return 'Mismatched envelope rejected before durable job state changes';
+    });
+
     // R17: Failed and rejected jobs persist truthful outcomes
     // -----------------------------------------------------------------------
     await record('R17', 'Failed and rejected jobs persist truthful terminal outcomes', async () => {

@@ -1,6 +1,8 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
 import http from 'node:http';
+import { randomUUID, randomBytes } from 'node:crypto';
+import { eq, inArray } from 'drizzle-orm';
 import express from 'express';
 import Redis from 'ioredis';
 import {
@@ -13,7 +15,8 @@ import {
 } from '../server/middleware/rateLimits';
 import { globalErrorHandler } from '../server/middleware/errorHandler';
 import { RedisService, redisService } from '../server/infrastructure/redis';
-import { closeDatabaseConnections } from '../server/db/client';
+import { db, closeDatabaseConnections } from '../server/db/client';
+import { sessions, users } from '../server/db/schema';
 import { metricsRegistry } from '../server/infrastructure/metrics';
 import { Logger } from '../server/infrastructure/logger';
 import { requireMetricsAuth, signAccessToken } from '../server/auth';
@@ -776,6 +779,22 @@ describe('DialPulse CRM — Comprehensive Distributed Rate Limiting Suite', () =
         res.send(metricsRegistry.metrics());
       });
       const { server, baseUrl } = await startHttpServer(app);
+      // Isolated identities and sessions: never depend on a seeded session ID.
+      const staff = { id: randomUUID(), email: `metrics-staff-${randomUUID()}@example.test`, role: 'platform_admin' as const, isPlatformStaff: true };
+      const nonStaff = { id: randomUUID(), email: `metrics-user-${randomUUID()}@example.test`, role: 'telecaller' as const, isPlatformStaff: false };
+      const sessionIds: string[] = [];
+      const now = Date.now();
+      const makeSession = (userId: string, expiresAt: number, revokedAt: string | null = null) => {
+        const id = randomUUID();
+        sessionIds.push(id);
+        return {
+          id, userId, tenantId: null, tokenFamilyId: randomUUID(),
+          refreshTokenHash: randomBytes(32).toString('hex'),
+          createdAt: new Date(now - 120_000).toISOString(),
+          lastUsedAt: new Date(now - 120_000).toISOString(),
+          expiresAt: new Date(expiresAt).toISOString(), revokedAt
+        };
+      };
 
       try {
         const unauth = await fetch(`${baseUrl}/metrics`);
@@ -807,19 +826,58 @@ describe('DialPulse CRM — Comprehensive Distributed Rate Limiting Suite', () =
         assert.ok(!text.includes('@dialpulse.in'));
         assert.ok(!text.includes('tok-abc-123'));
 
-        // Also verify platform staff JWT is accepted
-        const platformToken = signAccessToken(
-          { id: 'plat-1', email: 'ops@dialpulse.in', role: 'platform_admin', isPlatformStaff: true },
-          'sess-plat'
-        );
-        const okJwt = await fetch(`${baseUrl}/metrics`, {
-          headers: { Authorization: `Bearer ${platformToken}` }
+        // The production middleware requires a persisted, active session
+        // bound to the JWT subject; a signed token alone is not sufficient.
+        await db.insert(users).values([
+          { ...staff, name: 'Metrics test staff' },
+          { ...nonStaff, name: 'Metrics test non-staff' }
+        ]);
+        const active = makeSession(staff.id, now + 600_000);
+        const expired = makeSession(staff.id, now - 60_000);
+        const revoked = makeSession(staff.id, now + 600_000, new Date(now).toISOString());
+        const otherUser = makeSession(nonStaff.id, now + 600_000);
+        await db.insert(sessions).values([active, expired, revoked, otherUser]);
+
+        const requestMetrics = (token: string) => fetch(`${baseUrl}/metrics`, {
+          headers: { Authorization: `Bearer ${token}` }
         });
-        assert.strictEqual(okJwt.status, 200);
+        const staffToken = signAccessToken(staff, active.id);
+        const okJwt = await requestMetrics(staffToken);
+        assert.strictEqual(okJwt.status, 200, 'Active platform session should be accepted');
+        await okJwt.text();
+
+        for (const [label, token] of [
+          ['missing session', signAccessToken(staff, randomUUID())],
+          ['expired session', signAccessToken(staff, expired.id)],
+          ['revoked session', signAccessToken(staff, revoked.id)],
+          ['mismatched session owner', signAccessToken(staff, otherUser.id)],
+          ['non-platform identity', signAccessToken(nonStaff, otherUser.id)]
+        ]) {
+          const denied = await requestMetrics(token);
+          assert.strictEqual(denied.status, 401, `${label} must be denied`);
+          await denied.text();
+        }
+        await db.update(users).set({ role: 'telecaller', isPlatformStaff: false }).where(eq(users.id, staff.id));
+        const demoted = await requestMetrics(staffToken);
+        assert.strictEqual(demoted.status, 401, 'A stale platform JWT must not retain metrics access after demotion');
+        await demoted.text();
+        await db.delete(users).where(eq(users.id, staff.id));
+        const deleted = await requestMetrics(staffToken);
+        assert.strictEqual(deleted.status, 401, 'Deleted identity must not retain metrics access');
+        await deleted.text();
       } finally {
         if (prevToken === undefined) delete process.env.METRICS_AUTH_TOKEN;
         else process.env.METRICS_AUTH_TOKEN = prevToken;
-        await stopHttpServer(server);
+        try {
+          await stopHttpServer(server);
+        } finally {
+          try {
+            if (sessionIds.length) await db.delete(sessions).where(inArray(sessions.id, sessionIds));
+          } finally {
+            // Delete only the identities created by this invocation.
+            await db.delete(users).where(inArray(users.id, [staff.id, nonStaff.id]));
+          }
+        }
       }
     });
   });

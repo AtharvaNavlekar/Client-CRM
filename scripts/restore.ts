@@ -1,77 +1,23 @@
-import { execSync } from 'child_process';
-import { existsSync } from 'fs';
-import path from 'path';
 import 'dotenv/config';
+import { readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { databaseConfig, pgTool, checksum, serverMajor, requireMatchingClient } from './lib/postgres-tools';
 
-// 1. Verify Configuration & Arguments
-const backupFilename = process.argv[2];
-
-if (!backupFilename) {
-  console.error('ERROR: Backup file path argument required.');
-  console.error('Usage: npx tsx scripts/restore.ts <path-to-backup.dump>');
-  process.exit(1);
+async function main(){
+  const input=process.argv[2];
+  if(!input||!input.endsWith('.dump'))throw new Error('Backup filename required');
+  const backup=path.resolve(input),{database,env}=databaseConfig();
+  if(process.env.RESTORE_CONFIRM!=='true'||process.env.RESTORE_TARGET_DATABASE!==database)throw new Error('Explicit confirmation and exact target required');
+  const postgresMajor=serverMajor(env);
+  requireMatchingClient('pg_restore',postgresMajor,env);
+  const meta=JSON.parse(readFileSync(backup.replace(/\.dump$/,'.meta.json'),'utf8'));
+  if(meta.format!=='postgres-custom'||meta.postgresMajor!==postgresMajor||meta.sizeBytes!==statSync(backup).size||!(/^[a-f0-9]{64}$/.test(meta.sha256))||meta.sha256!==await checksum(backup))throw new Error('Backup integrity verification failed');
+  const existing=pgTool('psql',['-X','-At','-v','ON_ERROR_STOP=1','-c',"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')"],env).trim();
+  if(existing!=='0')throw new Error('Restore target must be empty');
+  pgTool('pg_restore',['--list',backup],env);
+  pgTool('pg_restore',['--single-transaction','--exit-on-error','--no-owner','--dbname='+database,backup],env);
+  const verified=pgTool('psql',['-X','-At','-v','ON_ERROR_STOP=1','-c',"SELECT CASE WHEN to_regclass('public.users') IS NOT NULL AND to_regclass('public.audit_logs') IS NOT NULL AND (SELECT relrowsecurity FROM pg_class WHERE oid='public.leads'::regclass) THEN 'ok' ELSE 'invalid' END"],env).trim();
+  if(verified!=='ok')throw new Error('Restored schema or RLS validation failed');
+  console.log('[Restore] SUCCESS. Restoration verified. Review access and revoke restored sessions before traffic cutover.');
 }
-
-const backupPath = path.resolve(backupFilename);
-if (!existsSync(backupPath)) {
-  console.error(`ERROR: Backup file not found at ${backupPath}`);
-  process.exit(1);
-}
-
-const databaseUrl = process.env.DATABASE_URL;
-if (!databaseUrl) {
-  console.error('ERROR: DATABASE_URL is not set in the environment.');
-  process.exit(1);
-}
-
-// 2. Safety Check
-if (process.env.RESTORE_CONFIRM !== 'true') {
-  console.error('====================================================');
-  console.error('                       WARNING');
-  console.error('====================================================');
-  console.error('You are about to RESTORE a database and OVERWRITE data.');
-  console.error(`Target Database: ${databaseUrl.split('@')[1]?.split('/')[1]?.split('?')[0]}`);
-  console.error(`Source Backup:   ${backupPath}`);
-  console.error('');
-  console.error('To proceed, you MUST set RESTORE_CONFIRM=true');
-  console.error('Example: RESTORE_CONFIRM=true npx tsx scripts/restore.ts <backup-file>');
-  console.error('====================================================');
-  process.exit(1);
-}
-
-console.log(`[Restore] Starting PostgreSQL restore...`);
-console.log(`[Restore] Source: ${backupPath}`);
-
-// 3. Execute pg_restore
-try {
-  // -c: Clean (drop) database objects before recreating
-  // -1: Execute as a single transaction (if possible)
-  // -d: target DB URL
-  console.log(`[Restore] Running pg_restore...`);
-  execSync(`pg_restore -c -1 -d "${databaseUrl}" "${backupPath}"`, {
-    stdio: 'inherit',
-    env: { ...process.env }
-  });
-  
-  console.log(`[Restore] pg_restore completed successfully.`);
-} catch (error: any) {
-  console.error(`[Restore] ERROR: pg_restore failed.`);
-  console.error(`[Restore] Details: ${error.message}`);
-  process.exit(1);
-}
-
-// 4. Validate Schema (Smoke Test)
-try {
-  console.log(`[Restore] Validating schema...`);
-  // Check if critical tables exist
-  const result = execSync(`psql "${databaseUrl}" -c "SELECT count(*) FROM users;"`, {
-    stdio: 'pipe',
-    env: { ...process.env }
-  });
-  console.log(`[Restore] Validation query success. Users count: ${result.toString().trim().split('\n')[2]?.trim()}`);
-} catch (error: any) {
-  console.error(`[Restore] ERROR: Validation query failed. Database may be corrupt or empty.`);
-  process.exit(1);
-}
-
-console.log(`[Restore] SUCCESS. Restoration verified.`);
+main().catch(()=>{console.error('[Restore] Failed; verify confirmation, empty target, checksum and maintenance permissions.');process.exitCode=1;});

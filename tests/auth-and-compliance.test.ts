@@ -1,4 +1,5 @@
 import http from 'http';
+import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import bcryptjs from 'bcryptjs';
 import { JWT_SECRET } from '../server/auth';
@@ -98,6 +99,13 @@ async function runTests() {
     actualStatus: wrongPassRes.status
   });
 
+  const missingAccount = await httpRequest('/api/auth/login', {
+    method: 'POST', body: { email: `missing-${randomUUID()}@example.test`, password: 'WrongPassword999!' }
+  });
+  results.push({ name: 'Unknown account and invalid password share generic rejection', category: 'Password Authentication',
+    passed: missingAccount.status === 401 && JSON.stringify(missingAccount.data) === JSON.stringify(wrongPassRes.data),
+    details: `Unknown account status: ${missingAccount.status}`, expectedStatus: 401, actualStatus: missingAccount.status });
+
   // 1.2 Login with valid bcrypt password
   const validLoginRes = await httpRequest('/api/auth/login', {
     method: 'POST',
@@ -121,6 +129,37 @@ async function runTests() {
     body: { email: repEmail, password: validPassword }
   });
   const repToken = repLoginRes.data?.token;
+
+  // Defensive input checks: no coercion and no silent bcrypt truncation.
+  for (const [name, password] of [
+    ['Reject oversized password before bcrypt', 'x'.repeat(10000)],
+    ['Reject password exceeding 72 UTF-8 bytes', 'é'.repeat(37)],
+    ['Reject non-string password', { value: 'not-a-password' }]
+  ] as const) {
+    const response = await httpRequest('/api/auth/login', {
+      method: 'POST', body: { email: `invalid-${randomUUID()}@example.test`, password }
+    });
+    results.push({ name, category: 'Password Authentication', passed: response.status === 400,
+      details: `Expected HTTP 400, received ${response.status}`, expectedStatus: 400, actualStatus: response.status });
+  }
+
+  // Even an authorized tenant user manager must not create a platform role.
+  for (const role of ['platform_admin', 'platform_support', 'platform_security', 'unknown-role']) {
+    const response = await httpRequest('/api/users', {
+      method: 'POST', headers: { Authorization: `Bearer ${adminToken}` },
+      body: { name: 'Security regression fixture', email: `role-${randomUUID()}@example.test`, role }
+    });
+    results.push({ name: `Reject tenant invitation with role ${role}`, category: 'Admin Route Authorization',
+      passed: response.status === 400 && response.data?.code === 'INVALID_ROLE',
+      details: `Expected HTTP 400 INVALID_ROLE, received ${response.status}`, expectedStatus: 400, actualStatus: response.status });
+  }
+  const oversizedInvite = await httpRequest('/api/users', {
+    method: 'POST', headers: { Authorization: `Bearer ${adminToken}` },
+    body: { name: 'Security regression fixture', email: `password-${randomUUID()}@example.test`, role: 'telecaller', password: 'x'.repeat(10000) }
+  });
+  results.push({ name: 'Reject oversized invitation password', category: 'Password Authentication',
+    passed: oversizedInvite.status === 400, details: `Expected HTTP 400, received ${oversizedInvite.status}`,
+    expectedStatus: 400, actualStatus: oversizedInvite.status });
 
   // --------------------------------------------------------------------------
   // Category 2: Token Validation & Express Middleware
@@ -217,6 +256,100 @@ async function runTests() {
     expectedStatus: 401,
     actualStatus: revokedAccessRes.status
   });
+
+  // --------------------------------------------------------------------------
+  // Session-family regression: use actual HTTP cookies, never synthetic refresh tokens.
+  const loginForRefresh = () => httpRequest('/api/auth/login', {
+    method: 'POST', body: { email: adminEmail, password: validPassword }
+  });
+  const refreshCookie = (response: Awaited<ReturnType<typeof httpRequest>>): string => {
+    const cookie = response.headers['set-cookie']?.find(value => value.startsWith('refreshToken='));
+    if (!cookie) throw new Error('Refresh fixture did not return a cookie');
+    return cookie.split(';')[0];
+  };
+  const refresh = (cookie: string) => httpRequest('/api/auth/refresh', {
+    method: 'POST', headers: { Cookie: cookie }
+  });
+  const access = (token: string) => httpRequest('/api/auth/me', {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  const checkSession = (name: string, passed: boolean, details: string) => {
+    results.push({ name, category: 'Token Validation', passed, details });
+  };
+
+  const rotationLogin = await loginForRefresh();
+  const originalCookie = refreshCookie(rotationLogin);
+  // Browser-origin rejection must occur before consuming the legitimate cookie.
+  const appOrigin = new URL(BASE_URL).origin;
+  for (const [label, headers] of [
+    ['cross-site', { Origin: 'https://untrusted.example.test', 'Sec-Fetch-Site': 'cross-site' }],
+    ['same-site sibling', { Origin: 'https://sibling.example.test', 'Sec-Fetch-Site': 'same-site' }],
+    ['opaque origin', { Origin: 'null' }],
+    ['foreign Origin with same-origin metadata', { Origin: 'https://untrusted.example.test', 'Sec-Fetch-Site': 'same-origin' }],
+    ['foreign Referer', { Referer: 'https://untrusted.example.test/form' }],
+    ['simple form without browser metadata', { 'Content-Type': 'application/x-www-form-urlencoded' }]
+  ] as [string, Record<string, string>][]) {
+    const denied = await httpRequest('/api/auth/refresh', {
+      method: 'POST', headers: { Cookie: originalCookie, ...headers }
+    });
+    checkSession(`CSRF: reject ${label} refresh`,
+      denied.status === 403 && denied.data?.code === 'CSRF_REJECTED',
+      `HTTP ${denied.status}`);
+  }
+  const csrfLogin = await httpRequest('/api/auth/login', {
+    method: 'POST', headers: { Origin: 'https://untrusted.example.test' },
+    body: { email: adminEmail, password: validPassword }
+  });
+  checkSession('CSRF: reject cross-origin login without setting cookie',
+    csrfLogin.status === 403 && !csrfLogin.headers['set-cookie'], `HTTP ${csrfLogin.status}`);
+  const csrfLogout = await httpRequest('/api/auth/logout', {
+    method: 'POST', headers: { Origin: 'https://untrusted.example.test', Authorization: `Bearer ${rotationLogin.data?.token}` }
+  });
+  checkSession('CSRF: reject cross-origin logout',
+    csrfLogout.status === 403 && csrfLogout.data?.code === 'CSRF_REJECTED', `HTTP ${csrfLogout.status}`);
+  const beforeRotation = await httpRequest('/api/auth/sessions', { headers: { Authorization: `Bearer ${rotationLogin.data?.token}` } });
+  const originalDeadline = beforeRotation.data?.sessions?.find((s: any) => s.current)?.expiresAt;
+  const wrongSubject = await httpRequest('/api/auth/refresh', {
+    method: 'POST', headers: { Cookie: originalCookie }, body: { expectedUserId: 'unrelated-test-user' }
+  });
+  checkSession('Refresh rejects stale-tab identity mismatch without consuming cookie',
+    wrongSubject.status === 401, `Mismatched refresh: ${wrongSubject.status}`);
+  const rotated = await httpRequest('/api/auth/refresh', {
+    method: 'POST', headers: { Cookie: originalCookie, Origin: appOrigin, 'Sec-Fetch-Site': 'same-origin' }
+  });
+  const newCookie = refreshCookie(rotated);
+  const currentAccess = await access(rotated.data?.token);
+  const afterRotation = await httpRequest('/api/auth/sessions', { headers: { Authorization: `Bearer ${rotated.data?.token}` } });
+  const rotatedDeadline = afterRotation.data?.sessions?.find((s: any) => s.current)?.expiresAt;
+  checkSession('Refresh preserves absolute session expiry',
+    beforeRotation.status === 200 && afterRotation.status === 200 && typeof originalDeadline === 'string' && originalDeadline === rotatedDeadline,
+    'Original and replacement session deadlines must match');
+  const previousAccess = await access(rotationLogin.data?.token);
+  checkSession('Refresh rotates cookie and revokes old access session',
+    rotated.status === 200 && newCookie !== originalCookie && currentAccess.status === 200 && previousAccess.status === 401,
+    `Rotation: ${rotated.status}; new access: ${currentAccess.status}; old access: ${previousAccess.status}`);
+
+  const logoutRotated = await httpRequest('/api/auth/logout', {
+    method: 'POST', headers: { Authorization: `Bearer ${rotated.data?.token}`, Cookie: newCookie }
+  });
+  const afterLogout = await refresh(newCookie);
+  checkSession('Logout revokes rotated family and blocks further refresh',
+    logoutRotated.status === 200 && afterLogout.status === 401,
+    `Logout: ${logoutRotated.status}; refresh after logout: ${afterLogout.status}`);
+
+  const racingLogin = await loginForRefresh();
+  const racingCookie = refreshCookie(racingLogin);
+  const simultaneous = await Promise.all([refresh(racingCookie), refresh(racingCookie)]);
+  const winners = simultaneous.filter(response => response.status === 200);
+  const rejected = simultaneous.filter(response => response.status === 401 && response.data?.code === 'TOKEN_REUSE_DETECTED');
+  checkSession('Concurrent refresh permits exactly one rotation and detects replay',
+    winners.length === 1 && rejected.length === 1,
+    `Successful rotations: ${winners.length}; rejected replays: ${rejected.length}`);
+  const winner = winners[0];
+  const replayAccess = winner ? await access(winner.data?.token) : null;
+  checkSession('Replay invalidates the successor access token',
+    Boolean(replayAccess && replayAccess.status === 401),
+    `Successor access after replay: ${replayAccess?.status ?? 'unavailable'}`);
 
   // --------------------------------------------------------------------------
   // Category 3: Admin Route Authorization (checkUserPermission & RBAC)
