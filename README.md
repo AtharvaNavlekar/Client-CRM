@@ -33,7 +33,8 @@ A telecalling- and WhatsApp-first sales CRM prototype built to unify lead manage
 *   **Frontend:** React 19.0.1, Vite 6.2.3, ESBuild
 *   **Styling:** Tailwind CSS 4.1.14
 *   **Backend:** Node.js, Express 4.21.2
-*   **Data Layer:** Local file-backed JSON (`data/db.json`)
+*   **Data Layer:** PostgreSQL with Drizzle ORM. Normal production requires an external PostgreSQL instance; development and managed previews can use embedded PostgreSQL (PGlite).
+*   **Shared Infrastructure:** Redis for distributed rate limiting and BullMQ background jobs.
 
 For an in-depth architectural deep-dive, see the [BRAIN.md](BRAIN.md) document.
 
@@ -58,8 +59,8 @@ DialPulse Client CRM adheres to a formal, auditable 12-phase SDLC framework:
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/AtharvaNavlekar/CRM.git
-   cd CRM
+   git clone https://github.com/AtharvaNavlekar/Client-CRM.git
+   cd Client-CRM
    ```
 
 2. **Install dependencies:**
@@ -77,6 +78,8 @@ DialPulse Client CRM adheres to a formal, auditable 12-phase SDLC framework:
    *   `APP_URL`: The URL where this applet is hosted (used for self-referential links).
    *   `JWT_SECRET`: Secret key for signing session JWT tokens.
    *   `JWT_EXPIRY`: Token lifespan (e.g., `24h`).
+   *   `DATABASE_URL`: PostgreSQL connection string. Required for normal production and whenever `REQUIRE_EXTERNAL_POSTGRES=true`.
+   *   `REDIS_URL`: Redis connection string for the Redis-backed rate limiter and background jobs.
 
 4. **Start the development server:**
    ```bash
@@ -101,28 +104,41 @@ The following scripts are defined in `package.json`:
 
 ## Project Structure
 
-*   `src/components/` - React frontend components (grouped by feature/domain)
-*   `src/context/` - Global React state management (e.g., ThemeContext)
-*   `src/lib/` - Shared frontend utilities
-*   `server/` - Node.js Express backend logic (`auth.ts`, `db.ts`, `compliance.ts`)
-*   `security-tests/` - Automated security and compliance verification scripts
-*   `tests/` - Application logic unit and integration tests
-*   `data/` - Contains the `db.json` file used for application state persistence (Note: this directory is git-ignored as it contains runtime data).
+| Path | What lives here |
+| --- | --- |
+| [`src/`](src/) | React frontend: components, app context, client-side services and utilities. |
+| [`server.ts`](server.ts) | Express application entry point. |
+| [`server/routes/`](server/routes/) | HTTP route modules. |
+| [`server/services/`](server/services/) | Backend business logic. |
+| [`server/repositories/`](server/repositories/) | Data access for backend features. |
+| [`server/middleware/`](server/middleware/) | Express request middleware. |
+| [`server/db/`](server/db/) | Database client, schema, migrations and development provisioning. |
+| [`server/db/migrations/`](server/db/migrations/) | Versioned database migrations. |
+| [`server/infrastructure/`](server/infrastructure/) | Shared infrastructure, including Redis and metrics. |
+| [`server/jobs/`](server/jobs/) | Background job and worker code. |
+| [`public/`](public/) | Static assets served by the frontend. |
+| [`tests/`](tests/) | Application regression and integration tests. |
+| [`security-tests/`](security-tests/) | Security and compliance test harness. |
+| [`scripts/`](scripts/) | Operational utilities, including backup and restore. |
+| [`docs/`](docs/) | Engineering documentation, setup policies and release guidance. |
+| [`.github/workflows/`](.github/workflows/) | GitHub Actions workflows. |
 
-## Seed Data and Production Safety
+`data/` is an ignored runtime directory, not a source directory. Embedded PostgreSQL normally defaults to `data/pgdata/`.
 
-*   **Local State Only**: Runtime database files (`data/db.json`), backups, exports, and generated logs are local to your environment and must **never** be committed to Git.
-*   **Production Safety**: When `NODE_ENV=production`, the application boots in a secured, fail-closed state. No default users, demo leads, or test configurations are inserted into the database.
-*   **Bootstrap Admin**: To provision the first platform administrator in a production environment, run `npm run bootstrap-admin <email> <password> [name]`. Predictable passwords like `password123` are strictly forbidden.
-*   **Development Seeding**: Running the app locally (`npm run dev`) automatically injects development dummy data into `data/db.json` for rapid testing and UI mockups.
+## Database Startup and Seed Data
+
+- On startup, the server checks the database connection and applies pending Drizzle migrations.
+- Normal production and any environment with `REQUIRE_EXTERNAL_POSTGRES=true` require a reachable external PostgreSQL database. Development and managed preview environments can fall back to PGlite when external PostgreSQL is not required.
+- Development and managed previews can provision sample data in PostgreSQL. Set `SKIP_DEV_PROVISIONING=true` to skip automatic sample data. Normal production does not seed demo records.
+- Use `bun run db:migrate` to apply migrations explicitly and `bun run bootstrap-admin` to provision the first platform administrator when needed.
+- Do not commit local runtime data, backups, exports, or logs.
 
 ## Current Status & Limitations
 
 This repository is a prototype generated via Google AI Studio. While the foundational features work, several limitations exist:
-*   Data persistence is handled via a naive, synchronous local JSON file, meaning it lacks genuine concurrency controls.
 *   Authentication, authorization, and compliance-related guardrails may require further hardening for a production environment. 
 
-Please refer to [BRAIN.md](BRAIN.md) for an honest, up-to-date assessment of the codebase's current state and implementation gaps.
+See [BRAIN.md](BRAIN.md) for additional architectural context.
 
 ## Contributing
 
