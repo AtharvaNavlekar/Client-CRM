@@ -41,6 +41,7 @@ async function seed() {
       await tx.delete(schema.securityAlerts);
       await tx.delete(schema.impersonationSessions);
       await tx.delete(schema.billingRecords);
+      await tx.delete(schema.requestReceipts);
       await tx.delete(schema.sessions);
       await tx.delete(schema.users);
       await tx.delete(schema.teams);

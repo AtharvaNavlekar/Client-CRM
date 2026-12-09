@@ -20,3 +20,11 @@ public/assets/
 # Local architecture analysis output (may contain sensitive source details)
 .ua/
 .understand-anything/
+
+# Private operational artifacts
+backups/
+*.dump
+*.dump.partial
+*.pem
+*.key
+.security-reports/

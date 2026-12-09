@@ -33,7 +33,7 @@ A telecalling- and WhatsApp-first sales CRM prototype built to unify lead manage
 *   **Frontend:** React 19.0.1, Vite 6.2.3, ESBuild
 *   **Styling:** Tailwind CSS 4.1.14
 *   **Backend:** Node.js, Express 4.21.2
-*   **Data Layer:** Local file-backed JSON (`data/db.json`)
+*   **Data Layer:** PostgreSQL + Drizzle; embedded PGlite for development only, Redis/BullMQ for jobs
 
 For an in-depth architectural deep-dive, see the [BRAIN.md](BRAIN.md) document.
 
@@ -123,7 +123,7 @@ The following scripts are defined in `package.json`:
 ## Current Status & Limitations
 
 This repository is a prototype generated via Google AI Studio. While the foundational features work, several limitations exist:
-*   Data persistence is handled via a naive, synchronous local JSON file, meaning it lacks genuine concurrency controls.
+*   PostgreSQL tenant-scoped transactions and RLS are implemented; independent review and deployment verification remain required.
 *   Authentication, authorization, and compliance-related guardrails may require further hardening for a production environment. 
 
 Please refer to [BRAIN.md](BRAIN.md) for an honest, up-to-date assessment of the codebase's current state and implementation gaps.
@@ -135,3 +135,7 @@ To propose a change, please fork the repository, create a new feature branch, an
 ## License
 
 No license file is currently present — usage terms are undefined.
+
+## Engineering and operations
+
+See [architecture](docs/ARCHITECTURE.md), [security checklist](docs/SECURITY-CHECKLIST.md), [disaster recovery](docs/disaster-recovery.md), and [release gate](docs/RELEASE-CHECKLIST.md). Run `bun run arch:map`, `bun run security:scan`, and `bun run security:audit`. Scanner findings must be investigated, not suppressed.

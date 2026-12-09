@@ -23,7 +23,13 @@
     "db:seed": "tsx -e \"Promise.all([import('./server/db/provisionDev.ts'), import('./server/db/client.ts')]).then(async ([p, c]) => { try { await p.provisionDevelopmentData(); } finally { await c.closeDatabaseConnections(); } }).catch((err) => { console.error(err); process.exit(1); })\"",
     "db:generate": "drizzle-kit generate",
     "db:push": "drizzle-kit push",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "security:scan": "node scripts/security-scan.mjs --history",
+    "security:audit": "bun audit --audit-level=high",
+    "arch:map": "node scripts/architecture-map.mjs",
+    "db:backup": "tsx scripts/backup.ts",
+    "db:restore": "tsx scripts/restore.ts",
+    "test:recovery": "tsx security-tests/backup-restore.test.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.16",

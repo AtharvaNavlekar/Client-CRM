@@ -80,3 +80,7 @@ RESTORE_CONFIRM=true DATABASE_URL="<target-db>" npx tsx scripts/restore.ts path/
 > [!IMPORTANT]
 > **Status:** NOT YET SUPPORTED natively.
 > Backups are currently database-wide. To recover a single tenant, operations must restore the full backup into a staging environment and manually export/import the specific tenant's rows, respecting foreign key constraints (Users -> Leads -> Calls).
+
+## DP-SEC-001 updated maintenance commands
+
+Use a separate authorized `MAINTENANCE_DATABASE_URL` and a private encrypted backup filesystem. `bun run db:backup` creates a private custom dump and SHA-256 metadata; the script itself does not encrypt it. Production requires verified TLS. Restore with `RESTORE_CONFIRM=true RESTORE_TARGET_DATABASE=<exact-empty-target> bun run db:restore <file>`. Restores to populated targets are forbidden. Provision runtime group roles first, verify grants and RLS, revoke restored sessions before traffic. These instructions supersede destructive restore/db:push examples above. Offsite immutable encrypted storage, PITR, actual RTO/RPO and alert routing are deployment responsibilities; documentation is not evidence of configuration.

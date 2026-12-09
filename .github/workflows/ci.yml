@@ -84,6 +84,9 @@ jobs:
           bun run db:migrate
           bun run db:seed
 
+      - name: Synthetic database backup and isolated restore rehearsal
+        run: bun run test:recovery
+
       - name: Typecheck and production build
         run: |
           bun run lint
@@ -377,3 +380,30 @@ jobs:
             fi
           fi
           rm -f /tmp/ci-redis-app.log /tmp/ci-redis-worker.log "$WORKER_READY_FILE"
+
+  supply-chain:
+    name: Supply chain and repository security
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout full reachable history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.14.0"
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
+        with:
+          bun-version: "1.4.5"
+      - name: Scan tracked source and reachable history
+        run: bun run security:scan
+      - name: Generate local architecture index
+        if: always()
+        run: bun run arch:map
+      - name: Audit dependencies
+        if: always()
+        run: bun run security:audit
