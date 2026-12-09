@@ -279,6 +279,8 @@ async function runTests() {
 
   const rotationLogin = await loginForRefresh();
   const originalCookie = refreshCookie(rotationLogin);
+  const beforeRotation = await httpRequest('/api/auth/sessions', { headers: { Authorization: `Bearer ${rotationLogin.data?.token}` } });
+  const originalDeadline = beforeRotation.data?.sessions?.find((s: any) => s.current)?.expiresAt;
   const wrongSubject = await httpRequest('/api/auth/refresh', {
     method: 'POST', headers: { Cookie: originalCookie }, body: { expectedUserId: 'unrelated-test-user' }
   });
@@ -287,6 +289,11 @@ async function runTests() {
   const rotated = await refresh(originalCookie);
   const newCookie = refreshCookie(rotated);
   const currentAccess = await access(rotated.data?.token);
+  const afterRotation = await httpRequest('/api/auth/sessions', { headers: { Authorization: `Bearer ${rotated.data?.token}` } });
+  const rotatedDeadline = afterRotation.data?.sessions?.find((s: any) => s.current)?.expiresAt;
+  checkSession('Refresh preserves absolute session expiry',
+    beforeRotation.status === 200 && afterRotation.status === 200 && typeof originalDeadline === 'string' && originalDeadline === rotatedDeadline,
+    'Original and replacement session deadlines must match');
   const previousAccess = await access(rotationLogin.data?.token);
   checkSession('Refresh rotates cookie and revokes old access session',
     rotated.status === 200 && newCookie !== originalCookie && currentAccess.status === 200 && previousAccess.status === 401,

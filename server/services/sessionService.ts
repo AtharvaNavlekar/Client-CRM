@@ -50,7 +50,8 @@ export async function rotateRefreshSession(rawToken: string, metadata: SessionMe
 
     const refreshToken = generateOpaqueRefreshToken();
     const id = randomUUID();
-    const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    // Preserve the existing absolute deadline across every rotation.
+    const expiresAt = new Date(session.expiresAt);
     // Both writes and signing are inside one transaction. An insertion/signing
     // error rolls back the old-session revocation; no partially rotated session.
     await tx.update(sessions).set({ revokedAt: now.toISOString(), revokeReason: 'rotated' })

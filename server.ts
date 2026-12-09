@@ -659,7 +659,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const userSessions = await db.select().from(sessions).where(eq(sessions.userId, req.user.id));
     // Filter out active ones for display
     const active = userSessions.filter(s => !s.revokedAt && new Date(s.expiresAt) > new Date());
-    res.json({ sessions: active.map(s => ({ id: s.id, createdAt: s.createdAt, lastUsedAt: s.lastUsedAt, lastUsedIp: s.lastUsedIp, current: s.id === req.securityContext?.sessionId })) });
+    res.json({ sessions: active.map(s => ({ id: s.id, createdAt: s.createdAt, lastUsedAt: s.lastUsedAt, expiresAt: s.expiresAt, lastUsedIp: s.lastUsedIp, current: s.id === req.securityContext?.sessionId })) });
   });
 
   targetApp.delete('/api/auth/sessions/:id', rateLimiters.sensitiveAdmin, async (req, res) => {
