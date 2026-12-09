@@ -409,15 +409,7 @@ jobs:
           bun-version: "1.4.5"
       - name: Scan tracked source and reachable history
         run: bun run security:scan
-      # Temporary resolver step: emit only the lockfile diff, never credentials.
-      - name: Resolve patched dependency lockfile candidate
-        run: |
-          bun install --lockfile-only --ignore-scripts
-          echo 'LOCK_DIFF_BEGIN'
-          git diff --no-color -- bun.lock
-          echo 'LOCK_DIFF_END'
-
-      - name: Install resolved dependencies for architecture checks
+      - name: Install dependencies (frozen Bun lockfile)
         run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Generate local architecture index

@@ -21,3 +21,5 @@ Browser -> API -> live session/role -> tenant transaction -> RLS. Queue -> durab
 Run `bun run arch:map` for an ignored local static import index. Review unresolved imports; TypeScript preprocessing/resolution excludes historical scratch scripts and does not capture every dynamic dependency. Understand Anything remains optional until its installation, license, supported environment and data handling are approved. Do not upload source or customer data to external models. No unreviewed installation or runtime dependency.
 
 Historical repair scripts require usage review before deletion/movement. Avoid unverified bulk restructuring. Current architecture and release gates are the source of truth, not old prototype screenshots.
+
+The architecture gate resolves TypeScript imports and tracked literal asset references (including CSS). Unresolved local references now fail CI. It excludes historical one-off scripts; it is not a complete call graph or security certification.
