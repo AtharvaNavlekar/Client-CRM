@@ -1,5 +1,6 @@
 import { validateApiEnvelope, validateCompliancePatch, validateLeadComplianceFields, validateAudioPayload, isBoundedNumber } from './server/security/requestValidation';
 import { browserPolicy } from './server/security/browserPolicy';
+import { mountProductionUi } from './server/routes/productionUi';
 import { evaluateCompliance } from './server/compliance';
 import { generateOpaqueRefreshToken, hashToken } from './server/auth';
 import { rotateRefreshSession, revokeSessionFamily } from './server/services/sessionService';
@@ -2676,11 +2677,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    mountProductionUi(app);
   }
 
   let serverPort =

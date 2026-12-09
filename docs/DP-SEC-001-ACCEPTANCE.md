@@ -1,6 +1,6 @@
 # DP-SEC-001 acceptance record
 
-Status: implementation evidence collected; exact final branch CI pending; production release not approved.
+Status: commit 4a2eddc passed all three jobs (run 48290052231). Additional static-serving and toolchain remediation pending verification; production release not approved.
 
 | Area | Development evidence | Release limitations |
 |---|---|---|
@@ -13,3 +13,5 @@ Status: implementation evidence collected; exact final branch CI pending; produc
 | Infrastructure/recovery | CI 48289266971: synthetic backup, isolated restore, RLS and tamper checks passed | Actual encrypted storage, restore/rollback drill, measured RPO/RTO, monitoring, TLS, credential rotation and staging load tests |
 
 All three mandatory jobs passed at 838e169. The final lockfile change requires a fresh successful combined run. See DEPENDENCY-TRIAGE.md, TENANT-ISOLATION.md and RELEASE-CHECKLIST.md. Automated checks are not an independent security assessment. DP-SEC-001 remains a standing engineering policy. No merge, production migration or deployment without founder approval.
+
+Additional acceptance increment: production static serving is restricted to public browser assets and the SPA document. The inline theme initialization is now bundled JavaScript. Synthetic HTTP regression tests verify private artifact denial. Scoped esbuild override and temporary-directory migration generation check require exact locked CI. Actual browser E2E and independent review remain unverified.

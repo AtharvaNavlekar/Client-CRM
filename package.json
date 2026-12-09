@@ -13,7 +13,7 @@
     "clean": "node scripts/clean-build.mjs",
     "lint": "tsc --noEmit",
     "worker": "tsx server/jobs/worker.ts",
-    "test": "tsx tests/auth-security-config.test.ts && tsx tests/mfa.test.ts && tsx tests/tenant-integrity.test.ts && tsx tests/tenant-rls.test.ts && tsx tests/tenant-runtime.test.ts && tsx tests/browser-session.test.ts && tsx tests/api-security.test.ts && tsx tests/request-receipts.test.ts && tsx tests/auth-and-compliance.test.ts && tsx tests/lead-profile.test.ts && tsx tests/regression-fixes.test.ts && tsx tests/dp-crm-001.test.ts",
+    "test": "tsx tests/auth-security-config.test.ts && tsx tests/mfa.test.ts && tsx tests/tenant-integrity.test.ts && tsx tests/tenant-rls.test.ts && tsx tests/tenant-runtime.test.ts && tsx tests/browser-session.test.ts && tsx tests/api-security.test.ts && tsx tests/production-ui.test.ts && tsx tests/request-receipts.test.ts && tsx tests/auth-and-compliance.test.ts && tsx tests/lead-profile.test.ts && tsx tests/regression-fixes.test.ts && tsx tests/dp-crm-001.test.ts",
     "test:security": "tsx security-tests/run-all.ts",
     "test:integration:redis": "tsx tests/redis-jobs-integration.test.ts",
     "test:rate-limit": "tsx tests/rate-limiting-comprehensive.test.ts",
@@ -79,6 +79,9 @@
     "source-map-js": "1.2.2",
     "ws": "8.23.0",
     "ip-address": "10.7.4",
-    "qs": "6.16.1"
+    "qs": "6.16.1",
+    "@esbuild-kit/core-utils": {
+      "esbuild": "0.25.12"
+    }
   }
 }
