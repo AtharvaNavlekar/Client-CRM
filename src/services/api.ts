@@ -245,15 +245,17 @@ export const api = {
     return refreshSession();
   },
 
-  async mfaStatus(): Promise<{ enabled: boolean; available: boolean }> {
+  async mfaStatus(): Promise<{ enabled: boolean; available: boolean; setupOnly: boolean }> {
     return (await authFetch('/api/auth/mfa/status')).json();
   },
-  async mfaAction(action: 'start' | 'confirm' | 'step-up', password: string, code?: string): Promise<{ secret?: string; success?: boolean }> {
+  async mfaAction(action: 'start' | 'confirm' | 'step-up' | 'recovery-codes', password: string, code?: string): Promise<{ secret?: string; success?: boolean; recoveryCodes?: string[] }> {
     const res = await authFetch('/api/auth/mfa/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, code }) });
     const data = await res.json();
-    if (action === 'confirm') { setStoredTokens(null); notifyIdentityChange(); notifyUnauthorized(); }
+    if (action === 'confirm') { setStoredTokens(null); notifyIdentityChange(); }
     return data;
   },
+
+  finishMfaSetup(): void { notifyUnauthorized(); },
 
   async getCurrentUser(): Promise<{ user: User; securityContext?: any; permissions?: any }> {
     const res = await authFetch('/api/auth/me');

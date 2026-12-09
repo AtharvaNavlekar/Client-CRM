@@ -41,7 +41,7 @@ export const ENABLE_DEVTOOLS_DETERRENCE = true;
 export const ENABLE_AUTOMATION_DETECTION = true;
 
 const AppContent: React.FC = () => {
-  const { currentUser, users, isLoading, logout } = useAuth();
+  const { currentUser, users, isLoading, logout, securityContext } = useAuth();
 
   // Feature 1 & 2 Security Deterrence Hooks
   const { isSecurityLocked, lockState } = useDevToolsDeterrence(ENABLE_DEVTOOLS_DETERRENCE, {
@@ -156,10 +156,10 @@ const AppContent: React.FC = () => {
 
   // Fetch when authenticated user is available and not locked
   useEffect(() => {
-    if (currentUser && !isSecurityLocked) {
+    if (currentUser && !isSecurityLocked && !securityContext?.mfaSetupOnly) {
       loadCrmData();
     }
-  }, [currentUser, isSecurityLocked, loadCrmData]);
+  }, [currentUser, isSecurityLocked, loadCrmData, securityContext?.mfaSetupOnly]);
 
   // Refresh handler
   const handleRefreshAll = () => {
@@ -289,6 +289,8 @@ const AppContent: React.FC = () => {
       </>
     );
   }
+
+  if (securityContext?.mfaSetupOnly) return <div className="min-h-[100dvh] p-6 bg-slate-50 dark:bg-slate-950"><DevToolsWarningOverlay isOpen={isSecurityLocked} /><h1 className="text-xl font-semibold mb-4">Authenticator setup required</h1><AccountSecurity key={currentUser.id} setupOnly /><button className="mt-4 underline" onClick={() => void logout()}>Sign out</button></div>;
 
   return (
     <div

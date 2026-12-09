@@ -153,8 +153,8 @@ export const LoginForm: React.FC<LoginFormProps> = ({ view, setView }) => {
           </div>
 
           <div className="space-y-1.5 text-left">
-            <label htmlFor="login-mfa-code" className="block text-xs font-semibold text-slate-700">Authenticator code (if enrolled)</label>
-            <input id="login-mfa-code" inputMode="numeric" autoComplete="one-time-code" value={mfaCode} onChange={e => setMfaCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))} className="w-full min-h-[44px] px-4 py-3 rounded-xl border border-slate-300 bg-white text-slate-900" placeholder="6-digit code" />
+            <label htmlFor="login-mfa-code" className="block text-xs font-semibold text-slate-700">Authenticator or recovery code (if enrolled)</label>
+            <input id="login-mfa-code" autoComplete="one-time-code" value={mfaCode} onChange={e => setMfaCode(e.target.value.trim().slice(0, 32))} className="w-full min-h-[44px] px-4 py-3 rounded-xl border border-slate-300 bg-white text-slate-900" placeholder="6-digit authenticator or backup code" />
           </div>
           {/* Remember Me and Forgot Password */}
           <div className="flex items-center justify-between pt-1">

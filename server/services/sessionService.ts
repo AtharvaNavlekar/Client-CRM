@@ -4,7 +4,7 @@ import { db } from '../db/client';
 import { sessions, users, tenants, mfaFactors } from '../db/schema';
 import { generateOpaqueRefreshToken, hashToken, signAccessToken } from '../auth';
 import type { UserRole } from '../../src/types';
-import { classifyIdentity } from '../security/identity';
+import { classifyIdentity, requiresPrivilegedMfa } from '../security/identity';
 
 type SessionMetadata = { ip: string; userAgent?: string };
 type RotationResult =
@@ -43,7 +43,7 @@ export async function rotateRefreshSession(rawToken: string, metadata: SessionMe
       return { ok: false, code: 'TOKEN_EXPIRED' };
     }
     const [factor] = await tx.select({ enabledAt: mfaFactors.enabledAt }).from(mfaFactors).where(eq(mfaFactors.userId, user.id));
-    if (factor?.enabledAt && !session.mfaVerifiedAt) return { ok: false, code: 'INVALID_TOKEN' };
+    if (session.mfaSetupOnly || ((factor?.enabledAt || requiresPrivilegedMfa(user.role)) && !session.mfaVerifiedAt)) return { ok: false, code: 'INVALID_TOKEN' };
     const identity = classifyIdentity(user);
     if (identity === 'invalid') return { ok: false, code: 'INVALID_TOKEN' };
     const platformStaff = identity === 'platform';

@@ -102,7 +102,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSecurityContext(res.securityContext || null);
       setPermissions(res.permissions || null);
       try {
-        await fetchUsers();
+        if (res.securityContext?.mfaSetupOnly) setUsers([]);
+        else await fetchUsers();
       } catch (userErr) {
         console.warn('Non-fatal: could not prefetch user list after login', userErr);
       }

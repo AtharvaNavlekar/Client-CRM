@@ -5,6 +5,8 @@ import { db } from '../db/client';
 import { users, sessions, mfaFactors } from '../db/schema';
 import { base32, encryptFactor, decryptFactor, matchTotp, freshMfa, mfaKey } from '../security/totp';
 import { verifyLoginPassword } from '../security/passwords';
+import { createRecoveryCodes, consumeRecoveryCode } from '../security/recoveryCodes';
+import { classifyIdentity, requiresPrivilegedMfa } from '../security/identity';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Result = { ok: true; verifiedAt: string | null } | { ok: false; code: string };
@@ -33,40 +35,77 @@ async function lockedActor(tx: Tx, userId: string, sessionId: string, password: 
   if (!user || !(await verifyLoginPassword(password, user.passwordHash))) return null;
   const [session] = await tx.select().from(sessions).where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId), isNull(sessions.revokedAt)));
   if (!session || session.tenantId !== user.tenantId || new Date(session.expiresAt).getTime() <= Date.now()) return null;
-  return user;
+  if (classifyIdentity(user) === 'invalid') return null;
+  return { user, session };
+}
+
+// Login consumes a recovery code only into a restricted setup session.
+// The previous factor stays enabled until replacement is confirmed.
+export async function consumeAuthenticationFactor(tx: Tx, user: typeof users.$inferSelect, code: unknown): Promise<(Result & { setupOnly?: boolean })> {
+  const [factor] = await tx.select().from(mfaFactors).where(eq(mfaFactors.userId, user.id));
+  if (factor?.enabledAt && typeof code === 'string' && /^[a-f0-9]{32}$/i.test(code)) {
+    if (!mfaKey()) return { ok: false, code: 'MFA_UNAVAILABLE' };
+    const remaining = consumeRecoveryCode(user.id, factor.recoveryHashes, code);
+    if (!remaining) return { ok: false, code: 'MFA_REQUIRED' };
+    await tx.update(mfaFactors).set({ recoveryHashes: remaining, pendingEncryptedSecret: null, pendingSessionId: null }).where(eq(mfaFactors.userId, user.id));
+    await tx.update(sessions).set({ revokedAt: new Date().toISOString(), revokeReason: 'mfa_recovery' }).where(and(eq(sessions.userId, user.id), isNull(sessions.revokedAt)));
+    return { ok: true, verifiedAt: null, setupOnly: true };
+  }
+  const result = await consumeLoginFactor(tx, user.id, code);
+  if (!result.ok) return result;
+  const setupOnly = !result.verifiedAt && requiresPrivilegedMfa(user.role);
+  if (setupOnly && !mfaKey()) return { ok: false, code: 'MFA_UNAVAILABLE' };
+  return { ...result, setupOnly };
 }
 
 export async function startMfa(userId: string, sessionId: string, password: unknown) {
   const key = mfaKey();
   if (!key) return { ok: false as const, code: 'MFA_UNAVAILABLE' };
   return db.transaction(async tx => {
-    const user = await lockedActor(tx, userId, sessionId, password);
-    if (!user) return { ok: false as const, code: 'REAUTH_REQUIRED' };
+    const actor = await lockedActor(tx, userId, sessionId, password);
+    if (!actor) return { ok: false as const, code: 'REAUTH_REQUIRED' };
     const [factor] = await tx.select().from(mfaFactors).where(eq(mfaFactors.userId, userId));
-    if (factor?.enabledAt) return { ok: false as const, code: 'MFA_ALREADY_ENABLED' };
+    if (factor?.enabledAt && !actor.session.mfaSetupOnly) return { ok: false as const, code: 'MFA_ALREADY_ENABLED' };
     const secret = randomBytes(20);
-    const values = { userId, encryptedSecret: encryptFactor(secret, userId, key), enabledAt: null, pendingExpiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(), lastCounter: -1 };
-    await tx.insert(mfaFactors).values(values).onConflictDoUpdate({ target: mfaFactors.userId, set: values });
+    const encrypted = encryptFactor(secret, userId, key);
+    const pending = { pendingEncryptedSecret: encrypted, pendingSessionId: sessionId, pendingExpiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString() };
+    await tx.insert(mfaFactors).values({ userId, encryptedSecret: encrypted, ...pending }).onConflictDoUpdate({ target: mfaFactors.userId, set: pending });
     return { ok: true as const, secret: base32(secret) };
   });
 }
 
-export async function confirmMfa(userId: string, sessionId: string, password: unknown, code: unknown): Promise<Result> {
+export async function confirmMfa(userId: string, sessionId: string, password: unknown, code: unknown): Promise<{ ok: true; recoveryCodes: string[] } | { ok: false; code: string }> {
   const key = mfaKey();
   if (!key) return { ok: false, code: 'MFA_UNAVAILABLE' };
   return db.transaction(async tx => {
-    if (!(await lockedActor(tx, userId, sessionId, password))) return { ok: false, code: 'REAUTH_REQUIRED' };
+    const actor = await lockedActor(tx, userId, sessionId, password);
+    if (!actor) return { ok: false, code: 'REAUTH_REQUIRED' };
     const [factor] = await tx.select().from(mfaFactors).where(eq(mfaFactors.userId, userId));
     const now = Date.now();
-    if (!factor || factor.enabledAt || new Date(factor.pendingExpiresAt).getTime() <= now) return { ok: false, code: 'MFA_SETUP_INVALID' };
-    const counter = matchTotp(decryptFactor(factor.encryptedSecret, userId, key), code, factor.lastCounter, now);
+    if (!factor || !factor.pendingEncryptedSecret || factor.pendingSessionId !== sessionId ||
+        (factor.enabledAt && !actor.session.mfaSetupOnly) || new Date(factor.pendingExpiresAt).getTime() <= now) return { ok: false, code: 'MFA_SETUP_INVALID' };
+    const counter = matchTotp(decryptFactor(factor.pendingEncryptedSecret, userId, key), code, -1, now);
     if (counter === null) return { ok: false, code: 'MFA_REQUIRED' };
     const at = new Date(now).toISOString();
-    await tx.update(mfaFactors).set({ enabledAt: at, lastCounter: counter }).where(eq(mfaFactors.userId, userId));
+    const recovery = createRecoveryCodes(userId);
+    await tx.update(mfaFactors).set({ encryptedSecret: factor.pendingEncryptedSecret, enabledAt: at, lastCounter: counter, recoveryHashes: recovery.hashes, pendingEncryptedSecret: null, pendingSessionId: null }).where(eq(mfaFactors.userId, userId));
     // Reauthenticate every session after enrollment; no password-only legacy
     // session can inherit the second-factor assurance.
     await tx.update(sessions).set({ revokedAt: at, revokeReason: 'mfa_enrolled' }).where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)));
-    return { ok: true, verifiedAt: at };
+    return { ok: true, recoveryCodes: recovery.codes };
+  });
+}
+
+// Replace the complete recovery set only after password and live TOTP verification.
+export async function regenerateRecoveryCodes(userId: string, sessionId: string, password: unknown, code: unknown) {
+  return db.transaction(async tx => {
+    const actor = await lockedActor(tx, userId, sessionId, password);
+    if (!actor || actor.session.mfaSetupOnly) return { ok: false as const, code: 'REAUTH_REQUIRED' };
+    const result = await consumeLoginFactor(tx, userId, code);
+    if (!result.ok || !result.verifiedAt) return { ok: false as const, code: 'MFA_REQUIRED' };
+    const recovery = createRecoveryCodes(userId);
+    await tx.update(mfaFactors).set({ recoveryHashes: recovery.hashes }).where(eq(mfaFactors.userId, userId));
+    return { ok: true as const, recoveryCodes: recovery.codes };
   });
 }
 

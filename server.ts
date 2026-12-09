@@ -3,7 +3,7 @@ import { generateOpaqueRefreshToken, hashToken } from './server/auth';
 import { rotateRefreshSession, revokeSessionFamily } from './server/services/sessionService';
 import { createAuthCsrfGuard } from './server/middleware/authCsrf';
 import { classifyIdentity, allowDemoUserSwitch } from './server/security/identity';
-import { consumeLoginFactor, isMfaEnabled, startMfa, confirmMfa, stepUpMfa, requireFreshMfa } from './server/services/mfaService';
+import { consumeAuthenticationFactor, isMfaEnabled, startMfa, confirmMfa, stepUpMfa, requireFreshMfa, regenerateRecoveryCodes } from './server/services/mfaService';
 import { mfaKey } from './server/security/totp';
 import { db, closeDatabaseConnections } from './server/db/client';
 import { auditService } from './server/services/auditService';
@@ -538,32 +538,35 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
+    let setupOnly = false;
     try {
       const created = await db.transaction(async tx => {
         const [locked] = await tx.select().from(schema.users).where(eq(schema.users.id, user.id)).for('update');
         if (!locked || locked.passwordHash !== user.passwordHash || locked.role !== user.role || locked.tenantId !== user.tenantId || locked.isPlatformStaff !== user.isPlatformStaff) return { ok: false as const, code: 'REAUTH_REQUIRED' };
-        const factor = await consumeLoginFactor(tx, user.id, mfaCode);
+        const factor = await consumeAuthenticationFactor(tx, locked, mfaCode);
         if (!factor.ok) return factor;
         await tx.insert(sessions).values({
         mfaVerifiedAt: factor.verifiedAt,
+        mfaSetupOnly: Boolean(factor.setupOnly),
         id: sessionId,
         userId: user.id,
         tenantId: user.tenantId,
         tokenFamilyId,
         refreshTokenHash,
         createdAt: now.toISOString(),
-        expiresAt: expiresAt.toISOString(),
+        expiresAt: factor.setupOnly ? new Date(now.getTime() + 10 * 60 * 1000).toISOString() : expiresAt.toISOString(),
         lastUsedAt: now.toISOString(),
         createdIp: getClientIp(req),
         lastUsedIp: getClientIp(req),
         createdUserAgent: req.headers['user-agent']?.substring(0, 255),
         lastUsedUserAgent: req.headers['user-agent']?.substring(0, 255),
         });
-        return { ok: true as const };
+        return { ok: true as const, setupOnly: Boolean(factor.setupOnly) };
       });
       if (created.ok === false) {
         return res.status(created.code === 'MFA_UNAVAILABLE' ? 503 : 401).json({ code: created.code, error: 'Authentication requires valid credentials and a fresh authenticator code when enrolled' });
       }
+      setupOnly = created.setupOnly;
     } catch (sessErr: any) {
       console.error(`[AUTH_SESSION_INSERT_ERROR] requestId=${requestId}`, sessErr?.message || sessErr);
       return res.status(503).json({
@@ -577,7 +580,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     adapterLogAudit(req, 'USER_LOGIN', `${user.name} logged into DialPulse CRM`, { id: user.id, name: user.name, role: user.role }, getClientIp(req));
     
-    res.cookie('refreshToken', rawRefreshToken, {
+    if (setupOnly) res.clearCookie('refreshToken', { path: '/api/auth', httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' });
+    else res.cookie('refreshToken', rawRefreshToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'strict',
@@ -600,10 +604,11 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
         tenantId: user.tenantId,
         actingAsUserId: user.id,
         sessionId,
+        mfaSetupOnly: setupOnly,
         impersonating: false,
         isPlatformStaff: user.isPlatformStaff
       },
-      permissions: rolePermission
+      permissions: setupOnly ? null : rolePermission
     });
   });
 
@@ -636,7 +641,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   });
 
   targetApp.get('/api/auth/mfa/status', async (req, res) => {
-    res.json({ enabled: await isMfaEnabled(req.user!.id), available: Boolean(mfaKey()) });
+    res.json({ enabled: await isMfaEnabled(req.user!.id), available: Boolean(mfaKey()), setupOnly: Boolean(req.securityContext?.mfaSetupOnly) });
   });
   const mfaFailure = (res: express.Response, code: string) =>
     res.status(code === 'MFA_UNAVAILABLE' ? 503 : 403).json({ code, error: 'MFA operation denied; verify credentials, setup state and a fresh code' });
@@ -650,7 +655,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (result.ok === false) return mfaFailure(res, result.code);
     res.clearCookie('refreshToken', { path: '/api/auth', httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' });
     adapterLogAudit(req, 'SECURITY_ALERT', 'Authenticator MFA enrolled; previous sessions revoked', req.user, getClientIp(req));
-    res.json({ success: true, reauthenticationRequired: true });
+    res.json({ success: true, reauthenticationRequired: true, recoveryCodes: result.recoveryCodes });
+  });
+  targetApp.post('/api/auth/mfa/recovery-codes', rateLimiters.sensitiveAdmin, async (req, res) => {
+    const result = await regenerateRecoveryCodes(req.user!.id, req.securityContext!.sessionId!, req.body?.password, req.body?.code);
+    if (result.ok === false) return mfaFailure(res, result.code);
+    adapterLogAudit(req, 'SECURITY_ALERT', 'Authenticator recovery codes replaced', req.user, getClientIp(req));
+    res.json({ recoveryCodes: result.recoveryCodes });
   });
   targetApp.post('/api/auth/mfa/step-up', rateLimiters.sensitiveAdmin, async (req, res) => {
     const result = await stepUpMfa(req.user!.id, req.securityContext!.sessionId!, req.body?.password, req.body?.code);

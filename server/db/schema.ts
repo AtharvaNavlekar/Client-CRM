@@ -10,6 +10,7 @@ export const sessions = pgTable('sessions', {
   expiresAt: timestamp('expires_at', { mode: 'string' }).notNull(),
   lastUsedAt: timestamp('last_used_at', { mode: 'string' }).notNull(),
   mfaVerifiedAt: timestamp('mfa_verified_at', { mode: 'string' }),
+  mfaSetupOnly: boolean('mfa_setup_only').notNull().default(false),
   revokedAt: timestamp('revoked_at', { mode: 'string' }),
   revokeReason: text('revoke_reason'),
   createdIp: text('created_ip'),
@@ -61,6 +62,9 @@ export const mfaFactors = pgTable('mfa_factors', {
   encryptedSecret: text('encrypted_secret').notNull(),
   enabledAt: timestamp('enabled_at', { mode: 'string' }),
   pendingExpiresAt: timestamp('pending_expires_at', { mode: 'string' }).notNull(),
+  pendingEncryptedSecret: text('pending_encrypted_secret'),
+  pendingSessionId: text('pending_session_id'),
+  recoveryHashes: jsonb('recovery_hashes').$type<string[]>().notNull().default([]),
   lastCounter: integer('last_counter').notNull().default(-1)
 });
 

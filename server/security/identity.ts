@@ -15,3 +15,10 @@ export function classifyIdentity(user: Identity): 'platform' | 'tenant' | 'inval
 export function allowDemoUserSwitch(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
 }
+
+// Fixed high-impact roles, independent of tenant-editable action grants.
+// Production (including preview) cannot opt out. Dev/test may opt in.
+export function requiresPrivilegedMfa(role: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const enforce = !['development', 'test'].includes(env.NODE_ENV || '') || env.REQUIRE_PRIVILEGED_MFA === 'true';
+  return enforce && (platformRoles.has(role) || ['owner', 'cto', 'it', 'admin'].includes(role.toLowerCase()));
+}

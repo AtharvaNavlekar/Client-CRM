@@ -1,7 +1,7 @@
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import { resolveAccessTokenExpiry, resolveSigningSecret } from './security/authConfig';
-import { classifyIdentity } from './security/identity';
+import { classifyIdentity, requiresPrivilegedMfa } from './security/identity';
 export { hashPassword, verifyPassword } from './security/passwords';
 import crypto from 'crypto';
 import { UserRole, RolePermission, User, Action } from '../src/types';
@@ -232,7 +232,11 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
     }
 
     const [factor] = await db.select({ enabledAt: mfaFactors.enabledAt }).from(mfaFactors).where(eq(mfaFactors.userId, user.id));
-    if (factor?.enabledAt && !session.mfaVerifiedAt) {
+    if (session.mfaSetupOnly) {
+      // Explicit method/path pairs only; never trust role claims to bypass setup.
+      const allowed = new Set(['GET /api/auth/mfa/status', 'POST /api/auth/mfa/start', 'POST /api/auth/mfa/confirm', 'POST /api/auth/logout']);
+      if (!allowed.has(req.method + ' ' + path)) return res.status(403).json({ code: 'MFA_SETUP_REQUIRED', error: 'Complete authenticator setup before using CRM' });
+    } else if ((factor?.enabledAt || requiresPrivilegedMfa(user.role)) && !session.mfaVerifiedAt) {
       return res.status(401).json({ code: 'MFA_REQUIRED', error: 'Reauthenticate using your authenticator' });
     }
 
@@ -243,6 +247,7 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
 
     if (req.securityContext) {
       req.securityContext.sessionId = session.id;
+      req.securityContext.mfaSetupOnly = session.mfaSetupOnly;
       req.securityContext.actorUserId = user.id;
       req.securityContext.actorRole = user.role;
       req.securityContext.actorTenantId = user.tenantId;
@@ -302,7 +307,7 @@ export const requireMetricsAuth: express.RequestHandler = async (req, res, next)
           const [user] = await db.select().from(users).where(eq(users.id, sess.userId)).limit(1);
           if (user && classifyIdentity(user) === 'platform' && sess.tenantId === user.tenantId) {
             const [factor] = await db.select({ enabledAt: mfaFactors.enabledAt }).from(mfaFactors).where(eq(mfaFactors.userId, user.id));
-            if (!factor?.enabledAt || sess.mfaVerifiedAt) return next();
+            if (!sess.mfaSetupOnly && ((!factor?.enabledAt && !requiresPrivilegedMfa(user.role)) || sess.mfaVerifiedAt)) return next();
           }
         }
       }

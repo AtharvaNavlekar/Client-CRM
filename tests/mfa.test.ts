@@ -6,6 +6,8 @@ import { db, closeDatabaseConnections } from '../server/db/client';
 import { users, sessions } from '../server/db/schema';
 import { eq } from 'drizzle-orm';
 import { hashPasswordAsync } from '../server/security/passwords';
+import { createRecoveryCodes, consumeRecoveryCode } from '../server/security/recoveryCodes';
+import { requiresPrivilegedMfa } from '../server/security/identity';
 
 test('RFC TOTP vector, counter replay, encrypted factor subject binding, freshness', () => {
   const secret = Buffer.from('12345678901234567890');
@@ -47,6 +49,8 @@ test('MFA enrollment revokes password-only sessions, login consumes codes and st
     const secret = Buffer.from(bytes), counter = Math.floor(Date.now()/30000);
     const confirmed = await request('/api/auth/mfa/confirm', { password, code: totpAt(secret, counter - 1) }, first.data.token);
     assert.equal(confirmed.status, 200);
+    const codes: string[] = confirmed.data.recoveryCodes;
+    assert.equal(codes.length, 8);
     const old = await fetch(url + '/api/auth/me', { headers: { Authorization: 'Bearer ' + first.data.token } });
     assert.equal(old.status, 401);
     const missing = await request('/api/auth/login', { email, password });
@@ -59,9 +63,37 @@ test('MFA enrollment revokes password-only sessions, login consumes codes and st
     assert.equal(denied.status, 403);
     const step = await request('/api/auth/mfa/step-up', { password, code: totpAt(secret, counter + 1) }, login.data.token);
     assert.equal(step.status, 200);
+    const recovered = await request('/api/auth/login', { email, password, mfaCode: codes[0] });
+    assert.equal(recovered.status, 200);
+    assert.equal(recovered.data.securityContext.mfaSetupOnly, true);
+    assert.ok(!recovered.cookie || recovered.cookie.includes('refreshToken=;'));
+    const deniedData = await fetch(url + '/api/leads', { headers: { Authorization: 'Bearer ' + recovered.data.token } });
+    assert.equal(deniedData.status, 403);
+    const deniedStep = await request('/api/auth/mfa/step-up', { password, code: totpAt(secret, counter + 1) }, recovered.data.token);
+    assert.equal(deniedStep.status, 403);
+    const oldSession = await fetch(url + '/api/auth/me', { headers: { Authorization: 'Bearer ' + login.data.token } });
+    assert.equal(oldSession.status, 401);
+    const reused = await request('/api/auth/login', { email, password, mfaCode: codes[0] });
+    assert.equal(reused.status, 401);
+    const replacement = await request('/api/auth/mfa/start', { password }, recovered.data.token);
+    assert.equal(replacement.status, 200);
   } finally {
     await db.delete(sessions).where(eq(sessions.userId, id));
     await db.delete(users).where(eq(users.id, id));
     await closeDatabaseConnections();
   }
+});
+
+test('recovery digests are single-use and bound to the account; privileged MFA cannot be disabled in production', () => {
+  const { codes, hashes } = createRecoveryCodes('a');
+  assert.equal(new Set(codes).size, 8);
+  assert.ok(codes.every(code => /^[a-f0-9]{32}$/.test(code) && !hashes.includes(code)));
+  const remaining = consumeRecoveryCode('a', hashes, codes[0]);
+  assert.equal(remaining?.length, 7);
+  assert.equal(consumeRecoveryCode('a', remaining!, codes[0]), null);
+  assert.equal(consumeRecoveryCode('b', hashes, codes[0]), null);
+  for (const role of ['owner', 'cto', 'it', 'platform_admin', 'platform_support', 'platform_security', 'Admin']) assert.equal(requiresPrivilegedMfa(role, { NODE_ENV: 'production' }), true);
+  assert.equal(requiresPrivilegedMfa('telecaller', { NODE_ENV: 'production' }), false);
+  assert.equal(requiresPrivilegedMfa('owner', { NODE_ENV: 'test' }), false);
+  assert.equal(requiresPrivilegedMfa('owner', { NODE_ENV: 'test', REQUIRE_PRIVILEGED_MFA: 'true' }), true);
 });
