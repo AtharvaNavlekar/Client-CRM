@@ -1179,7 +1179,11 @@ async function main() {
 
   await record('S20', 'Error responses sanitized & /metrics auth enforced when METRICS_AUTH_TOKEN or production enabled', async () => {
     const badRoute = await apiReq('/api/leads/non-existent-lead-id', { token: apexOwner.token });
-    assert.strictEqual(badRoute.status, 404);
+    // RLS intentionally hides record existence: missing and foreign IDs share a denial.
+    assert.strictEqual(badRoute.status, 403);
+    const foreign = await apiReq('/api/leads/' + createdLeadId, { token: zenithOwner.token });
+    assert.equal(foreign.status, badRoute.status);
+    assert.deepEqual(foreign.data, badRoute.data);
     assert.ok(!JSON.stringify(badRoute.data).includes('stack'), 'Error response must not expose stack traces');
 
     const res = runIsolatedScript(
