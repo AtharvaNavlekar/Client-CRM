@@ -38,3 +38,22 @@ test('bcrypt creation and verification enforce the UTF-8 input limit', async () 
   assert.equal(await verifyLoginPassword(password, null), false);
   assert.equal(await verifyLoginPassword('wrong', hash), false);
 });
+
+import { classifyIdentity, allowDemoUserSwitch } from '../server/security/identity';
+
+test('platform identity requires both platform role and flag without tenant membership', () => {
+  assert.equal(classifyIdentity({ role: 'platform_admin', isPlatformStaff: true }), 'platform');
+  assert.equal(classifyIdentity({ role: 'platform_admin', isPlatformStaff: false }), 'invalid');
+  assert.equal(classifyIdentity({ role: 'owner', isPlatformStaff: true, tenantId: 'tenant-a' }), 'invalid');
+  assert.equal(classifyIdentity({ role: 'platform_support', isPlatformStaff: true, tenantId: 'tenant-a' }), 'invalid');
+  assert.equal(classifyIdentity({ role: 'owner', isPlatformStaff: false, tenantId: 'tenant-a' }), 'tenant');
+  assert.equal(classifyIdentity({ role: 'telecaller' }), 'invalid');
+});
+
+test('demo switching is explicitly development/test only, including managed preview', () => {
+  assert.equal(allowDemoUserSwitch({ NODE_ENV: 'development' }), true);
+  assert.equal(allowDemoUserSwitch({ NODE_ENV: 'test' }), true);
+  assert.equal(allowDemoUserSwitch({ NODE_ENV: 'production' }), false);
+  assert.equal(allowDemoUserSwitch({ NODE_ENV: 'production', K_SERVICE: 'ais-pre-demo' }), false);
+  assert.equal(allowDemoUserSwitch({}), false);
+});

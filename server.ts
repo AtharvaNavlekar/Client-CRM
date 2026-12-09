@@ -2,6 +2,7 @@ import { evaluateCompliance } from './server/compliance';
 import { generateOpaqueRefreshToken, hashToken } from './server/auth';
 import { rotateRefreshSession, revokeSessionFamily } from './server/services/sessionService';
 import { createAuthCsrfGuard } from './server/middleware/authCsrf';
+import { classifyIdentity, allowDemoUserSwitch } from './server/security/identity';
 import { db, closeDatabaseConnections } from './server/db/client';
 import { auditService } from './server/services/auditService';
 import { AuditEvents, AuditOutcomes } from './server/constants/auditEvents';
@@ -482,10 +483,11 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     }
 
     // Verify tenant exists and is active/trial (unless global platform staff)
-    const isPlatformUser = Boolean(
-      user.isPlatformStaff ||
-      ['platform_admin', 'platform_support', 'platform_security'].includes(user.role)
-    );
+    const identity = classifyIdentity(user);
+    if (identity === 'invalid') {
+      return res.status(403).json({ error: 'Account identity configuration is invalid', code: 'INVALID_IDENTITY' });
+    }
+    const isPlatformUser = identity === 'platform';
     if (!isPlatformUser) {
       if (!user.tenantId) {
         return res.status(403).json({
@@ -676,6 +678,9 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   // Switch user (Privilege Escalation Protected: Owner / CTO within same tenant only)
   targetApp.post('/api/auth/switch-user', rateLimiters.sensitiveAdmin, async (req, res) => {
+    if (!allowDemoUserSwitch()) {
+      return res.status(403).json({ error: 'Demo account switching is disabled', code: 'DEMO_SWITCH_DISABLED' });
+    }
     const role = normalizeRoleName(String(req.user?.role || ''));
     if (role !== 'owner' && role !== 'cto') {
       return res.status(403).json({ error: 'Forbidden: Admin authorization required', code: 'FORBIDDEN' });
@@ -697,13 +702,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(404).json({ error: 'User not found in tenant' });
     }
     const targetUser = targetUsers[0];
-    if (targetUser.isPlatformStaff || ['platform_admin', 'platform_support', 'platform_security'].includes(targetUser.role)) {
+    if (classifyIdentity(targetUser) !== 'tenant' || !canDelegateTenantRole(role, normalizeRoleName(targetUser.role))) {
       return res.status(403).json({ error: 'Forbidden: Cannot switch to platform staff account.', code: 'FORBIDDEN' });
     }
 
-    // Create a dedicated persisted session bound to the target user and tenant
+    // Demo sessions are access-token-only, bounded by the access lifetime.
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    const expiresAt = new Date(now.getTime() + JWT_EXPIRY * 1000);
     const newSessionId = crypto.randomUUID();
     const rawRefreshToken = generateOpaqueRefreshToken();
     await db.insert(sessions).values({

@@ -1,6 +1,7 @@
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import { resolveAccessTokenExpiry, resolveSigningSecret } from './security/authConfig';
+import { classifyIdentity } from './security/identity';
 export { hashPassword, verifyPassword } from './security/passwords';
 import crypto from 'crypto';
 import { UserRole, RolePermission, User, Action } from '../src/types';
@@ -217,12 +218,13 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
       });
     }
 
-    const isPlatformStaff = Boolean(
-      user.isPlatformStaff ||
-      ['platform_admin', 'platform_support', 'platform_security'].includes(user.role)
-    );
+    const identity = classifyIdentity(user);
+    if (identity === 'invalid') {
+      return res.status(401).json({ error: 'Account identity configuration is invalid', code: 'INVALID_IDENTITY' });
+    }
+    const isPlatformStaff = identity === 'platform';
 
-    if (!isPlatformStaff && session.tenantId !== user.tenantId) {
+    if ((session.tenantId ?? null) !== (user.tenantId ?? null)) {
       return res.status(401).json({
         error: 'Session tenant binding mismatch.',
         code: 'INVALID_SESSION'
@@ -293,8 +295,7 @@ export const requireMetricsAuth: express.RequestHandler = async (req, res, next)
         if (sess && !sess.revokedAt && new Date(sess.expiresAt).getTime() > Date.now() && sess.userId === decoded.id) {
           // Privileges are current database state, never stale JWT role claims.
           const [user] = await db.select().from(users).where(eq(users.id, sess.userId)).limit(1);
-          if (user && user.isPlatformStaff === true && sess.tenantId === user.tenantId &&
-              ['platform_admin', 'platform_support', 'platform_security'].includes(user.role)) {
+          if (user && classifyIdentity(user) === 'platform' && sess.tenantId === user.tenantId) {
             return next();
           }
         }

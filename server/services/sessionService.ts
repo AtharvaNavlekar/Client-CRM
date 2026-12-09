@@ -4,6 +4,7 @@ import { db } from '../db/client';
 import { sessions, users, tenants } from '../db/schema';
 import { generateOpaqueRefreshToken, hashToken, signAccessToken } from '../auth';
 import type { UserRole } from '../../src/types';
+import { classifyIdentity } from '../security/identity';
 
 type SessionMetadata = { ip: string; userAgent?: string };
 type RotationResult =
@@ -41,7 +42,9 @@ export async function rotateRefreshSession(rawToken: string, metadata: SessionMe
     if (new Date(session.expiresAt).getTime() <= now.getTime()) {
       return { ok: false, code: 'TOKEN_EXPIRED' };
     }
-    const platformStaff = Boolean(user.isPlatformStaff || ['platform_admin', 'platform_support', 'platform_security'].includes(user.role));
+    const identity = classifyIdentity(user);
+    if (identity === 'invalid') return { ok: false, code: 'INVALID_TOKEN' };
+    const platformStaff = identity === 'platform';
     if (!platformStaff) {
       if (!user.tenantId) return { ok: false, code: 'TENANT_INACTIVE' };
       const [tenant] = await tx.select({ status: tenants.status }).from(tenants).where(eq(tenants.id, user.tenantId)).limit(1);
