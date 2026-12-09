@@ -560,6 +560,7 @@ async function main() {
         createdBy: apexOwner.user.id,
       });
       retryJobId = dbJob.id;
+      await jobRepository.updateJob(dbJob.id, { queueJobId: dbJob.id });
 
       const bullJob = await controlQueue!.add(
         'CONTROLLED_RETRY_EXHAUSTION_FIXTURE',
@@ -577,11 +578,12 @@ async function main() {
           },
         },
         {
+          jobId: dbJob.id,
           attempts: 2,
           backoff: { type: 'fixed', delay: 150 },
         }
       );
-      await jobRepository.updateJob(dbJob.id, { queueJobId: bullJob.id });
+      assert.equal(bullJob.id, dbJob.id);
 
       retryFinalJob = await pollJobViaHttp(retryJobId, apexOwner.token, ['FAILED', 'COMPLETED'], 15000);
       assert.strictEqual(retryFinalJob.status, 'FAILED', `Expected terminal FAILED after retries exhausted, got ${retryFinalJob.status}`);
@@ -592,6 +594,20 @@ async function main() {
     });
 
     // -----------------------------------------------------------------------
+    await record('R_BINDING', 'Mismatched queue envelope cannot mutate another durable job', async () => {
+      const victim = await jobRepository.createJob({ type: 'BULK_UPDATE_LEADS', tenantId: 'tenant-apex', createdBy: apexOwner.user.id });
+      await jobRepository.updateJob(victim.id, { queueJobId: victim.id });
+      const forged = await controlQueue!.add('BULK_UPDATE_LEADS', {
+        jobId: victim.id, tenantId: 'tenant-zenith', securityContext: { actorUserId: apexOwner.user.id, tenantId: 'tenant-zenith' }, leadIds: [], stage: 'Contacted'
+      }, { attempts: 1, jobId: crypto.randomUUID() });
+      const until = Date.now() + 10000;
+      while (Date.now() < until && await forged.getState() !== 'failed') await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(await forged.getState(), 'failed');
+      const unchanged = await jobRepository.getJobById(victim.id, 'tenant-apex');
+      assert.equal(unchanged?.status, 'QUEUED');
+      return 'Mismatched envelope rejected before durable job state changes';
+    });
+
     // R17: Failed and rejected jobs persist truthful outcomes
     // -----------------------------------------------------------------------
     await record('R17', 'Failed and rejected jobs persist truthful terminal outcomes', async () => {

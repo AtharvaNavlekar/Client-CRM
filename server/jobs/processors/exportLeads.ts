@@ -1,44 +1,31 @@
-import { Job } from 'bullmq';
+import { Job, UnrecoverableError } from 'bullmq';
 import { ExportLeadsPayload } from '../types';
 import { db } from '../../db/client';
 import { leads } from '../../db/schema';
-import { eq, and, sql } from 'drizzle-orm';
-import { can } from '../../policy';
-import { enforceTenantScope } from '../../tenantMiddleware';
+import { eq, and, inArray, sql } from 'drizzle-orm';
+import { can, getScope } from '../../policy';
 import { auditService } from '../../services/auditService';
+import { reloadJobActor } from '../authorization';
 
 export async function processExportLeads(job: Job<ExportLeadsPayload>) {
   const { tenantId, securityContext, format, jobId } = job.data;
-
-  // 1. Execution-time Authorization Re-check
-  if (!(await can(securityContext, 'leads:export'))) {
-    throw new Error('Authorization denied at execution time for EXPORT');
-  }
-
-  const tenantConditions = eq(leads.tenantId, tenantId!);
-
-  // 2. Perform the export query
-  const records = await db.query.leads.findMany({
-    where: tenantConditions
-  });
-
-  // Simulate file generation & upload
-  await new Promise(resolve => setTimeout(resolve, 1000));
-  const fileUrl = `https://storage.example.com/exports/${tenantId}/${jobId}.${format}`;
-
-  // 3. Log completion to Audit Service
+  const { context } = await reloadJobActor(tenantId, securityContext);
+  if (!(await can(context, 'leads:export'))) throw new UnrecoverableError('Authorization denied at execution time for EXPORT');
+  const scope = await getScope(context);
+  const conditions = [eq(leads.tenantId, tenantId)];
+  if (scope === 'SELF') conditions.push(eq(leads.assignedRepId, context.actorUserId));
+  else if (scope === 'TEAM' && context.actorTeamId) conditions.push(eq(leads.teamId, context.actorTeamId));
+  else if (scope === 'ALL_TEAMS' && context.actorManagesTeamIds?.length) conditions.push(inArray(leads.teamId, context.actorManagesTeamIds));
+  else if (!['COMPANY', 'SYSTEM'].includes(scope)) throw new UnrecoverableError('Export scope denied');
+  if (format !== 'csv' && format !== 'json') throw new UnrecoverableError('Invalid export format');
+  // Export delivery is not implemented. Do not load customer records or claim
+  // that an external storage URL contains a generated file.
+  const [row] = await db.select({ count: sql<number>`count(*)::int` }).from(leads).where(and(...conditions));
   await auditService.logNormal({
-    eventType: 'DATA_EXPORT_COMPLETED',
-    outcome: 'SUCCESS',
-    reason: `Background job exported ${records.length} leads in ${format} format`,
-    securityContext,
-    metadata: { jobId, actionType: 'EXPORT' }
+    eventType: 'DATA_EXPORT_COMPLETED', outcome: 'SUCCESS',
+    reason: 'Scoped export eligibility checked; no file generated',
+    securityContext: context,
+    metadata: { jobId, actionType: 'EXPORT', deliverySupported: false }
   });
-
-  // Return data goes into resultMetadata of the job
-  return {
-    success: true,
-    count: records.length,
-    fileUrl
-  };
+  return { success: true, count: row?.count ?? 0, deliverySupported: false, message: 'Scoped export eligibility checked; file delivery is not implemented.' };
 }

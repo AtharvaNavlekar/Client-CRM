@@ -1112,7 +1112,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     const isCreator = job.createdBy === req.securityContext!.actorUserId;
     const normRole = normalizeRoleName(String(req.securityContext!.actorRole || ''));
-    const isTenantAdmin = ['owner', 'cto', 'it'].includes(normRole);
+    const isTenantAdmin = ['owner', 'cto', 'it'].includes(normRole) && ['COMPANY', 'SYSTEM'].includes(await getScope(req.securityContext!)) && await can(req.securityContext!, 'leads:read');
 
     if (!isCreator && !isTenantAdmin) {
       return res.status(403).json({ error: 'Forbidden: Cannot view this job', code: 'FORBIDDEN' });
@@ -2130,7 +2130,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
         lead as any,
         channel === 'sms' ? 'SMS' : 'WhatsApp',
         req.securityContext!,
-        tenantId || lead.tenantId || 'tenant-apex'
+        tenantId
       );
 
       if (!compliance.allowed) {
@@ -2158,7 +2158,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     const newMsg = {
       id: `msg-${Date.now()}`,
-      tenantId: req.securityContext!.tenantId || null,
+      tenantId,
       leadId,
       repId: req.user!.id,
       teamId: req.user!.teamId || null,
@@ -2171,7 +2171,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     };
 
     await db.insert(schema.messages).values(newMsg);
-    await db.update(schema.leads).set({ lastContactDate: newMsg.timestamp }).where(eq(schema.leads.id, leadId));
+    await db.update(schema.leads).set({ lastContactDate: newMsg.timestamp }).where(and(eq(schema.leads.id, leadId), eq(schema.leads.tenantId, tenantId)));
     adapterLogAudit(req, 'MESSAGE_SENT', `Sent ${newMsg.channel} message to ${leadId}`, req.user, getClientIp(req));
     res.json(newMsg);
   });

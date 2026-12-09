@@ -66,7 +66,7 @@ export async function enqueueJob<T extends JobPayload>(
   const createdBy = securityContext.actorUserId;
   const actingAsUserId = securityContext.actingAsUserId;
 
-  if (!tenantId) {
+  if (!tenantId || !createdBy || securityContext.isPlatformStaff || securityContext.impersonating || securityContext.mfaSetupOnly) {
     throw new AppError('NO_TENANT_SCOPE', 403, 'Cannot enqueue job without a valid tenant context.');
   }
 
@@ -95,13 +95,9 @@ export async function enqueueJob<T extends JobPayload>(
   } as unknown as T;
 
   try {
-    // 2. Add to Redis via BullMQ
-    const bullJob = await queue.add(type, fullPayload, options);
-
-    // 3. Update PostgreSQL record with the BullMQ generated job ID
-    await jobRepository.updateJob(dbJob.id, {
-      queueJobId: bullJob.id
-    });
+    // Persist the queue binding before the worker can receive the envelope.
+    await jobRepository.updateJob(dbJob.id, { queueJobId: dbJob.id });
+    await queue.add(type, fullPayload, { ...options, jobId: dbJob.id });
 
     return dbJob;
   } catch (err: any) {

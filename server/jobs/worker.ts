@@ -7,6 +7,7 @@ dotenv.config();
 
 import { createBullMQWorkerConnection } from '../infrastructure/redis';
 import { jobRepository } from '../repositories/jobRepository';
+import { boundJob } from './authorization';
 import { JobType, JobPayload } from './types';
 import { CRM_QUEUE_NAME } from './queue';
 import { processExportLeads } from './processors/exportLeads';
@@ -124,7 +125,9 @@ async function startWorker(): Promise<void> {
     CRM_QUEUE_NAME,
     async (job: Job<JobPayload>) => {
       logger.info(`Processing job ${job.id} of type ${job.name}`, { jobId: job.id, jobType: job.name });
-      const jobId = job.data.jobId;
+      const jobId = job.data?.jobId;
+      const bound = await boundJob(jobId, job.id, job.name, job.data?.tenantId, job.data?.securityContext?.actorUserId);
+      if (!bound || !['QUEUED', 'RUNNING', 'RETRYING'].includes(bound.status)) throw new UnrecoverableError('Invalid durable job binding or terminal job state');
       const startTime = Date.now();
 
       try {
@@ -217,6 +220,9 @@ async function startWorker(): Promise<void> {
     });
 
     if (!job?.data?.jobId) return;
+    // Ignore unbound envelopes even in the terminal failure event handler.
+    const bound = await boundJob(job.data.jobId, job.id, job.name, job.data.tenantId, job.data.securityContext?.actorUserId).catch(() => undefined);
+    if (!bound || bound.status === 'COMPLETED' || bound.status === 'CANCELLED') return;
     const maxAttempts = job.opts?.attempts || 1;
     const isUnrecoverable =
       err instanceof UnrecoverableError || err?.name === 'UnrecoverableError';

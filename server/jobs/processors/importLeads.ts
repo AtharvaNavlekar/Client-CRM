@@ -1,3 +1,4 @@
+import { reloadJobActor } from '../authorization';
 import { Job, UnrecoverableError } from 'bullmq';
 import { eq, and } from 'drizzle-orm';
 import crypto from 'crypto';
@@ -51,35 +52,7 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
     throw new UnrecoverableError('Import payload must include a non-empty leads array.');
   }
 
-  // 1. Reload tenant status and actor user from DB at execution time (never trust stale queued permissions)
-  const [tenantRow] = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-  if (!tenantRow || (tenantRow.status !== 'active' && tenantRow.status !== 'trial')) {
-    throw new UnrecoverableError('Tenant organization is inactive or not found.');
-  }
-
-  const [actorUser] = await db.select().from(users).where(eq(users.id, securityContext.actorUserId)).limit(1);
-  if (!actorUser) {
-    throw new UnrecoverableError('Actor user no longer exists.');
-  }
-
-  const isPlatformStaff = Boolean(
-    actorUser.isPlatformStaff ||
-    ['platform_admin', 'platform_support', 'platform_security'].includes(actorUser.role)
-  );
-  if (!isPlatformStaff && actorUser.tenantId !== tenantId) {
-    throw new UnrecoverableError('Actor user does not belong to target tenant.');
-  }
-
-  const freshContext: SecurityContext = {
-    ...securityContext,
-    actorUserId: actorUser.id,
-    actorRole: actorUser.role,
-    actorTenantId: actorUser.tenantId || undefined,
-    actorTeamId: actorUser.teamId || undefined,
-    actorManagesTeamIds: (actorUser.managesTeamIds as string[] | null) || undefined,
-    isPlatformStaff,
-    tenantId,
-  };
+  const { actor: actorUser, context: freshContext } = await reloadJobActor(tenantId, securityContext);
 
   if (!(await can(freshContext, 'leads:create')) || !(await can(freshContext, 'leads:import'))) {
     throw new UnrecoverableError('Authorization denied at execution time for lead import.');
