@@ -105,6 +105,10 @@ See [tenant isolation acceptance](TENANT-ISOLATION.md). Migration 0004 validates
 
 Migration 0005 adds transaction-scoped RLS and historical composite references. Business routes and processors share a scoped transaction, with post-commit queue publication and rechecked live actor/session. Strict production requires separated restricted database logins and external migrations. See TENANT-ISOLATION.md. CI pending; no production changes applied.
 
+## API boundary hardening increment
+
+Exact CORS origin allowlist, strict production CSP (no inline/eval scripts, no external connections), bounded iterative JSON validation, scalar query filters, safe malformed/oversized-body errors, typed numeric and compliance fields, outbound-only user messaging, strict inline audio base64/container signature/size validation, sanitized transcription errors, and browser API path/redirect rejection. Managed preview is explicitly separate from strict production; review actual browser CSP compatibility. Audio validation is container identification, not full media parsing or malware scanning; no arbitrary URL ingestion added. General upload/storage functionality and actual provider sending are not implemented by this batch. Existing CSV delivery, provider timeout/cost controls, complete route-by-route schema coverage, and browser E2E remain open. CI pending.
+
 ## Per-change and release gate
 
 Each PR: read AGENTS.md; map affected controls; inspect dependency impact; preserve existing tests; test positive/negative paths; run bun run lint, bun run build and relevant tests; record CI links/counts and unverified controls. No unresolved critical/high security finding may be shipped. Full release review includes secret/history scanning, dependency/SAST, auth/tenant checks, applicable replay/DoS/input checks, deployment configuration, logs/alerts, restore drill, rollback and independent review appropriate to risk. See [release checklist](RELEASE-CHECKLIST.md). Do not deploy without owner approval.

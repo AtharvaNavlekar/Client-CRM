@@ -131,7 +131,9 @@ function refreshSession(): Promise<string | null> {
 }
 
 export async function authFetch(url: string, options: RequestInit = {}): Promise<Response> {
-  if (!url.startsWith('/api/') || url.startsWith('//') || url.includes('\\\\')) {
+  const path = url.split('?')[0];
+  // URL normalization must not escape the API prefix or change origin.
+  if (!path.startsWith('/api/') || /[\\\x00-\x20#]/.test(path) || /%(?:2e|2f|5c|25|00)/i.test(path) || path.split('/').some(part => part === '.' || part === '..') || url.includes('#')) {
     throw new ApiError('Only same-origin API paths are permitted', 400);
   }
   // If application is in SECURITY_LOCKED state, block outgoing CRM API calls
@@ -160,6 +162,7 @@ export async function authFetch(url: string, options: RequestInit = {}): Promise
   let response = await fetch(url, {
     ...options,
     credentials: 'include',
+    redirect: 'error',
     headers
   });
 
@@ -175,7 +178,7 @@ export async function authFetch(url: string, options: RequestInit = {}): Promise
     const refreshed = latest.token && latest.token !== token ? latest.token : await refreshSession();
     if (refreshed && sessionSnapshot().generation === before.generation) {
       headers.set('Authorization', `Bearer ${refreshed}`);
-      response = await fetch(url, { ...options, credentials: 'include', headers });
+      response = await fetch(url, { ...options, credentials: 'include', redirect: 'error', headers });
     } else {
       if (!sessionSnapshot().token) notifyUnauthorized();
       throw new ApiError('Session expired or authentication context changed', 401);

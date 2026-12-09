@@ -1,3 +1,5 @@
+import { validateApiEnvelope, validateCompliancePatch, validateLeadComplianceFields, validateAudioPayload, isBoundedNumber } from './server/security/requestValidation';
+import { browserPolicy } from './server/security/browserPolicy';
 import { evaluateCompliance } from './server/compliance';
 import { generateOpaqueRefreshToken, hashToken } from './server/auth';
 import { rotateRefreshSession, revokeSessionFamily } from './server/services/sessionService';
@@ -287,48 +289,13 @@ export async function configureApp(
     next();
   });
 
-  // 1. Network-Layer Hardening & Security Headers
-  targetApp.use(helmet({
-    contentSecurityPolicy: {
-      directives: {
-        defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'"],
-        styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
-        fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
-        imgSrc: ["'self'", "data:", "https:", "blob:"],
-        connectSrc: ["'self'", "https:", "ws:", "wss:"],
-        frameAncestors: ["'self'", "https://ai.studio", "https://*.google.com"]
-      }
-    }
-  }));
-
-  // Remove legacy X-Frame-Options to allow AI Studio iframe while CSP frame-ancestors protects modern browsers
-  targetApp.use((req, res, next) => {
-    res.removeHeader('X-Frame-Options');
-    next();
-  });
-
-  // Strict CORS configuration
-  const allowedOrigins = [
-    'http://localhost:3000',
-    'http://localhost:5173',
-    'http://127.0.0.1:3000',
-    'https://ai.studio'
-  ];
-
+  // Strict production CSP; managed preview is the only iframe exception.
+  const browser = browserPolicy();
+  targetApp.disable('x-powered-by');
+  targetApp.set('query parser', 'simple');
+  targetApp.use(helmet({ contentSecurityPolicy: { directives: browser.directives }, crossOriginEmbedderPolicy: false, frameguard: browser.strict ? { action: 'deny' } : false }));
   targetApp.use(cors({
-    origin: (origin, callback) => {
-      if (!origin) return callback(null, true);
-      const isAllowed = allowedOrigins.some(allowed => {
-        if (allowed === origin) return true;
-        if (origin.endsWith('.google.com') || origin.endsWith('.run.app')) return true;
-        return false;
-      });
-      if (isAllowed) {
-        return callback(null, true);
-      }
-      return callback(null, false);
-    },
+    origin: (origin, callback) => callback(null, !origin || browser.allowsOrigin(origin)),
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Idempotency-Key', 'X-Idempotency-Key'],
@@ -380,25 +347,7 @@ export async function configureApp(
   targetApp.use('/api/auth', createAuthCsrfGuard());
   targetApp.use(express.json({ limit: '5mb' }));
 
-  // Prototype Pollution Guard
-  targetApp.use((req, res, next) => {
-    if (req.body && typeof req.body === 'object') {
-      const cleanObject = (obj: any) => {
-        if (obj && typeof obj === 'object') {
-          delete obj.__proto__;
-          delete obj.constructor;
-          delete obj.prototype;
-          for (const key of Object.keys(obj)) {
-            if (obj[key] && typeof obj[key] === 'object') {
-              cleanObject(obj[key]);
-            }
-          }
-        }
-      };
-      cleanObject(req.body);
-    }
-    next();
-  });
+  targetApp.use('/api', validateApiEnvelope);
 
   // Mount Health & Metrics early (bypass typical middlewares)
   targetApp.use('/health', healthRouter);
@@ -1189,8 +1138,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     }
     if (value !== undefined && value !== null && value !== '') {
       const parsedVal = Number(value);
-      if (!Number.isFinite(parsedVal) || parsedVal < 0) {
-        return res.status(400).json({ error: 'Deal value must be a non-negative number', code: 'VALIDATION_ERROR' });
+      if (!isBoundedNumber(value, 1e12)) {
+        return res.status(400).json({ error: 'Deal value must be a bounded non-negative number', code: 'VALIDATION_ERROR' });
       }
     }
     let normalizedCallback: string | null = null;
@@ -1218,6 +1167,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       });
     }
 
+    validateLeadComplianceFields(req.body);
     // Validate pipeline stage against tenant-configured stages
     let resolvedStage: string;
     if (stage !== undefined && stage !== null && String(stage).trim() !== '') {
@@ -1357,7 +1307,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     let expectedVersion: number | undefined = undefined;
     if (version !== undefined) {
       const parsedVersion = Number(version);
-      if (!Number.isInteger(parsedVersion) || parsedVersion < 1) {
+      if (!isBoundedNumber(version, 2147483647, true) || parsedVersion < 1) {
         return res.status(400).json({ error: 'Invalid version number', code: 'VALIDATION_ERROR' });
       }
       expectedVersion = parsedVersion;
@@ -1379,6 +1329,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       });
     }
 
+    validateLeadComplianceFields(req.body);
     const updates: Record<string, any> = {
       updatedAt: new Date().toISOString()
     };
@@ -1436,8 +1387,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
         updates.value = 0;
       } else {
         const parsedVal = Number(req.body.value);
-        if (!Number.isFinite(parsedVal) || parsedVal < 0) {
-          return res.status(400).json({ error: 'Deal value must be a non-negative number', code: 'VALIDATION_ERROR' });
+        if (!isBoundedNumber(req.body.value, 1e12)) {
+          return res.status(400).json({ error: 'Deal value must be a bounded non-negative number', code: 'VALIDATION_ERROR' });
         }
         updates.value = parsedVal;
       }
@@ -1872,7 +1823,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     }
 
     const parsedDuration = duration === undefined || duration === null ? 0 : Number(duration);
-    if (!Number.isFinite(parsedDuration) || parsedDuration < 0 || parsedDuration > 86400) {
+    if (duration != null && !isBoundedNumber(duration, 86400)) {
       return res.status(400).json({ error: 'Call duration must be between 0 and 86400 seconds.', code: 'VALIDATION_ERROR' });
     }
 
@@ -2111,7 +2062,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
 
     const { leadId, text, channel, direction = 'outbound', overrideCompliance } = req.body;
-    if (!leadId || !text) return res.status(400).json({ error: 'Lead ID and text required' });
+    if (!validateText(leadId, 1, 200) || !validateText(text, 1, 2000) || (channel !== undefined && !['whatsapp', 'sms'].includes(channel)) || direction !== 'outbound' || (overrideCompliance !== undefined && typeof overrideCompliance !== 'boolean')) return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid message input; inbound replies require a verified ingestion path' });
 
     const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, leadId)).limit(1);
     if (!leads.length) return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
@@ -2158,7 +2109,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     }
 
     const newMsg = {
-      id: `msg-${Date.now()}`,
+      id: `msg-${crypto.randomUUID()}`,
       tenantId,
       leadId,
       repId: req.user!.id,
@@ -2233,6 +2184,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const { confirmed, ...updates } = req.body;
     const expectedVersion = updates.version;
     delete updates.version;
+    if (expectedVersion !== undefined && (typeof expectedVersion !== 'number' || !isBoundedNumber(expectedVersion, 2147483647, true) || expectedVersion < 1)) return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid compliance version' });
+    validateCompliancePatch(updates);
 
     try {
       const updated = await compliancePolicyRepository.upsert(tenantId, updates, req.user!.id, expectedVersion);
@@ -2560,8 +2513,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(401).json({ error: 'Unauthorized' });
     }
 
-    const cleanBase64 = audioBase64.replace(/^data:[^;]+;base64,/, '');
-    const audioMime = mimeType || 'audio/webm';
+    const { base64: cleanBase64, mime: audioMime } = validateAudioPayload(audioBase64, mimeType || 'audio/webm');
 
     try {
       const transcribedText = await aiService.transcribeAudio(
@@ -2577,9 +2529,9 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     } catch (err: any) {
       logger.error('Audio transcription endpoint error', err, { route: '/api/transcribe' }, req.securityContext);
       // aiService will throw if unauthorized, quota exceeded, or provider error.
-      const status = err.message.includes('Unauthorized') ? 403 : 500;
+      const status = typeof err?.message === 'string' && err.message.includes('Unauthorized') ? 403 : 503;
       res.status(status).json({
-        error: err.message || 'Failed to transcribe audio',
+        error: status === 403 ? 'AI access denied' : 'Transcription unavailable',
         code: status === 403 ? 'FORBIDDEN' : 'TRANSCRIPTION_FAILED'
       });
     }

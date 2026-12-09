@@ -1,0 +1,52 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { validateJsonEnvelope, validateAudioPayload, validateCompliancePatch, validateLeadComplianceFields, isBoundedNumber } from '../server/security/requestValidation';
+import { browserPolicy } from '../server/security/browserPolicy';
+import { authFetch } from '../src/services/api';
+
+test('bounded request envelope rejects pollution, depth, width, invalid text and root arrays', () => {
+  assert.throws(() => validateJsonEnvelope(JSON.parse('{"nested":{"__proto__":{"x":1}}}')));
+  assert.throws(() => validateJsonEnvelope(JSON.parse('{"constructor":{}}')));
+  let deep: any = {}; for (let i = 0; i < 30; i++) deep = { child: deep };
+  assert.throws(() => validateJsonEnvelope(deep));
+  assert.throws(() => validateJsonEnvelope({ list: Array(50001).fill(0) }));
+  assert.throws(() => validateJsonEnvelope({ name: 'bad\0text' }));
+  assert.throws(() => validateJsonEnvelope([]));
+  validateJsonEnvelope({ leads: [{ name: 'Synthetic', notes: '<literal text>' }] });
+});
+test('typed validation rejects coercion, invalid compliance policy, malformed preferences and spoofed audio', () => {
+  for (const value of [true, [], {}, Infinity, -1, '1e99']) assert.equal(isBoundedNumber(value, 100), false);
+  assert.equal(isBoundedNumber('12.5', 100), true);
+  for (const value of [{ callCapDays: 0 }, { smsCapMaxAttempts: -1 }, { quietHoursEnabled: 'false' }, { quietHoursStart: '25:00' }, { timezone: 'Invalid/Zone' }, { unknown: true }]) assert.throws(() => validateCompliancePatch(value));
+  validateCompliancePatch({ callCapDays: 7, timezone: 'Asia/Kolkata', quietHoursEnabled: true });
+  assert.throws(() => validateLeadComplianceFields({ preferences: { isOptedOut: 'false' } }));
+  assert.throws(() => validateLeadComplianceFields({ contactAttempts7d: { calls: -1 } }));
+  assert.throws(() => validateAudioPayload('aHR0cHM6Ly9leGFtcGxlLmNvbQ==', 'audio/webm'));
+  assert.throws(() => validateAudioPayload('abcd', 'text/html'));
+  const valid = Buffer.from('1a45dfa300000000', 'hex').toString('base64');
+  assert.equal(validateAudioPayload(valid, 'audio/webm').base64, valid);
+});
+test('production CORS/CSP require exact origins and prohibit inline scripts', () => {
+  const policy = browserPolicy({ NODE_ENV: 'production', PUBLIC_APP_ORIGIN: 'https://crm.example.test' });
+  assert.equal(policy.allowsOrigin('https://crm.example.test'), true);
+  for (const origin of ['https://attacker.run.app','https://attacker.google.com','http://localhost:3000','null','https://crm.example.test.evil.test']) assert.equal(policy.allowsOrigin(origin), false);
+  assert.deepEqual(policy.directives.scriptSrc, ["'self'"]);
+  assert.deepEqual(policy.directives.frameAncestors, ["'none'"]);
+  assert.throws(() => browserPolicy({ NODE_ENV: 'production', PUBLIC_APP_ORIGIN: 'http://crm.example.test' }));
+});
+test('browser bearer requests reject traversal and absolute destinations before fetch', async () => {
+  for (const url of ['/api/../other','/api/%2e%2e/other','/api/\\evil','/api/%5cfoo','https://example.test/api/leads','/api/leads#fragment']) await assert.rejects(authFetch(url));
+});
+test('live API rejects malformed JSON, duplicate query parameters and unsafe payloads', async () => {
+  const base = process.env.TEST_URL || 'http://127.0.0.1:3000';
+  const login = await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'rahul@telecrm.in', password: process.env.DIALPULSE_DEV_DEMO_PASSWORD || 'password123' }) });
+  assert.equal(login.status, 200);
+  const { token } = await login.json();
+  const request = (path: string, method: string, body?: string) => fetch(base + path, { method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body });
+  for (const body of ['[]','{"name":"Synthetic","nested":{"__proto__":{"x":1}}}','{"name":','{"name":"a","phone":"9999999999","value":true}']) assert.equal((await request('/api/leads', 'POST', body)).status, 400);
+  assert.equal((await request('/api/leads?stage=New&stage=Contacted','GET')).status, 400);
+  assert.equal((await request('/api/messages','POST',JSON.stringify({leadId:'lead-101',text:'Synthetic',direction:'inbound'}))).status, 400);
+  assert.equal((await request('/api/transcribe','POST',JSON.stringify({audioBase64:'abcd',mimeType:'text/html'}))).status, 400);
+  const oversized = await request('/api/leads','POST',JSON.stringify({notes:'x'.repeat(5*1024*1024)}));
+  assert.equal(oversized.status, 413);
+});
