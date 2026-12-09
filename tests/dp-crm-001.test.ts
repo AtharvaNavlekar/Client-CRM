@@ -537,6 +537,33 @@ async function main() {
     return 'Report aggregates and representative identities follow the verified actor scope';
   });
 
+  await record('S_TICKET_SCOPE', 'Support and compliance object access fails closed across tenant and owner boundaries', async () => {
+    const created = await apiReq('/api/tickets', { method: 'POST', token: apexRep.token, body: { subject: 'Synthetic scope regression', initialMessage: 'Synthetic only' } });
+    assert.equal(created.status, 200);
+    assert.equal(created.data.assignedRepId, apexRep.user.id);
+    const id = created.data.id;
+    for (const actor of [apexDelhiRep, zenithOwner, platformAdmin]) {
+      const list = await apiReq('/api/tickets', { token: actor.token });
+      assert.ok(list.status === 403 || (list.status === 200 && !list.data.some((t: any) => t.id === id)));
+      const reply = await apiReq('/api/tickets/' + id + '/replies', { method: 'POST', token: actor.token, body: { text: 'Must not be inserted' } });
+      assert.equal(reply.status, 403);
+      const update = await apiReq('/api/tickets/' + id, { method: 'PUT', token: actor.token, body: { status: 'Resolved' } });
+      assert.equal(update.status, 403);
+    }
+    const invalid = await apiReq('/api/tickets', { method: 'POST', token: apexRep.token, body: { subject: 'Invalid assignment', assignedRepId: zenithOwner.user.id } });
+    assert.equal(invalid.status, 403);
+    const crossLead = await apiReq('/api/tickets', { method: 'POST', token: zenithOwner.token, body: { subject: 'Invalid link', leadId: createdLeadId } });
+    assert.equal(crossLead.status, 403);
+    const check = await apiReq('/api/compliance/check?leadId=' + encodeURIComponent(createdLeadId), { token: zenithOwner.token });
+    assert.equal(check.status, 403);
+    const rules = await apiReq('/api/compliance/rules', { token: platformAdmin.token });
+    assert.equal(rules.status, 403);
+    const ownReply = await apiReq('/api/tickets/' + id + '/replies', { method: 'POST', token: apexRep.token, body: { text: 'Allowed reply' } });
+    assert.equal(ownReply.status, 200);
+    assert.equal(ownReply.data.replies.length, 2);
+    return 'Cross-tenant and out-of-scope support operations rejected; authorized reply succeeds';
+  });
+
   // F13: Real server restart persistence test (isolated child process + isolated PGLITE_DATA_DIR)
   await record('F13', 'End-to-end server restart persistence (custom fields, stages, leads, calls, activity)', async () => {
     const isolatedPort = 3199;

@@ -1,8 +1,8 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { ImpersonationSession, SecurityContext } from '../src/types';
 import { db as pgDb } from './db/client';
-import { impersonationSessions, tenants } from './db/schema';
-import { eq, and, gt } from 'drizzle-orm';
+import { tenants } from './db/schema';
+import { eq } from 'drizzle-orm';
 
 declare global {
   namespace Express {
@@ -44,30 +44,13 @@ export const enforceTenantScope: RequestHandler = async (req: Request, res: Resp
   const isPlatformStaff = req.securityContext.isPlatformStaff;
 
   if (isPlatformStaff) {
-    const activeSessions = await pgDb.select().from(impersonationSessions)
-      .where(
-        and(
-          eq(impersonationSessions.platformUserId, user.id),
-          eq(impersonationSessions.active, true),
-          gt(impersonationSessions.expiresAt, new Date().toISOString())
-        )
-      )
-      .limit(1);
-
-    const activeSession = activeSessions[0];
-
-    if (activeSession) {
-      req.securityContext.tenantId = activeSession.targetTenantId;
-      req.securityContext.impersonating = true;
-      req.securityContext.impersonationSessionId = activeSession.id;
-      req.securityContext.actingAsUserId = activeSession.targetUserId;
-
-      req.tenantId = activeSession.targetTenantId;
-      req.impersonationSession = activeSession;
-    } else {
-      req.securityContext.tenantId = undefined;
-      req.tenantId = undefined;
-    }
+    // Legacy impersonation rows are not bound to the authenticated session.
+    // Initiation is disabled; never activate historical rows implicitly.
+    req.securityContext.tenantId = undefined;
+    req.securityContext.impersonating = false;
+    req.securityContext.impersonationSessionId = undefined;
+    req.tenantId = undefined;
+    req.impersonationSession = undefined;
   } else {
     if (!user.tenantId) {
       return res.status(403).json({

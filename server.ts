@@ -9,7 +9,7 @@ import { db, closeDatabaseConnections } from './server/db/client';
 import { auditService } from './server/services/auditService';
 import { AuditEvents, AuditOutcomes } from './server/constants/auditEvents';
 import { sessions, impersonationSessions } from './server/db/schema';
-import { eq, sql, and, desc, or, ilike, inArray } from 'drizzle-orm';
+import { eq, sql, and, desc, or, ilike, inArray, isNull } from 'drizzle-orm';
 import * as schema from './server/db/schema';
 import express from 'express';
 import 'express-async-errors';
@@ -436,6 +436,8 @@ export async function configureApp(
   targetApp.use('/api/reports', enforceImpersonationForRawData);
   targetApp.use('/api/settings', enforceImpersonationForRawData);
   targetApp.use('/api/jobs', enforceImpersonationForRawData);
+  targetApp.use('/api/compliance', enforceImpersonationForRawData);
+  targetApp.use('/api/users', enforceImpersonationForRawData);
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
   const list: Record<string, string> = Object.create(null);
@@ -799,10 +801,18 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
-    const tenantTeams = await db
-      .select()
-      .from(schema.teams)
-      .where(eq(schema.teams.tenantId, tenantId));
+    if (!(await can(req.securityContext!, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Team access denied' });
+    const scope = await getScope(req.securityContext!);
+    const context = req.securityContext!;
+    const conditions = [eq(schema.teams.tenantId, tenantId)];
+    if (scope === 'SELF' || scope === 'TEAM') {
+      if (!context.actorTeamId) return res.json([]);
+      conditions.push(eq(schema.teams.id, context.actorTeamId));
+    } else if (scope === 'ALL_TEAMS') {
+      if (!context.actorManagesTeamIds?.length) return res.json([]);
+      conditions.push(inArray(schema.teams.id, context.actorManagesTeamIds));
+    } else if (!['COMPANY', 'SYSTEM'].includes(scope)) return res.status(403).json({ code: 'FORBIDDEN', error: 'Team access denied' });
+    const tenantTeams = await db.select().from(schema.teams).where(and(...conditions));
     res.json(tenantTeams);
   });
 
@@ -1775,6 +1785,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const requestedRepId = req.query.repId as string | undefined;
     const requestedLeadId = req.query.leadId as string | undefined;
 
+    if (!(await can(req.securityContext!, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Read access denied' });
     const scope = await getScope(req.securityContext!);
     if (scope === 'DENY') {
       return res.json([]);
@@ -1990,6 +2001,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     const requestedLeadId = req.query.leadId as string | undefined;
 
+    if (!(await can(req.securityContext!, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Read access denied' });
     const scope = await getScope(req.securityContext!);
     if (scope === 'DENY') return res.json([]);
 
@@ -2027,6 +2039,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
 
+    if (!(await can(req.securityContext!, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Read access denied' });
     const scope = await getScope(req.securityContext!);
     if (scope === 'DENY') {
       return res.json({ totalOutbound: 0, delivered: 0, queued: 0, retrying: 0, failed: 0, deliveryRate: 100 });
@@ -2164,48 +2177,32 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   });
 
   targetApp.post('/api/messages/simulate-reply', async (req, res) => {
-    const { leadId, text, customText } = req.body;
-    if (!leadId) return res.status(400).json({ error: 'Lead ID required' });
-
-    const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, leadId)).limit(1);
-    if (!leads.length) return res.status(404).json({ error: 'Lead not found' });
-    const lead = leads[0];
-
-    const tenantId = req.securityContext?.tenantId;
-    if (lead.tenantId && tenantId && lead.tenantId !== tenantId && !req.securityContext?.isPlatformStaff) {
-      return res.status(403).json({ error: 'Forbidden: Lead belongs to another tenant', code: 'FORBIDDEN' });
-    }
-
-    const replyText = String(
-      text ||
-      customText ||
-      `Hi, thanks for sharing the details! Could you send the updated brochure and schedule a quick call tomorrow?`
-    ).trim();
-
-    const replyMsg = {
-      id: `msg-${Date.now()}`,
-      tenantId: req.securityContext?.tenantId || lead.tenantId,
-      leadId,
-      repId: lead.assignedRepId,
-      teamId: lead.teamId,
-      direction: 'inbound',
-      channel: 'whatsapp',
-      text: replyText,
-      timestamp: new Date().toISOString(),
-      status: 'delivered',
-      deliveryStatus: 'Delivered'
-    };
-
-    await db.insert(schema.messages).values(replyMsg as any);
-    await db.update(schema.leads).set({ lastContactDate: replyMsg.timestamp }).where(eq(schema.leads.id, leadId));
-    
-    adapterLogAudit(req, 'SIMULATE_REPLY', `Simulated inbound message from ${leadId}`, req.user, getClientIp(req));
+    // Synthetic inbound messages must never be represented as customer replies
+    // in production, including managed production previews.
+    if (!['development', 'test'].includes(process.env.NODE_ENV || '')) return res.status(403).json({ code: 'DEMO_DISABLED', error: 'Reply simulation is disabled' });
+    const context = req.securityContext!;
+    const tenantId = context.tenantId;
+    const { leadId, text, customText } = req.body ?? {};
+    if (!tenantId || context.isPlatformStaff) return res.status(403).json({ code: 'FORBIDDEN', error: 'Tenant access required' });
+    if (!validateText(leadId, 1, 200)) return res.status(400).json({ error: 'Invalid lead ID' });
+    const replyText = text ?? customText ?? 'Synthetic reply for development testing.';
+    if (!validateText(replyText, 1, 2000)) return res.status(400).json({ error: 'Invalid reply text' });
+    const [lead] = await db.select().from(schema.leads).where(and(eq(schema.leads.id, leadId), eq(schema.leads.tenantId, tenantId))).limit(1);
+    if (!lead || !(await can(context, 'leads:update', { tenantId, teamId: lead.teamId, ownerId: lead.assignedRepId }))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
+    const replyMsg = { id: crypto.randomUUID(), tenantId, leadId, repId: lead.assignedRepId, teamId: lead.teamId,
+      direction: 'inbound', channel: 'whatsapp', text: replyText.trim(), timestamp: new Date().toISOString(), status: 'delivered', deliveryStatus: 'Delivered' };
+    await db.transaction(async tx => {
+      await tx.insert(schema.messages).values(replyMsg);
+      await tx.update(schema.leads).set({ lastContactDate: replyMsg.timestamp }).where(and(eq(schema.leads.id, leadId), eq(schema.leads.tenantId, tenantId)));
+    });
+    adapterLogAudit(req, 'SIMULATE_REPLY', 'Synthetic inbound message created', req.user, getClientIp(req));
     res.json(replyMsg);
   });
 
   // 8. Compliance Rules & Verification APIs
   targetApp.get('/api/compliance/rules', async (req, res) => {
-    const tenantId = req.tenantId || req.securityContext?.tenantId || 'tenant-apex';
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId || req.securityContext?.isPlatformStaff) return res.status(403).json({ code: 'FORBIDDEN', error: 'Tenant access required' });
     const rules = await compliancePolicyRepository.getEffectivePolicy(tenantId);
     res.json(rules);
   });
@@ -2230,7 +2227,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       });
     }
 
-    const tenantId = req.tenantId || req.securityContext?.tenantId || 'tenant-apex';
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId || req.securityContext?.isPlatformStaff) return res.status(403).json({ code: 'FORBIDDEN', error: 'Tenant access required' });
     const { confirmed, ...updates } = req.body;
     const expectedVersion = updates.version;
     delete updates.version;
@@ -2257,172 +2255,137 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   });
 
   targetApp.get('/api/compliance/check', async (req, res) => {
+    const context = req.securityContext!;
+    const tenantId = context.tenantId;
+    if (!tenantId || context.isPlatformStaff || !(await can(context, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Tenant access denied' });
     const { entityType, entityId, leadId, channel } = req.query;
-    const resolvedType = entityType ? String(entityType) : (leadId ? 'lead' : '');
-    const resolvedId = entityId ? String(entityId) : (leadId ? String(leadId) : '');
-    const resolvedChannel: 'Call' | 'WhatsApp' | 'SMS' =
-      channel === 'WhatsApp' || channel === 'SMS' || channel === 'Call' ? channel : 'Call';
-
-    if (!resolvedType || !resolvedId) {
-      return res.status(400).json({ error: 'Missing parameters' });
+    const type = entityType ?? (leadId ? 'lead' : undefined);
+    const id = entityId ?? leadId;
+    if ((type !== 'lead' && type !== 'call') || typeof id !== 'string' || !validateText(id, 1, 200) ||
+        (channel !== undefined && !['Call', 'WhatsApp', 'SMS'].includes(String(channel))) || Array.isArray(channel)) return res.status(400).json({ error: 'Invalid compliance check parameters' });
+    const resolvedChannel = (channel ?? 'Call') as 'Call' | 'WhatsApp' | 'SMS';
+    let targetLeadId = id;
+    if (type === 'call') {
+      const [call] = await db.select().from(schema.calls).where(and(eq(schema.calls.id, id), eq(schema.calls.tenantId, tenantId))).limit(1);
+      if (!call || !(await can(context, 'calls:read', { tenantId, teamId: call.teamId, ownerId: call.repId }))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Entity access denied' });
+      targetLeadId = call.leadId;
     }
-
-    let dataObj = null;
-    if (resolvedType === 'call') {
-      const calls = await db.select().from(schema.calls).where(eq(schema.calls.id, resolvedId)).limit(1);
-      dataObj = calls[0];
-    } else if (resolvedType === 'lead') {
-      const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, resolvedId)).limit(1);
-      dataObj = leads[0];
-    }
-
-    if (!dataObj) return res.status(404).json({ error: 'Entity not found' });
-
-    const tenantId = req.securityContext?.tenantId;
-    if ((dataObj as any).tenantId && tenantId && (dataObj as any).tenantId !== tenantId && !req.securityContext?.isPlatformStaff) {
-      return res.status(403).json({ error: 'Forbidden', code: 'FORBIDDEN' });
-    }
-
-    let evaluation;
-    if (resolvedType === 'lead') {
-      evaluation = await complianceService.checkLeadCompliance(
-        dataObj as Lead,
-        resolvedChannel,
-        req.securityContext!,
-        tenantId || (dataObj as any).tenantId || 'tenant-apex'
-      );
-    } else {
-      evaluation = { allowed: true, note: 'Compliance check bypassed for non-lead entity' };
-    }
-    res.json(evaluation);
+    const [lead] = await db.select().from(schema.leads).where(and(eq(schema.leads.id, targetLeadId), eq(schema.leads.tenantId, tenantId))).limit(1);
+    if (!lead || !(await can(context, 'leads:read', { tenantId, teamId: lead.teamId, ownerId: lead.assignedRepId }))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Entity access denied' });
+    res.json(await complianceService.checkLeadCompliance(lead as unknown as Lead, resolvedChannel, context, tenantId));
   });
 
-  // 9. Support Tickets APIs
+  // 9. Support tickets: tenant, assignee and linked lead must be visible.
+  async function ticketScope(req: express.Request, write = false) {
+    const context = req.securityContext!;
+    const tenantId = context.tenantId;
+    if (!tenantId || context.isPlatformStaff || context.impersonating || !(await can(context, write ? 'leads:update' : 'leads:read'))) return null;
+    const scope = await getScope(context);
+    const conditions = [eq(schema.tickets.tenantId, tenantId)];
+    const leadConditions = [eq(schema.leads.tenantId, tenantId)];
+    const userConditions = [eq(schema.users.tenantId, tenantId)];
+    if (scope === 'SELF') {
+      leadConditions.push(eq(schema.leads.assignedRepId, context.actorUserId));
+      userConditions.push(eq(schema.users.id, context.actorUserId));
+    } else if (scope === 'TEAM' && context.actorTeamId) {
+      leadConditions.push(eq(schema.leads.teamId, context.actorTeamId));
+      userConditions.push(eq(schema.users.teamId, context.actorTeamId));
+    } else if (scope === 'ALL_TEAMS' && context.actorManagesTeamIds?.length) {
+      leadConditions.push(inArray(schema.leads.teamId, context.actorManagesTeamIds));
+      userConditions.push(inArray(schema.users.teamId, context.actorManagesTeamIds));
+    } else if (!['COMPANY', 'SYSTEM'].includes(scope)) return null;
+    const visibleUsers = db.select({ id: schema.users.id }).from(schema.users).where(and(...userConditions));
+    const visibleLeads = db.select({ id: schema.leads.id }).from(schema.leads).where(and(...leadConditions));
+    const assigneeCondition = inArray(schema.tickets.assignedRepId, visibleUsers);
+    conditions.push(['COMPANY', 'SYSTEM'].includes(scope) ? or(isNull(schema.tickets.assignedRepId), assigneeCondition)! : assigneeCondition);
+    conditions.push(or(isNull(schema.tickets.leadId), inArray(schema.tickets.leadId, visibleLeads))!);
+    return { context, tenantId, conditions };
+  }
+  const ticketDenied = (res: express.Response) => res.status(403).json({ code: 'FORBIDDEN', error: 'Ticket access denied' });
+  async function validTicketAssignee(context: NonNullable<express.Request['securityContext']>, id: unknown) {
+    if (!validateText(id, 1, 200)) return false;
+    const [user] = await db.select().from(schema.users).where(and(eq(schema.users.id, id as string), eq(schema.users.tenantId, context.tenantId!))).limit(1);
+    if (!user || user.isPlatformStaff) return false;
+    if (user.id !== context.actorUserId && !(await can(context, 'leads:reassign'))) return false;
+    return canManageAssignee(context, user);
+  }
   targetApp.get('/api/tickets', async (req, res) => {
-    const tenantId = req.securityContext!.tenantId;
-    if (!tenantId && !req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Tenant context required' });
-    
-    const conditions = [];
-    if (tenantId) conditions.push(eq(schema.tickets.tenantId, tenantId));
-    
-    const ticketsData = await db.select().from(schema.tickets).where(conditions.length ? and(...conditions) : undefined).orderBy(desc(schema.tickets.createdDate)).limit(100);
-    
-    const ticketIds = ticketsData.map(t => t.id);
-    let repliesData: any[] = [];
-    if (ticketIds.length > 0) {
-      repliesData = await db.select().from(schema.ticketReplies).where(inArray(schema.ticketReplies.ticketId, ticketIds)).orderBy(schema.ticketReplies.timestamp);
-    }
-    
-    const ticketsWithReplies = ticketsData.map(t => ({
-      ...t,
-      replies: repliesData.filter(r => r.ticketId === t.id)
-    }));
-    
-    res.json(ticketsWithReplies);
+    const access = await ticketScope(req);
+    if (!access) return ticketDenied(res);
+    const rows = await db.select().from(schema.tickets).where(and(...access.conditions)).orderBy(desc(schema.tickets.createdDate)).limit(100);
+    const replies = rows.length ? await db.select().from(schema.ticketReplies).where(inArray(schema.ticketReplies.ticketId, rows.map(t => t.id))).orderBy(schema.ticketReplies.timestamp) : [];
+    res.json(rows.map(ticket => ({ ...ticket, replies: replies.filter(reply => reply.ticketId === ticket.id) })));
   });
 
   targetApp.post('/api/tickets', async (req, res) => {
-    const { subject, priority, leadId, initialMessage, assignedRepId } = req.body;
-    if (!subject || !validateText(subject, 1, 200)) return res.status(400).json({ error: 'Invalid ticket subject' });
-
-    const now = new Date();
-    const slaDue = new Date(now.getTime() + 4 * 3600 * 1000);
-    let leadName;
+    const access = await ticketScope(req, true);
+    if (!access) return ticketDenied(res);
+    const { subject, priority = 'Medium', leadId, initialMessage, assignedRepId } = req.body ?? {};
+    if (!validateText(subject, 1, 200) || !['Low', 'Medium', 'High'].includes(priority) ||
+        (leadId != null && !validateText(leadId, 1, 200)) ||
+        (initialMessage != null && initialMessage !== '' && !validateText(initialMessage, 1, 2000))) return res.status(400).json({ error: 'Invalid ticket input' });
+    const assignee = assignedRepId ?? access.context.actorUserId;
+    if (!(await validTicketAssignee(access.context, assignee))) return ticketDenied(res);
+    let leadName: string | null = null;
     if (leadId) {
-       const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, leadId)).limit(1);
-       if (leads.length) leadName = leads[0].name;
+      const [lead] = await db.select().from(schema.leads).where(and(eq(schema.leads.id, leadId), eq(schema.leads.tenantId, access.tenantId))).limit(1);
+      if (!lead || !(await can(access.context, 'leads:read', { tenantId: access.tenantId, teamId: lead.teamId, ownerId: lead.assignedRepId }))) return ticketDenied(res);
+      leadName = lead.name;
     }
-
-    const newTicket = {
-      id: `tkt-${Date.now()}`,
-      tenantId: req.securityContext!.tenantId || null,
-      subject: subject.trim(),
-      status: 'Open',
-      createdDate: now.toISOString(),
-      slaDueTime: slaDue.toISOString(),
-      priority: priority || 'Medium',
-      leadId: leadId || null,
-      leadName: leadName || null,
-      assignedRepId: assignedRepId || null,
-    };
-
-    await db.insert(schema.tickets).values(newTicket);
-
-    const replies = [];
-    if (initialMessage) {
-      const reply = {
-        id: `rep-${Date.now()}`,
-        ticketId: newTicket.id,
-        sender: req.user!.name,
-        senderRole: req.user!.role,
-        text: initialMessage.trim(),
-        timestamp: new Date().toISOString()
-      };
-      await db.insert(schema.ticketReplies).values(reply);
-      replies.push(reply);
-    }
-
-    adapterLogAudit(req, 'TICKET_CREATED', `Ticket opened: "${newTicket.subject}"`, req.user, getClientIp(req));
-    res.json({ ...newTicket, replies });
+    const now = new Date();
+    const ticket = { id: crypto.randomUUID(), tenantId: access.tenantId, subject: subject.trim(), status: 'Open',
+      createdDate: now.toISOString(), slaDueTime: new Date(now.getTime() + 4 * 3600000).toISOString(), priority,
+      leadId: leadId ?? null, leadName, assignedRepId: assignee };
+    const replies = await db.transaction(async tx => {
+      await tx.insert(schema.tickets).values(ticket);
+      if (!initialMessage) return [];
+      const reply = { id: crypto.randomUUID(), ticketId: ticket.id, sender: req.user!.name, senderRole: req.user!.role, text: initialMessage.trim(), timestamp: now.toISOString() };
+      await tx.insert(schema.ticketReplies).values(reply);
+      return [reply];
+    });
+    adapterLogAudit(req, 'TICKET_CREATED', 'Support ticket opened', req.user, getClientIp(req));
+    res.json({ ...ticket, replies });
   });
 
   targetApp.post('/api/tickets/:id/replies', async (req, res) => {
+    const access = await ticketScope(req, true);
+    if (!access) return ticketDenied(res);
     const { id } = req.params;
-    const { text, updateStatus } = req.body;
-    if (!text) return res.status(400).json({ error: 'Invalid reply text' });
-
-    const ticketsData = await db.select().from(schema.tickets).where(eq(schema.tickets.id, id)).limit(1);
-    if (!ticketsData.length) return res.status(404).json({ error: 'Ticket not found' });
-    const ticket = ticketsData[0];
-
-    const reply = {
-      id: `rep-${Date.now()}`,
-      ticketId: id,
-      sender: req.user!.name,
-      senderRole: req.user!.role,
-      text: text.trim(),
-      timestamp: new Date().toISOString()
-    };
-    await db.insert(schema.ticketReplies).values(reply);
-
-    let newStatus = ticket.status;
-    if (updateStatus && ['Open', 'In Progress', 'Resolved'].includes(updateStatus)) {
-      newStatus = updateStatus;
-    } else if (ticket.status === 'Open') {
-      newStatus = 'In Progress';
-    }
-
-    if (newStatus !== ticket.status) {
-      await db.update(schema.tickets).set({ status: newStatus }).where(eq(schema.tickets.id, id));
-      ticket.status = newStatus;
-    }
-
-    const repliesData = await db.select().from(schema.ticketReplies).where(eq(schema.ticketReplies.ticketId, id)).orderBy(schema.ticketReplies.timestamp);
-    
-    adapterLogAudit(req, 'TICKET_REPLY', `Reply added to ticket #${id}`, req.user, getClientIp(req));
-    res.json({ ...ticket, replies: repliesData });
+    const { text, updateStatus } = req.body ?? {};
+    if (!validateText(text, 1, 2000) || (updateStatus !== undefined && !['Open', 'In Progress', 'Resolved'].includes(updateStatus))) return res.status(400).json({ error: 'Invalid reply input' });
+    const result = await db.transaction(async tx => {
+      const [ticket] = await tx.select().from(schema.tickets).where(and(eq(schema.tickets.id, id), ...access.conditions)).for('update');
+      if (!ticket) return null;
+      await tx.insert(schema.ticketReplies).values({ id: crypto.randomUUID(), ticketId: id, sender: req.user!.name, senderRole: req.user!.role, text: text.trim(), timestamp: new Date().toISOString() });
+      const status = updateStatus ?? (ticket.status === 'Open' ? 'In Progress' : ticket.status);
+      await tx.update(schema.tickets).set({ status }).where(and(eq(schema.tickets.id, id), eq(schema.tickets.tenantId, access.tenantId)));
+      const replies = await tx.select().from(schema.ticketReplies).where(eq(schema.ticketReplies.ticketId, id)).orderBy(schema.ticketReplies.timestamp);
+      return { ...ticket, status, replies };
+    });
+    if (!result) return ticketDenied(res);
+    adapterLogAudit(req, 'TICKET_REPLY', 'Support ticket reply added', req.user, getClientIp(req));
+    res.json(result);
   });
 
   targetApp.put('/api/tickets/:id', async (req, res) => {
+    const access = await ticketScope(req, true);
+    if (!access) return ticketDenied(res);
     const { id } = req.params;
-    const ticketsData = await db.select().from(schema.tickets).where(eq(schema.tickets.id, id)).limit(1);
-    if (!ticketsData.length) return res.status(404).json({ error: 'Ticket not found' });
-    const ticket = ticketsData[0];
-
-    const { status, priority, assignedRepId } = req.body;
-    const updates: any = {};
-    if (status) updates.status = status;
-    if (priority) updates.priority = priority;
-    if (assignedRepId !== undefined) updates.assignedRepId = assignedRepId || null;
-
-    if (Object.keys(updates).length > 0) {
-      await db.update(schema.tickets).set(updates).where(eq(schema.tickets.id, id));
-    }
-
-    const repliesData = await db.select().from(schema.ticketReplies).where(eq(schema.ticketReplies.ticketId, id)).orderBy(schema.ticketReplies.timestamp);
-
-    adapterLogAudit(req, 'TICKET_UPDATED', `Ticket #${id} updated`, req.user, getClientIp(req));
-    res.json({ ...ticket, ...updates, replies: repliesData });
+    const { status, priority, assignedRepId } = req.body ?? {};
+    if ((status !== undefined && !['Open', 'In Progress', 'Resolved'].includes(status)) ||
+        (priority !== undefined && !['Low', 'Medium', 'High'].includes(priority))) return res.status(400).json({ error: 'Invalid ticket input' });
+    if (assignedRepId !== undefined && (!(await can(access.context, 'leads:reassign')) || !(await validTicketAssignee(access.context, assignedRepId)))) return ticketDenied(res);
+    const updates = { ...(status !== undefined ? { status } : {}), ...(priority !== undefined ? { priority } : {}), ...(assignedRepId !== undefined ? { assignedRepId } : {}) };
+    const result = await db.transaction(async tx => {
+      const [ticket] = await tx.select().from(schema.tickets).where(and(eq(schema.tickets.id, id), ...access.conditions)).for('update');
+      if (!ticket) return null;
+      if (Object.keys(updates).length) await tx.update(schema.tickets).set(updates).where(and(eq(schema.tickets.id, id), eq(schema.tickets.tenantId, access.tenantId)));
+      const replies = await tx.select().from(schema.ticketReplies).where(eq(schema.ticketReplies.ticketId, id)).orderBy(schema.ticketReplies.timestamp);
+      return { ...ticket, ...updates, replies };
+    });
+    if (!result) return ticketDenied(res);
+    adapterLogAudit(req, 'TICKET_UPDATED', 'Support ticket updated', req.user, getClientIp(req));
+    res.json(result);
   });
 
   // 10. Reports & Analytics (strictly tenant-scoped & awaited)
