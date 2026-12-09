@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto';
 import { sql } from 'drizzle-orm';
 import { logger } from '../../infrastructure/logger';
 import { validateAudioPayload } from '../../security/requestValidation';
+import { isAiStudioPreview, isStrictProductionRuntime } from '../../security/runtimeEnvironment';
 import { aiRequestCount, aiErrorCount, aiLatency } from '../../infrastructure/metrics';
 
 /**
@@ -45,6 +46,9 @@ export class AIService {
   ): Promise<string> {
     
     if (context.isPlatformStaff || context.impersonating || context.mfaSetupOnly || !context.tenantId) throw new Error('Unauthorized to use AI services');
+    // A managed preview can have an injected provider key even when startup
+    // configuration disables external AI. Never send preview audio.
+    if (isAiStudioPreview()) throw new Error('AI service unavailable in preview');
     validateAudioPayload(audioBase64, mimeType);
     // 1. Authorization (strictly enforced outside the AI model)
     if (!(await can(context, 'ai:use'))) {
@@ -63,7 +67,7 @@ export class AIService {
     }
 
     // Production is opt-in after data-processing review and provider budget setup.
-    if (process.env.NODE_ENV === 'production' && (this.isSimulated || process.env.ENABLE_EXTERNAL_AI !== 'true')) throw new Error('AI service unavailable');
+    if ((isStrictProductionRuntime() || process.env.NODE_ENV === 'production') && (this.isSimulated || process.env.ENABLE_EXTERNAL_AI !== 'true')) throw new Error('AI service unavailable');
     // 2. Quota Check
     await this.checkQuota(context.tenantId);
 

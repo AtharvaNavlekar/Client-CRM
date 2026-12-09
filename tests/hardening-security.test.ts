@@ -903,3 +903,32 @@ test('DP-SEC-001-C..H & H01 live API: auth, compliance, settings, backups, platf
     assert.equal(mainJs.status, 200);
   }
 });
+
+
+test('H03: managed preview never invokes an external AI provider, even with an injected client', async () => {
+  const saved = { K_SERVICE: process.env.K_SERVICE, NODE_ENV: process.env.NODE_ENV, ENABLE_EXTERNAL_AI: process.env.ENABLE_EXTERNAL_AI };
+  let calls = 0;
+  const provider: AIProvider = { async transcribeAudio() {
+    calls++;
+    return { text: 'synthetic result', estimatedTokens: 1, estimatedCost: 0 };
+  } };
+  const actor: SecurityContext = { requestId: 'preview-isolation-test', ipAddress: '127.0.0.1', actorUserId: 'synthetic-owner', actorRole: 'owner', isPlatformStaff: false, impersonating: false, tenantId: 'tenant-apex' };
+  const audio = Buffer.from('1a45dfa300000000', 'hex').toString('base64');
+  try {
+    for (const service of ['ais-dev-synthetic', 'ais-pre-synthetic']) {
+      process.env.K_SERVICE = service;
+      for (const nodeEnv of ['development', 'production']) {
+        process.env.NODE_ENV = nodeEnv;
+        for (const optIn of ['false', 'true']) {
+          process.env.ENABLE_EXTERNAL_AI = optIn;
+          await assert.rejects(new AIService(provider, true).transcribeAudio(actor, audio, 'audio/webm'), /AI service unavailable in preview/);
+        }
+      }
+    }
+    assert.equal(calls, 0);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+});
