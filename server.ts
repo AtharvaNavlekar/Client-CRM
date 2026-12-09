@@ -1,3 +1,4 @@
+import { normalizeImportedLead } from './src/utils/leadImport';
 import { bulkLeadUpdateError } from './server/jobs/types';
 import { validateApiEnvelope, validateCompliancePatch, validateLeadComplianceFields, validateLeadOptionalFields, validateAudioPayload, isBoundedNumber, isLeadRevisionTimestamp } from './server/security/requestValidation';
 import { browserPolicy } from './server/security/browserPolicy';
@@ -940,7 +941,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       .where(and(...conditions))
       .orderBy(desc(schema.leads.createdDate))
       .limit(200);
-    res.json(leads);
+    res.json(leads.map(normalizeImportedLead));
   }));
 
   // Data Export API (gated by EXPORT permission, approval workflow, rate limit, and duplicate job guard)
@@ -1045,7 +1046,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!(await can(req.securityContext!, 'leads:read', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
       return denyLeadAccess(req, res, id, 'VIEW_LEAD');
     }
-    res.json(lead);
+    res.json(normalizeImportedLead(lead));
   }));
 
   targetApp.get('/api/jobs/:id', tenantRoute(async (req, res) => {
@@ -1559,7 +1560,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return updated;
     });
 
-    res.json(updatedLead);
+    res.json(normalizeImportedLead(updatedLead));
   }));
 
   // Lead deletion gated by DELETE permission, tenant boundary, and transactional critical audit
@@ -1923,7 +1924,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     res.json({
       ...insertedCall,
       call: insertedCall,
-      lead: updatedLead
+      lead: normalizeImportedLead(updatedLead)
     });
   }));
 

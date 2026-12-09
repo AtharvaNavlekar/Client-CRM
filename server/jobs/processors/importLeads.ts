@@ -1,3 +1,5 @@
+import { importContactRestrictions, importPauseEnd, normalizeImportedLead } from '../../../src/utils/leadImport';
+import { isBoundedNumber, validateLeadComplianceFields, validateLeadOptionalFields } from '../../security/requestValidation';
 import { reloadJobActor } from '../authorization';
 import { Job, UnrecoverableError } from 'bullmq';
 import { eq, and } from 'drizzle-orm';
@@ -84,14 +86,16 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
     const item = rawLeads[i] as any;
 
     try {
-      if (!item || typeof item !== 'object') {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
         failedCount++;
         errors.push({ rowNumber, type: 'VALIDATION_ERROR', reason: 'Row is not a valid object.' });
         continue;
       }
 
+      validateLeadOptionalFields(item);
+      const restrictions = importContactRestrictions(item);
       const rawName = typeof item.name === 'string' ? item.name.trim() : '';
-      const rawPhone = item.phone !== undefined && item.phone !== null ? String(item.phone).trim() : '';
+      const rawPhone = typeof item.phone === 'string' || Number.isSafeInteger(item.phone) ? String(item.phone).trim() : '';
 
       if (!rawName || rawName.length > 100 || rawName.includes('\0')) {
         failedCount++;
@@ -112,9 +116,10 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
         continue;
       }
 
+      if (item.email != null && typeof item.email !== 'string') throw new Error('Invalid email type');
       let email: string | null = null;
       if (item.email !== undefined && item.email !== null && String(item.email).trim() !== '') {
-        if (!isValidEmail(String(item.email))) {
+        if (!isValidEmail(item.email)) {
           failedCount++;
           errors.push({ rowNumber, type: 'VALIDATION_ERROR', reason: 'Invalid email address format.' });
           continue;
@@ -131,20 +136,19 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
         errors.push({
           rowNumber,
           type: 'VALIDATION_ERROR',
-          reason: `Stage "${requestedStage}" is not configured for this tenant.`
+          reason: 'Stage is not configured for this tenant.'
         });
         continue;
       }
 
       let value = 0;
       if (item.value !== undefined && item.value !== null && item.value !== '') {
-        const parsedVal = Number(item.value);
-        if (!Number.isFinite(parsedVal) || parsedVal < 0) {
+        if (!isBoundedNumber(item.value, 1e12)) {
           failedCount++;
           errors.push({ rowNumber, type: 'VALIDATION_ERROR', reason: 'Deal value must be a non-negative number.' });
           continue;
         }
-        value = parsedVal;
+        value = Number(item.value);
       }
 
       let validatedCustomFields: Record<string, any> = {};
@@ -157,17 +161,15 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
         );
       }
 
-      const importedOptOut = item.isOptedOut === true || item.optedOut === true;
-      const importedPaused = item.isPaused30Days === true || item.paused === true;
-      const importedBlocked = typeof item.blockedReason === 'string' && item.blockedReason.trim()
-        ? item.blockedReason.trim().slice(0, 200)
-        : null;
-
-      const preferences: Record<string, any> = {};
-      if (importedOptOut) preferences.optedOut = true;
-      if (importedPaused) preferences.paused30Days = true;
-
       const nowIso = new Date().toISOString();
+      const { preferences: nested } = normalizeImportedLead({ preferences: item.preferences });
+      const preferences: Record<string, unknown> = { ...nested };
+      if (restrictions.isOptedOut) preferences.isOptedOut = true;
+      if (restrictions.isPaused30Days) {
+        preferences.isPaused30Days = true;
+        preferences.pausedUntil ??= importPauseEnd(nowIso);
+      }
+      validateLeadComplianceFields({ preferences });
       const newLead = {
         id: `ld-${crypto.randomUUID()}`,
         tenantId,
@@ -188,7 +190,7 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
         value,
         fatigueStatus: 'normal',
         contactAttempts7d: { calls: 0, whatsapp: 0, sms: 0 },
-        blockedReason: importedBlocked,
+        blockedReason: restrictions.blockedReason,
         preferences: Object.keys(preferences).length > 0 ? preferences : null,
         customFields: validatedCustomFields,
       };

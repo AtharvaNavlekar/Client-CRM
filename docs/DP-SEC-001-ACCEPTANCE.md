@@ -44,3 +44,7 @@ The prior development baseline at `23f84f0` passed all three mandatory jobs in [
 | GET /api/jobs/:id | Tenant-scoped job lookup followed by creator or authorized tenant administrator check. | R10–R12 |
 
 Controls covered here include SEC-01, SEC-02, SEC-08, SEC-14 and SEC-29. No migration or dependency change. This review covers the lead surface and jobs listed above. The anonymous inventory covers 61 directly declared protected method/path pairs. Review the remaining signed-in route families and their payload contracts separately, including auth/session, communications, tickets, compliance, configuration, reports, platform operations and mounted health/metrics. Independent review and operational release gates still apply.
+
+Lead access, revisions and job authorization at `9f30053` passed all three mandatory jobs in [run 48344846732](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48344846732).
+
+The CSV importer now preserves opt-out, pause and blocked-reason columns, including when quoted fields contain commas or newlines. New lead records use the same preference keys as contact enforcement. The lead API and contact checks also interpret restriction flags stored by previous import jobs. Duplicate rows retain the existing skip policy. Check the lead-import parser tests and the Redis import lifecycle test (R03–R06) for the new increment.

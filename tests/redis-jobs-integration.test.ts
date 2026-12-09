@@ -242,8 +242,8 @@ async function main() {
         headers: { 'Idempotency-Key': `imp-${crypto.randomUUID()}` },
         body: {
           leads: [
-            { name: '=HYPERLINK("http://evil.test","FormulaLead")', phone: importPhone1, source: 'CSV-CI', stage: 'New' },
-            { name: 'Second Valid NBFC Lead', phone: importPhone2, source: 'CSV-CI', stage: 'Contacted' },
+            { name: '=HYPERLINK("http://evil.test","FormulaLead")', phone: importPhone1, source: 'CSV-CI', stage: 'New', optedOut: true },
+            { name: 'Second Valid NBFC Lead', phone: importPhone2, source: 'CSV-CI', stage: 'Contacted', isPaused30Days: 'yes' },
             { name: 'Duplicate Normalized Phone', phone: importPhone1.replace(/\s+/g, ''), source: 'CSV-CI', stage: 'New' },
             { name: 'Bad Phone Row', phone: 'not-a-phone', source: 'CSV-CI', stage: 'New' },
           ],
@@ -276,6 +276,22 @@ async function main() {
       }
       const formulaLead = rows.find((r) => r.phone === importPhone1);
       assert.ok(formulaLead && formulaLead.name.startsWith("'="), `Expected CWE-1236 neutralization, got ${formulaLead?.name}`);
+      const paused = rows.find(row => row.phone === importPhone2)!;
+      assert.deepEqual(formulaLead.preferences, { isOptedOut: true });
+      assert.deepEqual(paused.preferences, { isPaused30Days: true, pausedUntil: new Date(Date.parse(paused.createdDate) + 30 * 86400000).toISOString() });
+      async function assertRestriction(id: string, expected: string) {
+        const response = await apiReq('/api/compliance/check?leadId=' + id, { token: apexOwner.token });
+        assert.equal(response.status, 200);
+        assert.equal(response.data.allowed, false);
+        assert.equal(response.data.code, expected);
+      }
+      await assertRestriction(formulaLead.id, 'LEAD_OPTED_OUT');
+      await assertRestriction(paused.id, 'PAUSED');
+      await db.update(schema.leads).set({ preferences: { optedOut: true } }).where(eq(schema.leads.id, formulaLead.id));
+      const legacy = await apiReq('/api/leads/' + formulaLead.id, { token: apexOwner.token });
+      assert.equal(legacy.status, 200);
+      assert.deepEqual(legacy.data.preferences, { isOptedOut: true });
+      await assertRestriction(formulaLead.id, 'LEAD_OPTED_OUT');
       return `Verified 2 imported leads in PostgreSQL; formula neutralized (${formulaLead.name.slice(0, 12)}...)`;
     });
 

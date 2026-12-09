@@ -1,3 +1,4 @@
+import { normalizeImportedLead } from '../src/utils/leadImport';
 import { Lead, ContactFrequencyRules, SecurityContext } from '../src/types';
 import { compliancePolicyRepository, SYSTEM_DEFAULT_POLICY } from './repositories/compliancePolicyRepository';
 
@@ -107,10 +108,10 @@ export interface ComplianceEvaluationInput {
 }
 
 export function evaluateCompliance(input: ComplianceEvaluationInput): ComplianceCheckResult {
-  const { lead, channel, policy, recentCallCount, recentMessageCount, recentSmsCount } = input;
+  const { channel, policy, recentCallCount, recentMessageCount, recentSmsCount } = input;
   const targetDate = input.timestamp || new Date();
 
-  if (!lead) {
+  if (!input.lead) {
     return {
       allowed: false,
       statusCode: 404,
@@ -119,6 +120,7 @@ export function evaluateCompliance(input: ComplianceEvaluationInput): Compliance
     };
   }
 
+  const lead = normalizeImportedLead(input.lead);
   const timezone = policy.timezone || 'Asia/Kolkata';
 
   // 1. Explicit Do-Not-Contact / Global Opt-Out Check

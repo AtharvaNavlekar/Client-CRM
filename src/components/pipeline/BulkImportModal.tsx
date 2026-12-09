@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { X, Upload, FileSpreadsheet, Download, Check, AlertCircle } from 'lucide-react';
 import { MaterialDropdown } from '../common/MaterialDropdown';
 import { Lead, User } from '../../types';
+import { csvContactRestrictions, parseLeadCsv } from '../../utils/leadImport';
 import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
 
 interface BulkImportModalProps {
@@ -19,7 +20,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
   const [csvText, setCsvText] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState('');
-  const [previewRows, setPreviewRows] = useState<any[]>([]);
+  const [csvRows, setCsvRows] = useState<string[][]>([]);
   const [headers, setHeaders] = useState<string[]>([]);
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<string | null>(null);
@@ -88,20 +89,23 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
 
   const parseCsv = (text: string) => {
     setError('');
-    const lines = text.trim().split(/\r?\n/).filter(line => line.trim().length > 0);
-    if (lines.length < 2) {
-      setError('CSV must contain at least a header row and 1 data row.');
+    let rawHeaders: string[], rows: string[][];
+    try {
+      [rawHeaders, ...rows] = parseLeadCsv(text);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid CSV.');
+      setHeaders([]);
+      setCsvRows([]);
       return;
     }
-
-    const rawHeaders = lines[0].split(',').map(h => h.trim().replace(/^["']|["']$/g, ''));
     setHeaders(rawHeaders);
+    setCsvRows(rows);
 
     // Auto-detect mappings
     const lowerHeaders = rawHeaders.map(h => h.toLowerCase());
     const findMatch = (keys: string[]) => {
       const idx = lowerHeaders.findIndex(h => keys.some(k => h.includes(k)));
-      return idx !== -1 ? rawHeaders[idx] : rawHeaders[0];
+      return idx !== -1 ? rawHeaders[idx] : '';
     };
 
     setNameCol(findMatch(['name', 'lead', 'customer', 'contact']));
@@ -110,18 +114,9 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
     setNotesCol(findMatch(['note', 'remark', 'requirement', 'desc']));
     setValueCol(findMatch(['val', 'amount', 'budget', 'price']));
 
-    // Parse up to 10 preview rows
-    const rows = lines.slice(1, 6).map(line => {
-      const values = line.split(',').map(v => v.trim().replace(/^["']|["']$/g, ''));
-      const rowObj: any = {};
-      rawHeaders.forEach((h, i) => {
-        rowObj[h] = values[i] || '';
-      });
-      return rowObj;
-    });
-
-    setPreviewRows(rows);
   };
+
+  const previewRows = csvRows.slice(0, 5).map(values => Object.fromEntries(headers.map((key, i) => [key, values[i]])));
 
   const handleExecuteImport = async () => {
     if (!csvText) {
@@ -129,39 +124,35 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
       return;
     }
 
-    const lines = csvText.trim().split(/\r?\n/).filter(l => l.trim().length > 0);
-    if (lines.length < 2) {
-      setError('CSV requires at least 1 lead row');
+    const nameIdx = headers.indexOf(nameCol);
+    const phoneIdx = headers.indexOf(phoneCol);
+    if (nameIdx < 0 || phoneIdx < 0 || nameIdx === phoneIdx) {
+      setError('Select separate name and phone columns.');
       return;
     }
-
-    const fileHeaders = lines[0].split(',').map(h => h.trim().replace(/^["']|["']$/g, ''));
-    const nameIdx = fileHeaders.indexOf(nameCol);
-    const phoneIdx = fileHeaders.indexOf(phoneCol);
-    const sourceIdx = fileHeaders.indexOf(sourceCol);
-    const notesIdx = fileHeaders.indexOf(notesCol);
-    const valueIdx = fileHeaders.indexOf(valueCol);
-
+    const sourceIdx = headers.indexOf(sourceCol);
+    const notesIdx = headers.indexOf(notesCol);
+    const valueIdx = headers.indexOf(valueCol);
     const leadsToImport: Partial<Lead>[] = [];
 
-    for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(',').map(c => c.trim().replace(/^["']|["']$/g, ''));
-      const name = nameIdx !== -1 ? cols[nameIdx] : `Lead #${i}`;
-      const phone = phoneIdx !== -1 ? cols[phoneIdx] : '';
-      const source = sourceIdx !== -1 ? cols[sourceIdx] : 'Manual';
-      const notes = notesIdx !== -1 ? cols[notesIdx] : '';
-      const value = valueIdx !== -1 ? Number(cols[valueIdx]) || 500000 : 500000;
-
-      if (name || phone) {
+    for (const [index, cells] of csvRows.entries()) {
+      try {
+        const value = cells[valueIdx];
+        if (value && (!/^\d+(?:\.\d+)?$/.test(value) || Number(value) > 1e12)) {
+          throw new Error('Deal value must be a non-negative number up to 1 trillion.');
+        }
+        const source = cells[sourceIdx];
         leadsToImport.push({
-          name: name || 'Unnamed Contact',
-          phone: phone || '+91 98000 00000',
-          source: (['Website', 'WhatsApp', 'Facebook', 'Google Ads', 'IndiaMART', 'Manual'].includes(source)
-            ? source
-            : 'Manual') as any,
-          notes: notes || 'Imported via CSV',
-          value
+          name: cells[nameIdx],
+          phone: cells[phoneIdx],
+          source: (['Website', 'WhatsApp', 'Facebook', 'Google Ads', 'IndiaMART', 'Manual'].includes(source) ? source : 'Manual') as Lead['source'],
+          notes: cells[notesIdx],
+          value: value ? Number(value) : undefined,
+          ...csvContactRestrictions(headers, cells)
         });
+      } catch (err) {
+        setError(`Row ${index + 2}: ${err instanceof Error ? err.message : 'Invalid lead data.'}`);
+        return;
       }
     }
 
@@ -192,7 +183,7 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
           if (jobData.status === 'COMPLETED') {
             clearPoll();
             setIsProcessing(false);
-            const result = jobData.result || {};
+            const result = jobData.resultMetadata || {};
             setJobSummary({
               importedCount: result.importedCount ?? 0,
               skippedCount: result.skippedCount ?? 0,
@@ -204,7 +195,7 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
           } else if (jobData.status === 'FAILED') {
             clearPoll();
             setIsProcessing(false);
-            setError(jobData.error || 'Import job failed on server.');
+            setError(jobData.errorDetails?.message || 'Import job failed on server.');
           }
         } catch (pollErr: any) {
           clearPoll();
@@ -237,7 +228,7 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
             </div>
             <div className="min-w-0">
               <h2 id="modal-bulk-import-title" className="text-base font-bold truncate">Bulk CSV Lead Importer</h2>
-              <p className="text-xs text-slate-300 truncate">Map columns and import hundreds of Indian SMB prospects</p>
+              <p className="text-xs text-slate-300 truncate">Optional isOptedOut and isPaused30Days columns accept true or false.</p>
             </div>
           </div>
           <button
@@ -330,9 +321,7 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
               value={csvText}
               onChange={(e) => {
                 setCsvText(e.target.value);
-                if (e.target.value.includes('\n')) {
-                  parseCsv(e.target.value);
-                }
+                parseCsv(e.target.value);
               }}
               className="w-full p-3 font-mono text-base sm:text-xs bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C]"
             />
@@ -458,7 +447,7 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
             id="btn-confirm-import"
             type="button"
             onClick={handleExecuteImport}
-            disabled={isProcessing || !csvText}
+            disabled={isProcessing || !csvRows.length}
             className="min-h-[44px] px-5 py-2 rounded-xl text-xs font-bold text-white bg-[#00695C] hover:bg-[#255e4e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900 disabled:opacity-50 transition-all flex items-center space-x-1.5 shadow-xs"
           >
             <Check className="w-4 h-4" />
