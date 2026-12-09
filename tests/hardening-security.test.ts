@@ -84,6 +84,8 @@ test('DP-SEC-001-C..G unit: strict payload and query allowlist validators reject
   assert.throws(() => validateLoginPayload({ email: 'a@b.com', password: 'pw', role: 'platform_admin' }));
   assert.throws(() => validateLoginPayload({ email: 'a@b.com', password: 'pw', mfaVerified: true }));
   assert.throws(() => validateRefreshPayload({ refreshToken: 'tok', userId: 'usr-1' }));
+  assert.deepEqual(validateMfaStartPayload({ password: 'pw' }), { password: 'pw' });
+  assert.throws(() => validateMfaStartPayload({ password: 'pw', code: '' }));
   assert.throws(() => validateMfaStartPayload({ password: 'pw', secret: 'spoof' }));
   assert.throws(() => validateMfaVerifyPayload({ code: '123456', bypass: true }));
   assert.throws(() => validateSwitchUserPayload({ userId: 'usr-1', role: 'owner' }));

@@ -256,7 +256,10 @@ export const api = {
   },
   async mfaAction(action: 'start' | 'confirm' | 'step-up' | 'recovery-codes', password: string, code?: string): Promise<{ secret?: string; success?: boolean; recoveryCodes?: string[] }> {
     const perform = async () => {
-      const res = await authFetch('/api/auth/mfa/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, code }) });
+      // MFA start has a password-only request contract. The setup form holds an
+      // empty code until the key is generated; never send that field to /start.
+      const payload = action === 'start' ? { password } : { password, code };
+      const res = await authFetch('/api/auth/mfa/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       const data = await res.json();
       if (action === 'confirm') { setStoredTokens(null); notifyIdentityChange(); }
       return data;

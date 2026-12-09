@@ -107,7 +107,7 @@ export async function verifyBuiltUi(app: Express) {
  * CI identity. No screenshot, trace, storage export or credential logging. */
 async function enrollSyntheticAuthenticator(page: Page, password: string) {
   await page.getByLabel('Current password').fill(password);
-  await page.getByRole('button',{name:'Generate setup key'}).click();
+  await assertMfaResponse(page, '/api/auth/mfa/start', 'Generate setup key');
   const setup = page.locator('details code');
   await setup.waitFor({state:'visible'});
   const key = (await setup.textContent() || '').trim();
@@ -123,7 +123,7 @@ async function enrollSyntheticAuthenticator(page: Page, password: string) {
   const counter = Math.floor(Date.now()/30000);
   await page.getByLabel('Current password').fill(password);
   await page.getByLabel('New authenticator code').fill(totpAt(secret,counter));
-  await page.getByRole('button',{name:'Confirm authenticator'}).click();
+  await assertMfaResponse(page, '/api/auth/mfa/confirm', 'Confirm authenticator');
   const acknowledge = page.getByRole('button',{name:'I saved the codes — sign in again'});
   await acknowledge.waitFor({state:'visible'});
   const recoveryCodes = await page.locator('details ul li').allTextContents();
@@ -138,4 +138,21 @@ async function syntheticSignIn(page: Page, email: string, password: string, code
   await page.locator('#login-password-input').fill(password);
   if (code) await page.locator('#login-mfa-code').fill(code);
   await page.locator('#btn-login-submit').click();
+}
+
+// Log only a fixed operation name and HTTP status, never request/response bodies.
+async function assertMfaResponse(page: Page, endpoint: string, button: string) {
+  try {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === endpoint && r.request().method() === 'POST'),
+      page.getByRole('button', { name: button, exact: true }).click()
+    ]);
+    if (response.status() !== 200) {
+      console.log('RUNTIME_TEST_FAIL: Chromium ' + endpoint + ' HTTP ' + response.status());
+      throw new Error('MFA operation failed');
+    }
+  } catch (error) {
+    console.log('RUNTIME_TEST_FAIL: Chromium ' + endpoint + ' did not complete successfully');
+    throw error;
+  }
 }
