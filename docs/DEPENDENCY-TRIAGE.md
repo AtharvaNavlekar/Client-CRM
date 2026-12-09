@@ -23,3 +23,5 @@ Resolver run 48289840687 reported 409 packages, zero critical/high and one remai
 Residual remediation targets @esbuild-kit/core-utils -> esbuild 0.25.12 using the Bun 1.4 nested override. Verify migration generation and full audit before acceptance; no other esbuild versions intentionally changed.
 
 Resolver run 48291733163: all nine moderate advisories now removed; full and high/critical audits reported zero findings across 409 packages. Exact generated lock applied; no suppressed advisories. Verify locked migration generation and regression on final commit.
+
+Frozen lock verified at e1168b2 / CI 48291949135: zero advisories across 409 packages, all mandatory jobs passed, Drizzle migration generation succeeded. Residual advisory remediated, not waived. Any later test-only dependency change requires a fresh full audit.

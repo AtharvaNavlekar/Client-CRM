@@ -29,7 +29,8 @@
     "arch:map": "node scripts/architecture-map.mjs",
     "db:backup": "tsx scripts/backup.ts",
     "db:restore": "tsx scripts/restore.ts",
-    "test:recovery": "tsx security-tests/backup-restore.test.ts"
+    "test:recovery": "tsx security-tests/backup-restore.test.ts",
+    "test:browser-install": "playwright install chromium"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.16",
@@ -71,7 +72,8 @@
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",
-    "vite": "6.4.5"
+    "vite": "6.4.5",
+    "playwright": "1.65.2"
   },
   "overrides": {
     "body-parser": "1.20.9",

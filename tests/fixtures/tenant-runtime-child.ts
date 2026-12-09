@@ -47,6 +47,11 @@ async function main() {
       assert.equal(owner.status, 200);
       assert.equal(owner.data.securityContext.mfaSetupOnly, true);
       assert.equal((await request('/api/leads', owner.data.token)).status, 403);
+      if (process.env.DP_BROWSER_E2E === 'true') {
+        stage = 'Chromium built-UI smoke';
+        const { verifyBuiltUi } = await import('./browser-ui');
+        await verifyBuiltUi(app);
+      }
       console.log('RUNTIME_TEST_PASS: distinct restricted roles and production HTTP');
     } finally {
       server.closeAllConnections();

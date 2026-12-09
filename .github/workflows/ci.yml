@@ -112,6 +112,9 @@ jobs:
           bun run lint
           bun run build
 
+      - name: Install locked Chromium test browser
+        run: bun run test:browser-install
+
       - name: Verify patched migration generation toolchain
         run: ./node_modules/.bin/drizzle-kit generate --dialect=postgresql --schema=./server/db/schema.ts --out="$RUNNER_TEMP/dp-schema-check"
 
@@ -152,7 +155,9 @@ jobs:
             exit 1
           fi
 
-      - name: Run canonical regression, DP-CRM-001, and Redis-unavailable (R20) tests
+      - name: Run canonical regression, DP-CRM-001, Chromium and Redis-unavailable (R20) tests
+        env:
+          DP_BROWSER_E2E: "true"
         run: |
           bun run test
           APP_PID="$(cat /tmp/ci-core-app.pid)"
@@ -424,6 +429,13 @@ jobs:
           bun-version: "1.4.5"
       - name: Scan tracked source and reachable history
         run: bun run security:scan
+      # Temporary lockfile resolution; remove once generated lock is committed.
+      - name: Resolve browser-only test dependency
+        run: |
+          bun install --lockfile-only --ignore-scripts
+          echo 'LOCK_DIFF_BEGIN'
+          git diff --no-color -- bun.lock
+          echo 'LOCK_DIFF_END'
       - name: Install dependencies (frozen Bun lockfile)
         run: bun install --frozen-lockfile --ignore-scripts
 

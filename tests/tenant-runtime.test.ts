@@ -24,7 +24,7 @@ test('live production role separation and concurrent HTTP permission revocation'
     await queryClient.unsafe(`GRANT dialpulse_tenant_runtime TO "${tenantRole}"`);
     const child = spawnSync(process.execPath, ['--import', 'tsx', path.join(process.cwd(), 'tests', 'fixtures', 'tenant-runtime-child.ts')], {
       env: { ...process.env, NODE_ENV: 'production', K_SERVICE: '', DIALPULSE_NO_AUTOSTART: 'true', DATABASE_URL: roleUrl(controlRole, controlPassword), TENANT_DATABASE_URL: roleUrl(tenantRole, tenantPassword), SKIP_DEV_PROVISIONING: 'true', RATE_LIMIT_STORE: 'memory', RATE_LIMIT_REQUIRE_REDIS: 'false' },
-      encoding: 'utf8', timeout: 45000
+      encoding: 'utf8', timeout: process.env.DP_BROWSER_E2E === 'true' ? 120000 : 45000
     });
     // Do not include subprocess diagnostics that might contain credentials.
     assert.equal(child.status, 0, 'Restricted production database/HTTP verification failed: ' + (child.stdout || '').split('\n').filter(x => /^RUNTIME_TEST_(PASS|FAIL)/.test(x)).join(' '));
