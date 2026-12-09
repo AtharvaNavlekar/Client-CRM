@@ -28,7 +28,7 @@ import {
   loadRateLimitConfig
 } from './server/middleware/rateLimits';
 import jwt from 'jsonwebtoken';
-import bcryptjs from 'bcryptjs';
+import { isBcryptPasswordInput, hashPasswordAsync, verifyLoginPassword } from './server/security/passwords';
 import { initializeDatabase } from './server/db/init';
 import { aiService } from './server/services/ai/aiService';
 import {
@@ -210,10 +210,6 @@ declare global {
 }
 
 // Input Validation Helpers
-// bcrypt consumes at most 72 UTF-8 bytes. Reject rather than silently truncate.
-const isBcryptPasswordInput = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0 && value.length <= 72 && Buffer.byteLength(value, 'utf8') <= 72;
-
 const validateEmail = (email: any): boolean => {
   if (typeof email !== 'string') return false;
   const trimmed = email.trim();
@@ -477,12 +473,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       });
     }
 
-    if (!user || !user.passwordHash) {
-      return res.status(401).json({ error: 'Invalid email or password' });
-    }
-
-    const isMatch = bcryptjs.compareSync(password, user.passwordHash);
-    if (!isMatch) {
+    const isMatch = await verifyLoginPassword(password, user?.passwordHash);
+    if (!user || !isMatch) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
@@ -584,7 +576,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     res.json({ 
       user: sanitizeUser(user as any), 
       token, 
-      expiresIn: 900,
+      expiresIn: JWT_EXPIRY,
       securityContext: {
         actorRole: user.role,
         tenantId: user.tenantId,
@@ -622,7 +614,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       sameSite: 'strict',
       path: '/api/auth'
     });
-    res.json({ token: rotated.token, userId: rotated.userId, expiresIn: 900 });
+    res.json({ token: rotated.token, userId: rotated.userId, expiresIn: JWT_EXPIRY });
   });
 
   targetApp.get('/api/auth/me', async (req, res) => {
@@ -810,7 +802,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const existingUsers = await db.select().from(schema.users).where(eq(schema.users.email, email.trim().toLowerCase())).limit(1);
     if (existingUsers.length > 0) return res.status(400).json({ error: 'A user with this email already exists' });
 
-    const passwordHash = password ? bcryptjs.hashSync(password, 10) : bcryptjs.hashSync(crypto.randomBytes(32).toString('hex'), 10);
+    const passwordHash = await hashPasswordAsync(password || crypto.randomBytes(32).toString('hex'));
     const defaultTitle: Record<string, string> = { owner: 'Owner', cto: 'CTO', it: 'IT Admin', tl_head: 'Head', tl: 'Team Lead', telecaller: 'Telecaller' };
 
     const newUser = {

@@ -1,6 +1,7 @@
 import express from 'express';
 import jwt from 'jsonwebtoken';
-import bcryptjs from 'bcryptjs';
+import { resolveAccessTokenExpiry, resolveSigningSecret } from './security/authConfig';
+export { hashPassword, verifyPassword } from './security/passwords';
 import crypto from 'crypto';
 import { UserRole, RolePermission, User, Action } from '../src/types';
 import { db, isManagedPreviewRuntime } from './db/client';
@@ -9,40 +10,10 @@ import { eq } from 'drizzle-orm';
 import { AppError } from './middleware/errorHandler';
 import { tenantConfigService, normalizeRoleName } from './services/tenantConfigService';
 
-function resolveJwtSecret(): string {
-  if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length > 0) {
-    return process.env.JWT_SECRET.trim();
-  }
-  if (process.env.NODE_ENV === 'production' && !isManagedPreviewRuntime()) {
-    throw new Error('FATAL: JWT_SECRET environment variable is missing in production.');
-  }
-  return crypto.randomBytes(64).toString('hex');
-}
-
-function parseJwtExpiry(raw: string | undefined): string | number {
-  if (!raw) return '1h';
-  const trimmed = String(raw).trim();
-  if (/^\d+$/.test(trimmed)) {
-    return parseInt(trimmed, 10);
-  }
-  if (/^\d+\s*(ms|s|sec|seconds?|m|min|minutes?|h|hours?|d|days?|w|weeks?|y|years?)$/i.test(trimmed)) {
-    return trimmed;
-  }
-  return '1h';
-}
-
-// JWT Configuration
-export const JWT_SECRET = resolveJwtSecret();
-export const JWT_EXPIRY = parseJwtExpiry(process.env.JWT_EXPIRY || '15m');
-
-// Password Hashing Helpers
-export function hashPassword(password: string): string {
-  return bcryptjs.hashSync(password, 10);
-}
-
-export function verifyPassword(password: string, hash: string): boolean {
-  return bcryptjs.compareSync(password, hash);
-}
+// Managed AI Studio preview retains its existing ephemeral-secret exception.
+export const JWT_SECRET = resolveSigningSecret(process.env.JWT_SECRET,
+  process.env.NODE_ENV === 'production' && !isManagedPreviewRuntime());
+export const JWT_EXPIRY = resolveAccessTokenExpiry(process.env.JWT_EXPIRY);
 
 // Session & Token Utilities
 export function generateOpaqueRefreshToken(): string {
@@ -70,7 +41,7 @@ export function signAccessToken(
       jti: crypto.randomUUID()
     },
     JWT_SECRET,
-    { expiresIn: JWT_EXPIRY as any, issuer: 'dialpulse-crm', audience: 'dialpulse-client' }
+    { algorithm: 'HS256', expiresIn: JWT_EXPIRY, issuer: 'dialpulse-crm', audience: 'dialpulse-client' }
   );
 }
 
@@ -182,7 +153,8 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
     const decoded = jwt.verify(token, JWT_SECRET, {
       algorithms: ['HS256'],
       issuer: 'dialpulse-crm',
-      audience: 'dialpulse-client'
+      audience: 'dialpulse-client',
+      maxAge: JWT_EXPIRY
     }) as {
       id?: string;
       email?: string;
@@ -190,9 +162,10 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
       tenantId?: string;
       sessionId?: string;
       type?: string;
+      exp?: number;
     };
 
-    if (decoded.type !== 'access' || !decoded.id || !decoded.sessionId || typeof decoded.sessionId !== 'string') {
+    if (decoded.type !== 'access' || typeof decoded.id !== 'string' || !decoded.id || !Number.isFinite(decoded.exp) || !decoded.sessionId || typeof decoded.sessionId !== 'string') {
       return res.status(401).json({
         error: 'Invalid authentication token claims.',
         code: 'INVALID_TOKEN'
@@ -312,20 +285,18 @@ export const requireMetricsAuth: express.RequestHandler = async (req, res, next)
   if (bearer) {
     try {
       const decoded = jwt.verify(bearer, JWT_SECRET, {
-        algorithms: ['HS256'],
-        issuer: 'dialpulse-crm',
-        audience: 'dialpulse-client'
-      }) as { id?: string; role?: string; isPlatformStaff?: boolean; sessionId?: string; type?: string };
-      if (
-        decoded.type === 'access' &&
-        decoded.sessionId &&
-        (decoded.isPlatformStaff ||
-          (decoded.role && ['platform_admin', 'platform_support', 'platform_security'].includes(decoded.role)))
-      ) {
-        const sessionRecords = await db.select().from(sessions).where(eq(sessions.id, decoded.sessionId)).limit(1);
-        const sess = sessionRecords[0];
+        algorithms: ['HS256'], issuer: 'dialpulse-crm', audience: 'dialpulse-client', maxAge: JWT_EXPIRY
+      }) as { id?: string; sessionId?: string; type?: string; exp?: number };
+      if (decoded.type === 'access' && typeof decoded.id === 'string' &&
+          typeof decoded.sessionId === 'string' && Number.isFinite(decoded.exp)) {
+        const [sess] = await db.select().from(sessions).where(eq(sessions.id, decoded.sessionId)).limit(1);
         if (sess && !sess.revokedAt && new Date(sess.expiresAt).getTime() > Date.now() && sess.userId === decoded.id) {
-          return next();
+          // Privileges are current database state, never stale JWT role claims.
+          const [user] = await db.select().from(users).where(eq(users.id, sess.userId)).limit(1);
+          if (user && user.isPlatformStaff === true && sess.tenantId === user.tenantId &&
+              ['platform_admin', 'platform_support', 'platform_security'].includes(user.role)) {
+            return next();
+          }
         }
       }
     } catch {

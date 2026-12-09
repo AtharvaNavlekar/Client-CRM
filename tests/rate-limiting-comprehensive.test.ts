@@ -2,7 +2,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
 import http from 'node:http';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { inArray } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import express from 'express';
 import Redis from 'ioredis';
 import {
@@ -841,7 +841,8 @@ describe('DialPulse CRM — Comprehensive Distributed Rate Limiting Suite', () =
         const requestMetrics = (token: string) => fetch(`${baseUrl}/metrics`, {
           headers: { Authorization: `Bearer ${token}` }
         });
-        const okJwt = await requestMetrics(signAccessToken(staff, active.id));
+        const staffToken = signAccessToken(staff, active.id);
+        const okJwt = await requestMetrics(staffToken);
         assert.strictEqual(okJwt.status, 200, 'Active platform session should be accepted');
         await okJwt.text();
 
@@ -856,6 +857,14 @@ describe('DialPulse CRM — Comprehensive Distributed Rate Limiting Suite', () =
           assert.strictEqual(denied.status, 401, `${label} must be denied`);
           await denied.text();
         }
+        await db.update(users).set({ role: 'telecaller', isPlatformStaff: false }).where(eq(users.id, staff.id));
+        const demoted = await requestMetrics(staffToken);
+        assert.strictEqual(demoted.status, 401, 'A stale platform JWT must not retain metrics access after demotion');
+        await demoted.text();
+        await db.delete(users).where(eq(users.id, staff.id));
+        const deleted = await requestMetrics(staffToken);
+        assert.strictEqual(deleted.status, 401, 'Deleted identity must not retain metrics access');
+        await deleted.text();
       } finally {
         if (prevToken === undefined) delete process.env.METRICS_AUTH_TOKEN;
         else process.env.METRICS_AUTH_TOKEN = prevToken;

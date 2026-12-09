@@ -92,7 +92,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  const login = async (email: string, password = 'password123') => {
+  const login = async (email: string, password?: string) => {
+    if (!password) throw new Error('Password is required');
     setIsLoading(true);
     setSessionExpiredMessage(null);
     try {

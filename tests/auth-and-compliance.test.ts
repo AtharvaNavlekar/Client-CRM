@@ -99,6 +99,13 @@ async function runTests() {
     actualStatus: wrongPassRes.status
   });
 
+  const missingAccount = await httpRequest('/api/auth/login', {
+    method: 'POST', body: { email: `missing-${randomUUID()}@example.test`, password: 'WrongPassword999!' }
+  });
+  results.push({ name: 'Unknown account and invalid password share generic rejection', category: 'Password Authentication',
+    passed: missingAccount.status === 401 && JSON.stringify(missingAccount.data) === JSON.stringify(wrongPassRes.data),
+    details: `Unknown account status: ${missingAccount.status}`, expectedStatus: 401, actualStatus: missingAccount.status });
+
   // 1.2 Login with valid bcrypt password
   const validLoginRes = await httpRequest('/api/auth/login', {
     method: 'POST',
