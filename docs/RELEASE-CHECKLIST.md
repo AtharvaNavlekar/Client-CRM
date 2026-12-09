@@ -154,3 +154,5 @@ Release will NOT proceed to general user traffic without all three signatures:
 - [ ] TLS, private databases/Redis, monitoring, alert routing, provider budgets, load and rollback evidence.
 - [ ] No unsupported payment/export/provider behavior described as real.
 - [ ] Independent security reviewer and founder approve the exact release commit.
+
+- [ ] Review and approve remaining moderate dependency findings in DEPENDENCY-TRIAGE.md; no implicit waiver. Recheck full inventory on exact release commit.
