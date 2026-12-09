@@ -64,6 +64,7 @@ async function countRecentMessages(leadId: string, tenantId: string, windowDays:
     return rows.length;
   } catch {
     throw new Error('Compliance activity counts unavailable');
+  }
 }
 
 /**
