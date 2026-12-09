@@ -5,6 +5,7 @@ import { jobRepository } from '../repositories/jobRepository';
 import { JobType, JobPayload } from './types';
 import { SecurityContext } from '../../src/types';
 import { AppError } from '../middleware/errorHandler';
+import { deferTenantCommit } from '../db/client';
 import { CRM_QUEUE_NAME } from './config';
 
 export { CRM_QUEUE_NAME };
@@ -97,7 +98,14 @@ export async function enqueueJob<T extends JobPayload>(
   try {
     // Persist the queue binding before the worker can receive the envelope.
     await jobRepository.updateJob(dbJob.id, { queueJobId: dbJob.id });
-    await queue.add(type, fullPayload, { ...options, jobId: dbJob.id });
+    const publish = async () => {
+      try { await queue.add(type, fullPayload, { ...options, jobId: dbJob.id }); }
+      catch {
+        await jobRepository.updateJob(dbJob.id, { status: 'FAILED', failedAt: new Date().toISOString(), errorDetails: { code: 'JOB_QUEUE_UNAVAILABLE', message: 'Failed to enqueue job into Redis queue.' } }).catch(() => {});
+        throw new AppError('JOB_QUEUE_UNAVAILABLE', 503, 'Background job queue failed to accept the job.');
+      }
+    };
+    if (!deferTenantCommit(publish)) await publish();
 
     return dbJob;
   } catch (err: any) {

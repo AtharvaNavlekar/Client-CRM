@@ -1,9 +1,8 @@
 import { UnrecoverableError } from 'bullmq';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../db/client';
-import { users, tenants, jobs, tenantSettings, rolePermissions } from '../db/schema';
+import { users, tenants, jobs, tenantSettings } from '../db/schema';
 import { classifyIdentity } from '../security/identity';
-import { normalizeRoleName } from '../services/tenantConfigService';
 import type { SecurityContext } from '../../src/types';
 
 // Redis is transport, not the authority for actor identity or tenant scope.
@@ -17,7 +16,7 @@ export async function reloadJobActor(tenantId: string, queued: SecurityContext, 
   // Serialize with settings changes and role/tenant revocation. All processor
   // permission reads and writes must use this same transaction.
   await tx.select().from(tenantSettings).where(eq(tenantSettings.tenantId, tenantId)).for('share');
-  await tx.select().from(rolePermissions).where(eq(rolePermissions.role, normalizeRoleName(actor.role))).for('share');
+  // Global role templates are read-only to both runtime roles; tenant policy writes use the tenant lock.
   const context: SecurityContext = {
     ...queued,
     actorUserId: actor.id,

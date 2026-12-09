@@ -5,7 +5,8 @@ import {
   db,
   isExternalPostgresRequired,
   isManagedPreviewRuntime,
-  resolveEmbeddedPostgresDataDir
+  resolveEmbeddedPostgresDataDir,
+  verifyRuntimeDatabaseRoles
 } from './client';
 import { sql } from 'drizzle-orm';
 
@@ -80,8 +81,9 @@ export async function initializeDatabase(): Promise<void> {
       }
     }
 
-    // 2. Run Drizzle migrations
-    await runMigrations();
+    // Production runtime logins must never own schema or run DDL.
+    if (process.env.NODE_ENV === 'production' && !isManagedPreviewRuntime()) await verifyRuntimeDatabaseRoles();
+    else await runMigrations();
 
     // 3. Run development provisioning if in development mode or managed preview and not explicitly skipped
     const skipProvisioning = process.env.SKIP_DEV_PROVISIONING === 'true';

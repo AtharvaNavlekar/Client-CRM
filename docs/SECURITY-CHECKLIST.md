@@ -101,6 +101,10 @@ Import, bulk update and export reload the current actor and active tenant from P
 
 See [tenant isolation acceptance](TENANT-ISOLATION.md). Migration 0004 validates live assignment tenant relationships, and workers serialize against current tenant, actor and policy state. New database-negative and concurrent revocation tests included; CI pending. Historical relationship constraints, transaction-scoped RLS and broader HTTP concurrency are explicitly not yet accepted.
 
+## RLS and historical tenant integrity increment
+
+Migration 0005 adds transaction-scoped RLS and historical composite references. Business routes and processors share a scoped transaction, with post-commit queue publication and rechecked live actor/session. Strict production requires separated restricted database logins and external migrations. See TENANT-ISOLATION.md. CI pending; no production changes applied.
+
 ## Per-change and release gate
 
 Each PR: read AGENTS.md; map affected controls; inspect dependency impact; preserve existing tests; test positive/negative paths; run bun run lint, bun run build and relevant tests; record CI links/counts and unverified controls. No unresolved critical/high security finding may be shipped. Full release review includes secret/history scanning, dependency/SAST, auth/tenant checks, applicable replay/DoS/input checks, deployment configuration, logs/alerts, restore drill, rollback and independent review appropriate to risk. See [release checklist](RELEASE-CHECKLIST.md). Do not deploy without owner approval.

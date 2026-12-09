@@ -1,6 +1,6 @@
 import { Job, UnrecoverableError } from 'bullmq';
 import { ExportLeadsPayload } from '../types';
-import { db } from '../../db/client';
+import { db, withTenantTransaction } from '../../db/client';
 import { leads } from '../../db/schema';
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import { can, getScope } from '../../policy';
@@ -9,7 +9,7 @@ import { reloadJobActor } from '../authorization';
 
 export async function processExportLeads(job: Job<ExportLeadsPayload>) {
   const { tenantId, securityContext, format, jobId } = job.data;
-  return db.transaction(async tx => {
+  return withTenantTransaction(tenantId, securityContext.actorUserId, async tx => {
   const { context } = await reloadJobActor(tenantId, securityContext, tx);
   if (!(await can(context, 'leads:export', {}, tx))) throw new UnrecoverableError('Authorization denied at execution time for EXPORT');
   const scope = await getScope(context, tx);

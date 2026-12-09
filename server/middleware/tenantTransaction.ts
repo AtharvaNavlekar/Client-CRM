@@ -1,0 +1,42 @@
+import type { Request, Response, NextFunction } from 'express';
+import { and, eq } from 'drizzle-orm';
+import { withTenantTransaction } from '../db/client';
+import { tenants, users, sessions } from '../db/schema';
+import { classifyIdentity } from '../security/identity';
+import { AppError } from './errorHandler';
+
+type Handler = (req: Request, res: Response) => Promise<unknown>;
+
+// JSON-only business route adapter. No response leaves before database commit.
+export function tenantRoute(handler: Handler, allowPlatform = false) {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    const ctx = req.securityContext;
+    if (allowPlatform && ctx?.isPlatformStaff && !ctx.tenantId) return handler(req, res);
+    if (!ctx?.tenantId || !ctx.actorUserId || !ctx.sessionId || ctx.isPlatformStaff || ctx.impersonating || ctx.mfaSetupOnly) {
+      return res.status(403).json({ code: 'NO_TENANT_SCOPE', error: 'Verified tenant session required' });
+    }
+    const originalJson = res.json;
+    let body: unknown;
+    let captured = false;
+    try {
+      await withTenantTransaction(ctx.tenantId, ctx.actorUserId, async tx => {
+        const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, ctx.tenantId!)).for('update');
+        if (!tenant || !['active', 'trial'].includes(tenant.status)) throw new AppError('AUTHORIZATION_ERROR', 403, 'Tenant is unavailable');
+        const [actor] = await tx.select().from(users).where(and(eq(users.id, ctx.actorUserId), eq(users.tenantId, ctx.tenantId!))).for('share');
+        if (!actor || classifyIdentity(actor) !== 'tenant' || actor.role !== ctx.actorRole ||
+            (actor.teamId || null) !== (ctx.actorTeamId || null) ||
+            JSON.stringify(actor.managesTeamIds || []) !== JSON.stringify(ctx.actorManagesTeamIds || [])) throw new AppError('AUTHORIZATION_ERROR', 403, 'Account permissions changed; retry');
+        const [session] = await tx.select().from(sessions).where(and(eq(sessions.id, ctx.sessionId!), eq(sessions.userId, actor.id), eq(sessions.tenantId, ctx.tenantId!))).for('share');
+        if (!session || session.revokedAt || session.mfaSetupOnly || new Date(session.expiresAt).getTime() <= Date.now()) throw new AppError('AUTHENTICATION_ERROR', 401, 'Session is no longer active');
+        res.json = function (value: unknown) { if (captured) throw new Error('Multiple tenant responses'); captured = true; body = value; return res; } as Response['json'];
+        await handler(req, res);
+        if (!captured) throw new Error('Tenant route did not return JSON');
+      });
+      res.json = originalJson;
+      return originalJson.call(res, body);
+    } catch (error) {
+      res.json = originalJson;
+      next(error);
+    }
+  };
+}

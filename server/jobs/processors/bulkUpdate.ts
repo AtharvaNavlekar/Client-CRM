@@ -2,7 +2,7 @@ import { reloadJobActor } from '../authorization';
 import { Job, UnrecoverableError } from 'bullmq';
 import { eq, inArray, and, sql, isNull } from 'drizzle-orm';
 import { BulkUpdateLeadsPayload } from '../types';
-import { db } from '../../db/client';
+import { db, withTenantTransaction } from '../../db/client';
 import { leads, users, tenants } from '../../db/schema';
 import { can, canManageAssignee } from '../../policy';
 import { auditService } from '../../services/auditService';
@@ -23,7 +23,7 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
     throw new UnrecoverableError('At least one of stage or assignedRepId must be provided.');
   }
 
-  return db.transaction(async tx => {
+  return withTenantTransaction(tenantId, securityContext.actorUserId, async tx => {
   const { actor: actorUser, context: freshContext } = await reloadJobActor(tenantId, securityContext, tx);
 
   if (!(await can(freshContext, 'leads:update', {}, tx))) {

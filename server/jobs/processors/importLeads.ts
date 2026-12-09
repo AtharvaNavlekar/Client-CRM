@@ -3,7 +3,7 @@ import { Job, UnrecoverableError } from 'bullmq';
 import { eq, and } from 'drizzle-orm';
 import crypto from 'crypto';
 import { ImportLeadsPayload } from '../types';
-import { db } from '../../db/client';
+import { db, withTenantTransaction } from '../../db/client';
 import { leads, users, tenants } from '../../db/schema';
 import { can } from '../../policy';
 import { auditService } from '../../services/auditService';
@@ -52,7 +52,7 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
     throw new UnrecoverableError('Import payload must include a non-empty leads array.');
   }
 
-  return db.transaction(async tx => {
+  return withTenantTransaction(tenantId, securityContext.actorUserId, async tx => {
   const { actor: actorUser, context: freshContext } = await reloadJobActor(tenantId, securityContext, tx);
 
   if (!(await can(freshContext, 'leads:create', {}, tx)) || !(await can(freshContext, 'leads:import', {}, tx))) {
