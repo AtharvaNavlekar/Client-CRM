@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { base32, encryptFactor, decryptFactor, totpAt, matchTotp, freshMfa } from '../server/security/totp';
+import { base32, encryptFactor, decryptFactor, totpAt, matchTotp, freshMfa, decryptWithRotation } from '../server/security/totp';
 import { db, closeDatabaseConnections } from '../server/db/client';
 import { users, sessions } from '../server/db/schema';
 import { eq } from 'drizzle-orm';
@@ -96,4 +96,16 @@ test('recovery digests are single-use and bound to the account; privileged MFA c
   assert.equal(requiresPrivilegedMfa('telecaller', { NODE_ENV: 'production' }), false);
   assert.equal(requiresPrivilegedMfa('owner', { NODE_ENV: 'test' }), false);
   assert.equal(requiresPrivilegedMfa('owner', { NODE_ENV: 'test', REQUIRE_PRIVILEGED_MFA: 'true' }), true);
+});
+
+test('MFA rotation decrypts prior-key ciphertext and re-encrypts under current key', () => {
+  const oldKey = randomBytes(32), current = randomBytes(32), secret = randomBytes(20);
+  const original = encryptFactor(secret, 'rotation-test', oldKey);
+  const decoded = decryptWithRotation(original, 'rotation-test', current, oldKey);
+  assert.equal(decoded.needsRotation, true);
+  assert.deepEqual(decoded.secret, secret);
+  const replacement = encryptFactor(decoded.secret, 'rotation-test', current);
+  assert.equal(decryptWithRotation(replacement, 'rotation-test', current).needsRotation, false);
+  assert.throws(() => decryptWithRotation(original, 'another-user', current, oldKey));
+  assert.throws(() => decryptWithRotation(original, 'rotation-test', current));
 });

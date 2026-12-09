@@ -522,6 +522,21 @@ async function main() {
     return 'Apex and Zenith settings, leads, and reports completely isolated';
   });
 
+  await record('S_REPORT_SCOPE', 'Reports respect SELF and TEAM visibility, not only tenant membership', async () => {
+    for (const actor of [apexRep, apexTL, apexTLHead]) {
+      const report = await apiReq('/api/reports', { token: actor.token });
+      const visibleLeads = await apiReq('/api/leads', { token: actor.token });
+      const visibleUsers = await apiReq('/api/users', { token: actor.token });
+      assert.equal(report.status, 200);
+      assert.equal(visibleLeads.status, 200);
+      assert.equal(visibleUsers.status, 200);
+      assert.equal(report.data.totalLeads, visibleLeads.data.length);
+      const permitted = new Set(visibleUsers.data.map((u: any) => u.id));
+      assert.ok(report.data.repLeaderboard.every((r: any) => permitted.has(r.repId)));
+    }
+    return 'Report aggregates and representative identities follow the verified actor scope';
+  });
+
   // F13: Real server restart persistence test (isolated child process + isolated PGLITE_DATA_DIR)
   await record('F13', 'End-to-end server restart persistence (custom fields, stages, leads, calls, activity)', async () => {
     const isolatedPort = 3199;

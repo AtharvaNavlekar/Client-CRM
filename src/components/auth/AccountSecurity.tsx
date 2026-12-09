@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../services/api';
 
-export function AccountSecurity({ setupOnly = false }: { setupOnly?: boolean }) {
+export function AccountSecurity({ setupOnly = false }: { setupOnly?: boolean; key?: string }) {
   const [status, setStatus] = useState<{ enabled: boolean; available: boolean; setupOnly: boolean } | null>(null);
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');

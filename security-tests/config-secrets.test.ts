@@ -63,7 +63,7 @@ export async function runConfigSecretsTests(): Promise<TestResult[]> {
       if (!fs.existsSync(distAssetsDir)) throw new Error('Client build missing; run the production build before verification');
       const files = fs.readdirSync(distAssetsDir).filter(file => /\.(js|css|map|html)$/i.test(file));
       if (!files.some(file => file.endsWith('.js'))) throw new Error('No client JavaScript artifacts to verify');
-      const sensitiveKeys = ['JWT_SECRET', 'RATE_LIMIT_KEY_SECRET', 'MFA_ENCRYPTION_KEY', 'DATABASE_URL', 'REDIS_URL', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'METRICS_AUTH_TOKEN', 'WHATSAPP_API_TOKEN'];
+      const sensitiveKeys = ['JWT_SECRET', 'RATE_LIMIT_KEY_SECRET', 'MFA_ENCRYPTION_KEY', 'MFA_PREVIOUS_ENCRYPTION_KEY', 'DATABASE_URL', 'REDIS_URL', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'METRICS_AUTH_TOKEN', 'WHATSAPP_API_TOKEN'];
       for (const file of files) {
         const content = fs.readFileSync(path.join(distAssetsDir, file), 'utf-8');
         if (content.includes('GEMINI_API_KEY') || content.includes('AIzaSy')) {

@@ -1,8 +1,8 @@
-import { DatabaseState, ReportStats, User, ContactFrequencyRules, HourlyCallActivity, RepLeaderboardItem, Lead } from '../src/types';
+import { DatabaseState, ReportStats, User, ContactFrequencyRules, HourlyCallActivity, RepLeaderboardItem, Lead, SecurityContext, ViewScope } from '../src/types';
 import { auditRepository } from './repositories';
 import { db } from './db/client';
 import { leads, calls, messages, users} from './db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, and, inArray } from 'drizzle-orm';
 
 export const DEFAULT_FREQUENCY_RULES: ContactFrequencyRules = {
   callCapMaxAttempts: 3,
@@ -37,8 +37,10 @@ export function sanitizeUser(user: User): User {
 import { tenantConfigService, DEFAULT_PIPELINE_STAGES } from './services/tenantConfigService';
 
 // Compute real report metrics from database records scoped strictly to tenant
-export async function calculateReports(tenantId?: string): Promise<ReportStats> {
-  if (!tenantId) {
+export async function calculateReports(tenantId: string | undefined, scope: ViewScope | 'DENY', actor: SecurityContext): Promise<ReportStats> {
+  if (!tenantId || tenantId !== actor.tenantId || !actor.actorUserId || actor.isPlatformStaff || actor.impersonating ||
+      !['SELF', 'TEAM', 'ALL_TEAMS', 'COMPANY', 'SYSTEM'].includes(scope) ||
+      (scope === 'TEAM' && !actor.actorTeamId) || (scope === 'ALL_TEAMS' && !actor.actorManagesTeamIds?.length)) {
     return {
       totalLeads: 0,
       callsMadeToday: 0,
@@ -55,9 +57,30 @@ export async function calculateReports(tenantId?: string): Promise<ReportStats> 
     };
   }
 
-  const leadsData = await db.select().from(leads).where(eq(leads.tenantId, tenantId));
-  const callsData = await db.select().from(calls).where(eq(calls.tenantId, tenantId));
-  const usersData = await db.select().from(users).where(eq(users.tenantId, tenantId));
+  const leadConditions = [eq(leads.tenantId, tenantId)];
+  const callConditions = [eq(calls.tenantId, tenantId)];
+  const userConditions = [eq(users.tenantId, tenantId)];
+  const messageConditions = [eq(messages.tenantId, tenantId)];
+  if (scope === 'SELF') {
+    leadConditions.push(eq(leads.assignedRepId, actor.actorUserId));
+    callConditions.push(eq(calls.repId, actor.actorUserId));
+    userConditions.push(eq(users.id, actor.actorUserId));
+    messageConditions.push(eq(messages.repId, actor.actorUserId));
+  } else if (scope === 'TEAM') {
+    leadConditions.push(eq(leads.teamId, actor.actorTeamId!));
+    callConditions.push(eq(calls.teamId, actor.actorTeamId!));
+    userConditions.push(eq(users.teamId, actor.actorTeamId!));
+    messageConditions.push(eq(messages.teamId, actor.actorTeamId!));
+  } else if (scope === 'ALL_TEAMS') {
+    const ids = actor.actorManagesTeamIds!;
+    leadConditions.push(inArray(leads.teamId, ids));
+    callConditions.push(inArray(calls.teamId, ids));
+    userConditions.push(inArray(users.teamId, ids));
+    messageConditions.push(inArray(messages.teamId, ids));
+  }
+  const leadsData = await db.select().from(leads).where(and(...leadConditions));
+  const callsData = await db.select().from(calls).where(and(...callConditions));
+  const usersData = await db.select().from(users).where(and(...userConditions));
   const pipelineStages = await tenantConfigService.getPipelineStages(tenantId);
 
   const leadsObj = leadsData as unknown as Lead[];
@@ -74,7 +97,7 @@ export async function calculateReports(tenantId?: string): Promise<ReportStats> 
   const callsMadeToday = callsObj.filter((c: any) => new Date(c.timestamp).getTime() >= oneDayAgo).length;
 
   // Source breakdown
-  const sourceMap: Record<string, number> = {};
+  const sourceMap: Record<string, number> = Object.create(null);
   leadsObj.forEach((l: Lead) => {
     sourceMap[l.source] = (sourceMap[l.source] || 0) + 1;
   });
@@ -94,7 +117,7 @@ export async function calculateReports(tenantId?: string): Promise<ReportStats> 
   // Calls per rep
   const repList = usersObj.filter((u: User) => u.role === 'telecaller' || u.role === 'tl');
   const callsPerRep = repList.map((rep: User) => {
-    const repCalls = callsObj.filter((c: any) => c.repId === rep.id || c.repName === rep.name);
+    const repCalls = callsObj.filter((c: any) => c.repId === rep.id);
     const converted = repCalls.filter((c: any) => c.outcome === 'Converted').length;
     const totalSecs = repCalls.reduce((acc: number, curr: any) => acc + (curr.duration || 0), 0);
     return {
@@ -127,7 +150,7 @@ export async function calculateReports(tenantId?: string): Promise<ReportStats> 
   }
 
   // WhatsApp delivery rate computation
-  const allMessagesData = tenantId ? await db.select().from(messages).where(eq(messages.tenantId, tenantId)) : await db.select().from(messages);
+  const allMessagesData = await db.select().from(messages).where(and(...messageConditions));
   const allMessages = allMessagesData as any[];
   const outboundMessages = allMessages.filter((m: any) => m.direction === 'outbound');
   const deliveredCount = outboundMessages.filter((m: any) => m.deliveryStatus === 'Delivered').length;
@@ -181,7 +204,7 @@ export async function calculateReports(tenantId?: string): Promise<ReportStats> 
 
   // Real-time rep leaderboard
   const repLeaderboard: RepLeaderboardItem[] = repList.map((rep: User) => {
-    const repCalls = callsObj.filter((c: any) => c.repId === rep.id || c.repName === rep.name);
+    const repCalls = callsObj.filter((c: any) => c.repId === rep.id);
     const repWon = leadsObj.filter((l: Lead) => l.assignedRepId === rep.id && l.stage === 'Won').length;
     const repTotalLeads = leadsObj.filter((l: Lead) => l.assignedRepId === rep.id).length;
     const convRate = repTotalLeads > 0 ? Math.round((repWon / repTotalLeads) * 100) : 0;

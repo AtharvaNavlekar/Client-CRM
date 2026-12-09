@@ -3,7 +3,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import type { Request, Response } from 'express';
 import { db } from '../db/client';
 import { users, sessions, mfaFactors } from '../db/schema';
-import { base32, encryptFactor, decryptFactor, matchTotp, freshMfa, mfaKey } from '../security/totp';
+import { base32, encryptFactor, decryptWithRotation, previousMfaKey, matchTotp, freshMfa, mfaKey } from '../security/totp';
 import { verifyLoginPassword } from '../security/passwords';
 import { createRecoveryCodes, consumeRecoveryCode } from '../security/recoveryCodes';
 import { classifyIdentity, requiresPrivilegedMfa } from '../security/identity';
@@ -24,9 +24,10 @@ export async function consumeLoginFactor(tx: Tx, userId: string, code: unknown):
   const key = mfaKey();
   if (!key) return { ok: false, code: 'MFA_UNAVAILABLE' };
   const now = Date.now();
-  const counter = matchTotp(decryptFactor(factor.encryptedSecret, userId, key), code, factor.lastCounter, now);
+  const decoded = decryptWithRotation(factor.encryptedSecret, userId, key, previousMfaKey());
+  const counter = matchTotp(decoded.secret, code, factor.lastCounter, now);
   if (counter === null) return { ok: false, code: 'MFA_REQUIRED' };
-  await tx.update(mfaFactors).set({ lastCounter: counter }).where(eq(mfaFactors.userId, userId));
+  await tx.update(mfaFactors).set({ lastCounter: counter, ...(decoded.needsRotation ? { encryptedSecret: encryptFactor(decoded.secret, userId, key) } : {}) }).where(eq(mfaFactors.userId, userId));
   return { ok: true, verifiedAt: new Date(now).toISOString() };
 }
 
@@ -84,11 +85,12 @@ export async function confirmMfa(userId: string, sessionId: string, password: un
     const now = Date.now();
     if (!factor || !factor.pendingEncryptedSecret || factor.pendingSessionId !== sessionId ||
         (factor.enabledAt && !actor.session.mfaSetupOnly) || new Date(factor.pendingExpiresAt).getTime() <= now) return { ok: false, code: 'MFA_SETUP_INVALID' };
-    const counter = matchTotp(decryptFactor(factor.pendingEncryptedSecret, userId, key), code, -1, now);
+    const decoded = decryptWithRotation(factor.pendingEncryptedSecret, userId, key, previousMfaKey());
+    const counter = matchTotp(decoded.secret, code, -1, now);
     if (counter === null) return { ok: false, code: 'MFA_REQUIRED' };
     const at = new Date(now).toISOString();
     const recovery = createRecoveryCodes(userId);
-    await tx.update(mfaFactors).set({ encryptedSecret: factor.pendingEncryptedSecret, enabledAt: at, lastCounter: counter, recoveryHashes: recovery.hashes, pendingEncryptedSecret: null, pendingSessionId: null }).where(eq(mfaFactors.userId, userId));
+    await tx.update(mfaFactors).set({ encryptedSecret: encryptFactor(decoded.secret, userId, key), enabledAt: at, lastCounter: counter, recoveryHashes: recovery.hashes, pendingEncryptedSecret: null, pendingSessionId: null }).where(eq(mfaFactors.userId, userId));
     // Reauthenticate every session after enrollment; no password-only legacy
     // session can inherit the second-factor assurance.
     await tx.update(sessions).set({ revokedAt: at, revokeReason: 'mfa_enrolled' }).where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)));

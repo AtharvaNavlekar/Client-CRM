@@ -2431,7 +2431,11 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
-    const stats = await calculateReports(tenantId);
+    const context = req.securityContext!;
+    if (!(await can(context, 'leads:read')) || context.isPlatformStaff || context.impersonating) return res.status(403).json({ code: 'FORBIDDEN', error: 'Report access denied' });
+    const scope = await getScope(context);
+    if (scope === 'DENY') return res.status(403).json({ code: 'FORBIDDEN', error: 'Report access denied' });
+    const stats = await calculateReports(tenantId, scope, context);
     res.json(stats);
   });
 

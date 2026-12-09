@@ -17,6 +17,7 @@
     "test:security": "tsx security-tests/run-all.ts",
     "test:integration:redis": "tsx tests/redis-jobs-integration.test.ts",
     "test:rate-limit": "tsx tests/rate-limiting-comprehensive.test.ts",
+    "mfa:rotate-key": "tsx scripts/rotate-mfa-key.ts",
     "bootstrap-admin": "tsx server/bootstrap.ts",
     "db:migrate": "tsx server/db/migrate.ts",
     "db:seed": "tsx -e \"Promise.all([import('./server/db/provisionDev.ts'), import('./server/db/client.ts')]).then(async ([p, c]) => { try { await p.provisionDevelopmentData(); } finally { await c.closeDatabaseConnections(); } }).catch((err) => { console.error(err); process.exit(1); })\"",

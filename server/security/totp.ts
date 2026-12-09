@@ -61,3 +61,20 @@ export function freshMfa(value: string | null | undefined, now = Date.now()): bo
   const age = now - new Date(value).getTime();
   return Number.isFinite(age) && age >= 0 && age <= 5 * 60 * 1000;
 }
+
+// Current key for new writes, previous key only for migration reads.
+// Missing current key is never silently replaced by the previous key.
+export function decryptWithRotation(value: string, userId: string, current: Buffer, previous?: Buffer | null): { secret: Buffer; needsRotation: boolean } {
+  try { return { secret: decryptFactor(value, userId, current), needsRotation: false }; }
+  catch (error) {
+    if (!previous) throw error;
+    return { secret: decryptFactor(value, userId, previous), needsRotation: true };
+  }
+}
+
+export function previousMfaKey(): Buffer | null {
+  const raw = process.env.MFA_PREVIOUS_ENCRYPTION_KEY?.trim();
+  if (!raw) return null;
+  if (!/^[a-fA-F0-9]{64}$/.test(raw)) throw new Error('Invalid previous MFA encryption key');
+  return Buffer.from(raw, 'hex');
+}
