@@ -37,6 +37,10 @@ A telecalling- and WhatsApp-first sales CRM prototype built to unify lead manage
 
 For an in-depth architectural deep-dive, see the [BRAIN.md](BRAIN.md) document.
 
+## Secure engineering
+
+All contributors and AI coding assistants must follow [AGENTS.md](AGENTS.md), [SECURITY.md](SECURITY.md) and the [DP-SEC-001 checklist](docs/SECURITY-CHECKLIST.md). These supplement the existing SDLC. Passing automated tests is not equivalent to production security certification.
+
 ## Engineering Software Development Life Cycle (SDLC)
 
 DialPulse Client CRM adheres to a formal, auditable 12-phase SDLC framework:

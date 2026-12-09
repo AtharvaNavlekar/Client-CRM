@@ -44,7 +44,8 @@
 
 ### 2.3 Automated Testing Gates
 - [ ] Unit & Integration suite passed: `npm test` (**100% pass rate**).
-- [ ] Automated security harness passed: `npm run test:security` (**38 / 38 passed, 0 vulnerabilities**).
+- [ ] Automated security harness passed: `bun run test:security` (all checks passed; record actual counts, not a security certification).
+- [ ] Complete applicable controls in [DP-SEC-001 security checklist](SECURITY-CHECKLIST.md); unresolved critical/high findings block release.
 - [ ] Zero skipped or flaky tests in the test run.
 - [ ] Test execution logs attached or referenced in the Release Ticket.
 

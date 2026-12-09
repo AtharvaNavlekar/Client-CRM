@@ -209,6 +209,10 @@ declare global {
 }
 
 // Input Validation Helpers
+// bcrypt consumes at most 72 UTF-8 bytes. Reject rather than silently truncate.
+const isBcryptPasswordInput = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= 72 && Buffer.byteLength(value, 'utf8') <= 72;
+
 const validateEmail = (email: any): boolean => {
   if (typeof email !== 'string') return false;
   const trimmed = email.trim();
@@ -448,8 +452,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     rateLimiters.loginAccountFailed,
     async (req, res) => {
     const requestId = req.securityContext?.requestId || crypto.randomUUID();
-    const { email, password } = req.body;
-    if (!email || !password) return res.status(400).json({ error: 'Email and password are required' });
+    const { email, password } = req.body ?? {};
+    if (!email || !isBcryptPasswordInput(password)) return res.status(400).json({ error: 'Invalid email or password format' });
     if (!validateEmail(email)) return res.status(400).json({ error: 'Invalid email address format' });
 
     const normalizedEmail = String(email).trim().toLowerCase();
@@ -471,7 +475,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    const isMatch = bcryptjs.compareSync(String(password), user.passwordHash);
+    const isMatch = bcryptjs.compareSync(password, user.passwordHash);
     if (!isMatch) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
@@ -828,14 +832,23 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(403).json({ error: 'Forbidden' });
     }
 
-    const { name, email, role, title, phone, password, teamId, managesTeamIds } = req.body;
-    if (!name || !email) return res.status(400).json({ error: 'Name and email are required' });
+    const { name, email, role, title, phone, password, teamId, managesTeamIds } = req.body ?? {};
+    if (typeof name !== 'string' || !name.trim() || name.length > 200 || !validateEmail(email)) {
+      return res.status(400).json({ error: 'Valid name and email are required' });
+    }
+    if (password !== undefined && password !== null && password !== '' && !isBcryptPasswordInput(password)) {
+      return res.status(400).json({ error: 'Invalid password format' });
+    }
 
     const validRoles = ['telecaller', 'tl', 'tl_head', 'it', 'owner', 'cto'];
-    let assignedRole = role || 'telecaller';
+    let assignedRole = role ?? 'telecaller';
     if (assignedRole === 'Rep') assignedRole = 'telecaller';
     if (assignedRole === 'Team Lead') assignedRole = 'tl';
     if (assignedRole === 'Admin') assignedRole = 'owner';
+    // Tenant invitations cannot create platform staff or arbitrary roles.
+    if (typeof assignedRole !== 'string' || !validRoles.includes(assignedRole)) {
+      return res.status(400).json({ error: 'Invalid tenant role', code: 'INVALID_ROLE' });
+    }
 
     const existingUsers = await db.select().from(schema.users).where(eq(schema.users.email, email.trim().toLowerCase())).limit(1);
     if (existingUsers.length > 0) return res.status(400).json({ error: 'A user with this email already exists' });

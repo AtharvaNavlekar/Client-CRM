@@ -1,4 +1,5 @@
 import http from 'http';
+import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import bcryptjs from 'bcryptjs';
 import { JWT_SECRET } from '../server/auth';
@@ -121,6 +122,37 @@ async function runTests() {
     body: { email: repEmail, password: validPassword }
   });
   const repToken = repLoginRes.data?.token;
+
+  // Defensive input checks: no coercion and no silent bcrypt truncation.
+  for (const [name, password] of [
+    ['Reject oversized password before bcrypt', 'x'.repeat(10000)],
+    ['Reject password exceeding 72 UTF-8 bytes', 'é'.repeat(37)],
+    ['Reject non-string password', { value: 'not-a-password' }]
+  ] as const) {
+    const response = await httpRequest('/api/auth/login', {
+      method: 'POST', body: { email: `invalid-${randomUUID()}@example.test`, password }
+    });
+    results.push({ name, category: 'Password Authentication', passed: response.status === 400,
+      details: `Expected HTTP 400, received ${response.status}`, expectedStatus: 400, actualStatus: response.status });
+  }
+
+  // Even an authorized tenant user manager must not create a platform role.
+  for (const role of ['platform_admin', 'platform_support', 'platform_security', 'unknown-role']) {
+    const response = await httpRequest('/api/users', {
+      method: 'POST', headers: { Authorization: `Bearer ${adminToken}` },
+      body: { name: 'Security regression fixture', email: `role-${randomUUID()}@example.test`, role }
+    });
+    results.push({ name: `Reject tenant invitation with role ${role}`, category: 'Admin Route Authorization',
+      passed: response.status === 400 && response.data?.code === 'INVALID_ROLE',
+      details: `Expected HTTP 400 INVALID_ROLE, received ${response.status}`, expectedStatus: 400, actualStatus: response.status });
+  }
+  const oversizedInvite = await httpRequest('/api/users', {
+    method: 'POST', headers: { Authorization: `Bearer ${adminToken}` },
+    body: { name: 'Security regression fixture', email: `password-${randomUUID()}@example.test`, role: 'telecaller', password: 'x'.repeat(10000) }
+  });
+  results.push({ name: 'Reject oversized invitation password', category: 'Password Authentication',
+    passed: oversizedInvite.status === 400, details: `Expected HTTP 400, received ${oversizedInvite.status}`,
+    expectedStatus: 400, actualStatus: oversizedInvite.status });
 
   // --------------------------------------------------------------------------
   // Category 2: Token Validation & Express Middleware

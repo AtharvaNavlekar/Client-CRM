@@ -16,3 +16,7 @@ exports/
 uploads/
 .aistudio/
 public/assets/
+
+# Local architecture analysis output (may contain sensitive source details)
+.ua/
+.understand-anything/

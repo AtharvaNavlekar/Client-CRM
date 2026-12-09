@@ -1,0 +1,64 @@
+# DP-SEC-001 — Secure engineering control register
+
+Scope: Client CRM. Standing policy for future changes. This register records requirements, not blanket PASS claims. On each affected control record status (PASS / FAIL / NOT APPLICABLE / UNVERIFIED), commit, affected path/line, evidence, test result, severity, owner and remediation. Default to UNVERIFIED until evidence exists. A missing feature is not automatically secure; assess applicability and do not build it just to satisfy a checklist.
+
+## Source references
+- [Understand Anything](https://github.com/Egonex-AI/Understand-Anything): codebase understanding, dependency and change impact analysis.
+- [Vibe Coding AppSecurity](https://github.com/dkpython7/Vibe-Coding/blob/main/AppSecurity.md): server input checks, password hashing, throttling, enumeration defense, managed identity evaluation.
+- Founder-supplied Ultimate Vibe Coding Security Audit Guide (30 categories).
+- Founder-supplied Vibe-Coded App Security Checklist, Rishabh Pandey (Dec 8, 2026): duplicate requests, password DoS, secrets, infrastructure, deployment and recovery.
+- OWASP ASVS and relevant cheat sheets are supplementary review references. These guides are not proof of compliance.
+
+## 30-category baseline
+
+| ID | Risk | Required control / evidence |
+|---|---|---|
+| SEC-01 | Broken access control | Server-side deny-by-default policy; positive and negative authorization tests. |
+| SEC-02 | IDOR/BOLA | Tenant and object scope in reads/writes, exports, jobs and storage; cross-tenant tests. |
+| SEC-03 | API key exposure | Backend-only credentials; scan client bundles, tracked source and history; rotate any exposure. |
+| SEC-04 | Price manipulation | Server-owned prices and financial calculations; reject tampered amounts. |
+| SEC-05 | Negative quantity | Validate numeric bounds, precision and database constraints. |
+| SEC-06 | Fake payments | Verify provider state, signed webhooks, amount/currency/reference and replay protection. |
+| SEC-07 | Coupon/reward abuse | Atomic usage limits and uniqueness; concurrency tests when applicable. |
+| SEC-08 | Privilege escalation | Trusted role assignment; prevent tenant-to-platform escalation, enforce privilege delegation, test unauthorized roles. |
+| SEC-09 | Authentication/OTP bypass | Bounded password input, secure hashing, generic account errors, distributed throttling, single-use OTP/recovery, privileged MFA. |
+| SEC-10 | Prompt injection | Treat retrieved text as data; independently authorize tools, isolate tenants, validate output and constrain sensitive actions. |
+| SEC-11 | XSS | Context-aware output encoding, safe rendering, HTML sanitization when needed, CSP. |
+| SEC-12 | Malicious uploads | Size/type/signature checks, private non-executable storage, malware scan and authorized download. |
+| SEC-13 | Environment leaks | Ignore local secrets, use approved secret storage, redact logs and rotate compromised keys. |
+| SEC-14 | Injection | Parameterized ORM/query operations; strict typed input and field allowlists. |
+| SEC-15 | JWT flaws | Algorithm, signature, issuer, audience, expiry and purpose verification; key management. |
+| SEC-16 | Rate limit bypass/DoS | Trusted proxy, IP/account/tenant limits, bounded body/timeout/concurrency, fail closed where critical. |
+| SEC-17 | RLS bypass | Tenant-scoped DB access, least-privilege DB roles; assess RLS/views/functions as defense in depth. |
+| SEC-18 | Predictable tokens | CSPRNG, sufficient entropy, short lifetimes, single use and protected storage. |
+| SEC-19 | CSRF | No sensitive GET writes; cookie-aware origin/token checks and SameSite. |
+| SEC-20 | CORS | Explicit trusted origins and restricted credentialed methods/headers. |
+| SEC-21 | SSRF | Restrict outbound destinations/redirects and block unauthorized internal/metadata services. |
+| SEC-22 | Session management | Revocation, rotation and reuse detection, secure cookie handling; avoid persistent browser bearer storage. |
+| SEC-23 | OAuth/SSO | Validate issuer, audience, signature, state/nonce, redirect, PKCE and linking when used. |
+| SEC-24 | Prototype pollution | Reject dangerous keys; strict schema and safe merges. |
+| SEC-25 | ReDoS | Bounded input and safe regex patterns. |
+| SEC-26 | WebSocket hijacking | Origin/session/channel authorization, message limits and expiry. |
+| SEC-27 | Template injection | Treat user content as data; safe template contexts and escaping. |
+| SEC-28 | Dependency risk | Frozen lockfile, trusted packages, vulnerability scanning, pinned CI tools. |
+| SEC-29 | Mass assignment | Explicit allowed request fields; prevent writes to protected identity/financial fields. |
+| SEC-30 | Misconfiguration | Validated production settings, HTTPS/security headers, no debug or demo data, private infrastructure. |
+
+## Additional operating controls
+
+- **Identity:** Argon2id preferred for new password systems; current bcrypt has a 72-byte bound. Do not silently truncate. Existing accounts using over-limit passwords need an approved reset/migration path before rollout. Benchmark work factors and reduce enumeration timing differences. Avoid lockout policies that can deny legitimate users service. Evaluate managed identity without rewriting the existing system blindly.
+- **Transactions:** scope idempotency by tenant, actor, operation and payload; durable uniqueness/atomic transactions for financial or retry-sensitive writes. Review refresh-token rotation races and session invalidation.
+- **Data:** minimize PII, mask logs/exports, restrict access and retention, use synthetic fixtures. Tenant-safe cache keys, TTL/invalidation, bounded pool, indexed queries and measured p95 latency. Do not cache stale permissions.
+- **Operations:** separate dev/staging/prod, private Redis/DB, encrypted transport/storage, tested backup restoration, alerting, cost limits for AI/SMS, capacity/WAF/redundancy based on risk. Review applicable privacy and finance obligations before real data.
+- **Supply chain:** review dependencies and tool permissions/licenses; use a dedicated secret scanner across current source/history and dependency/SAST checks before release; do not substitute pattern matching alone.
+- **Architecture:** inspect imports and trust boundaries before changing source. Optional Understand Anything analysis stays outside production runtime; ignore graph artifacts by default and review privacy before sending source to any third party.
+
+## Foundation implementation and outstanding evidence
+
+This increment adds server-side tenant-role allowlisting and password input bounds in login/invitations, negative HTTP regression checks, and a fail-closed existing client build secret check. CI evidence is required; no claim that the entire control register is implemented.
+
+Known open review items (do not claim fixed): browser bearer tokens are persisted in localStorage/sessionStorage in src/services/api.ts; migrate with CSRF/session compatibility review. Review atomic refresh rotation (server.ts), within-tenant role delegation and team scope, existing privileged identities, MFA, production JWT key strength/expiry and timing defenses. Review all password creation paths, including bootstrap, before rollout. Review tracked credentials.md and Git history for real secrets; rotate any exposed credentials. Current artifact check is limited; dedicated history scanning, dependency scanning and SAST remain outstanding. External tool installation, production infrastructure, backups/restore and legal compliance require separate evidence.
+
+## Per-change and release gate
+
+Each PR: read AGENTS.md; map affected controls; inspect dependency impact; preserve existing tests; test positive/negative paths; run bun run lint, bun run build and relevant tests; record CI links/counts and unverified controls. No unresolved critical/high security finding may be shipped. Full release review includes secret/history scanning, dependency/SAST, auth/tenant checks, applicable replay/DoS/input checks, deployment configuration, logs/alerts, restore drill, rollback and independent review appropriate to risk. See [release checklist](RELEASE-CHECKLIST.md). Do not deploy without owner approval.
