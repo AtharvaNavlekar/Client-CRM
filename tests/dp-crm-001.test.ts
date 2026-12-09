@@ -2,6 +2,7 @@
  * DIALPULSE CRM — DP-CRM-001 Comprehensive Functional (F01-F16) & Security (S01-S20) Verification Suite
  */
 import assert from 'node:assert';
+import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1185,6 +1186,49 @@ async function main() {
     assert.strictEqual(res.status, 0, `S20 script failed: ${res.stderr}\n${res.stdout}`);
     assert.ok(res.stdout.includes('S20_METRICS_OK'));
     return 'Error payloads sanitized & requireMetricsAuth enforced (401 unauth/wrong token, 200 valid token)';
+  });
+
+  await record('SEC-DELEGATION', 'Role delegation and team assignments cannot cross tenant boundaries', async () => {
+    const it = await login('karan@telecrm.in');
+    const invite = (token: string, role: string, extra: Record<string, unknown> = {}) =>
+      apiReq('/api/users', { method: 'POST', token, body: {
+        name: 'Synthetic security fixture', email: `delegation-${randomUUID()}@example.test`, role, ...extra
+      } });
+    const ownerFromIT = await invite(it.token, 'owner');
+    assert.strictEqual(ownerFromIT.status, 403);
+    assert.strictEqual(ownerFromIT.data.code, 'FORBIDDEN_DELEGATION');
+    const foreignTeam = await invite(apexOwner.token, 'telecaller', { teamId: 'team-zenith-bengaluru' });
+    assert.strictEqual(foreignTeam.status, 400);
+    assert.strictEqual(foreignTeam.data.code, 'INVALID_TEAM');
+    const foreignManaged = await invite(apexOwner.token, 'tl_head', { managesTeamIds: ['team-mumbai', 'team-zenith-bengaluru'] });
+    assert.strictEqual(foreignManaged.status, 400);
+    assert.strictEqual(foreignManaged.data.code, 'INVALID_TEAM');
+    assert.strictEqual((await invite(zenithOwner.token, 'tl', { teamId: 'team-mumbai' })).status, 400);
+    const itPolicy = await apiReq('/api/settings/roles', { method: 'PUT', token: it.token,
+      body: { rolePermissions: [{ role: 'it', scope: 'COMPANY', actions: ['VIEW', 'MANAGE_POLICY', 'DELETE'] }] } });
+    assert.strictEqual(itPolicy.status, 403);
+    return 'Five negative invitation and policy checks passed';
+  });
+
+  await record('SEC-PLATFORM', 'Platform support cannot perform lifecycle, billing or feature mutations', async () => {
+    const support = await login('support@platform.internal');
+    assert.strictEqual((await apiReq('/api/platform/tenants', { token: support.token })).status, 200);
+    for (const [method, url] of [
+      ['POST', '/api/platform/tenants/nonexistent-test-tenant/suspend'],
+      ['POST', '/api/platform/tenants/nonexistent-test-tenant/reactivate'],
+      ['POST', '/api/platform/billing/nonexistent-test-id/mark-paid'],
+      ['PUT', '/api/platform/features/nonexistent-test-id']
+    ]) {
+      const denied = await apiReq(url, { method, token: support.token, body: {} });
+      assert.strictEqual(denied.status, 403, url);
+    }
+    const impersonation = await apiReq('/api/platform/impersonate', { method: 'POST', token: support.token,
+      body: { targetUserId: apexRep.user.id, reason: 'Synthetic regression' } });
+    assert.strictEqual(impersonation.status, 501);
+    assert.strictEqual(impersonation.data.code, 'IMPERSONATION_UNSUPPORTED');
+    assert.ok(!impersonation.data.token && !impersonation.data.impersonating);
+    assert.strictEqual((await apiReq('/api/crawler-telemetry', { token: apexOwner.token })).status, 403);
+    return 'Support directory allowed; privileged mutations, unsafe impersonation and tenant access to global telemetry denied';
   });
 
   // Cleanup test leads and restore initial Apex settings

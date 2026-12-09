@@ -9,7 +9,7 @@ import { eq, sql, and, desc, or, ilike, inArray } from 'drizzle-orm';
 import * as schema from './server/db/schema';
 import express from 'express';
 import 'express-async-errors';
-import { can, getScope, canManageAssignee } from './server/policy';
+import { can, getScope, canManageAssignee, canDelegateTenantRole, canEditTenantRolePolicy } from './server/policy';
 import {
   tenantConfigService,
   validateLeadCustomFieldValues,
@@ -799,6 +799,45 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(400).json({ error: 'Invalid tenant role', code: 'INVALID_ROLE' });
     }
 
+    const ctx = req.securityContext!;
+    const tenantId = ctx.tenantId;
+    if (!tenantId || ctx.isPlatformStaff || ctx.impersonating ||
+        !['COMPANY', 'SYSTEM'].includes(await getScope(ctx)) ||
+        !canDelegateTenantRole(ctx.actorRole, assignedRole)) {
+      return res.status(403).json({ error: 'Role delegation is not permitted', code: 'FORBIDDEN_DELEGATION' });
+    }
+    // Team ownership must come from the authenticated tenant, not demo defaults.
+    const tenantTeams = await db.select({ id: schema.teams.id }).from(schema.teams)
+      .where(eq(schema.teams.tenantId, tenantId)).orderBy(schema.teams.id);
+    const allowedTeams = new Set(tenantTeams.map(t => t.id));
+    let selectedTeam: string | null = null;
+    let managedTeams: string[] | null = null;
+    if (assignedRole === 'telecaller' || assignedRole === 'tl') {
+      const requested = teamId ?? tenantTeams[0]?.id;
+      if (typeof requested !== 'string' || !allowedTeams.has(requested) || managesTeamIds != null) {
+        return res.status(400).json({ error: 'Select a valid team in your tenant', code: 'INVALID_TEAM' });
+      }
+      selectedTeam = requested;
+    } else if (assignedRole === 'tl_head') {
+      if (teamId != null || !Array.isArray(managesTeamIds) || managesTeamIds.length < 1 ||
+          managesTeamIds.length > 100 || managesTeamIds.some(id => typeof id !== 'string' || !allowedTeams.has(id))) {
+        return res.status(400).json({ error: 'Select valid supervised teams in your tenant', code: 'INVALID_TEAM' });
+      }
+      managedTeams = [...new Set<string>(managesTeamIds)];
+    } else if (teamId != null || managesTeamIds != null) {
+      return res.status(400).json({ error: 'Team fields are not permitted for this role', code: 'INVALID_TEAM' });
+    }
+    if (normalizeRoleName(ctx.actorRole) === 'it') {
+      const target = await tenantConfigService.getEffectiveRolePermission(assignedRole, tenantId);
+      if (!target || target.scope === 'PLATFORM') {
+        return res.status(403).json({ error: 'Role delegation is not permitted', code: 'FORBIDDEN_DELEGATION' });
+      }
+      for (const action of target.actions) {
+        if (!(await can(ctx, action))) {
+          return res.status(403).json({ error: 'Role delegation is not permitted', code: 'FORBIDDEN_DELEGATION' });
+        }
+      }
+    }
     const existingUsers = await db.select().from(schema.users).where(eq(schema.users.email, email.trim().toLowerCase())).limit(1);
     if (existingUsers.length > 0) return res.status(400).json({ error: 'A user with this email already exists' });
 
@@ -806,13 +845,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const defaultTitle: Record<string, string> = { owner: 'Owner', cto: 'CTO', it: 'IT Admin', tl_head: 'Head', tl: 'Team Lead', telecaller: 'Telecaller' };
 
     const newUser = {
-      id: `usr-${Date.now()}`,
-      tenantId: req.securityContext!.tenantId || null,
+      id: `usr-${crypto.randomUUID()}`,
+      tenantId,
       name: name.trim(),
       email: email.trim().toLowerCase(),
       role: assignedRole,
-      teamId: teamId || (assignedRole === 'telecaller' || assignedRole === 'tl' ? 'team-mumbai' : null),
-      managesTeamIds: managesTeamIds || (assignedRole === 'tl_head' ? ['team-mumbai', 'team-delhi'] : null),
+      teamId: selectedTeam,
+      managesTeamIds: managedTeams,
       passwordHash,
       title: title || defaultTitle[assignedRole] || 'Team Member',
       phone: phone || '+91 98' + Math.floor(10000000 + Math.random() * 90000000),
@@ -2362,7 +2401,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   // Dedicated Infrastructure Telemetry: Blocked AI Crawler attempts (separate from business audit log)
   targetApp.get('/api/crawler-telemetry', async (req, res) => {
-    if (!['owner', 'cto', 'it', 'Admin'].includes(req.user!.role)) {
+    if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'platform:manage'))) {
       return res.status(403).json({ error: 'Forbidden: Insufficient privileges to view infrastructure telemetry.' });
     }
     const blocks = getRecentCrawlerBlocks(100);
@@ -2441,7 +2480,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
-    if (!(await can(req.securityContext!, 'MANAGE_POLICY'))) {
+    if (!(await canEditTenantRolePolicy(req.securityContext!))) {
       adapterLogAudit(req, 'ACCESS_DENIED', 'Denied update to tenant role permissions', req.user, getClientIp(req), { actionType: 'MANAGE_POLICY' });
       return res.status(403).json({ error: 'Forbidden: Admin role required', code: 'FORBIDDEN' });
     }
@@ -2521,15 +2560,19 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   // PLATFORM OPERATIONS (Steps 1-5)
   // ==========================================
 
+  const isVerifiedPlatformStaff = (req: express.Request): boolean =>
+    Boolean(req.securityContext?.isPlatformStaff && req.user?.isPlatformStaff === true &&
+      ['platform_admin', 'platform_support', 'platform_security'].includes(req.user.role));
+
   // Step 1: Tenant directory and lifecycle control
   targetApp.get('/api/platform/tenants', async (req, res) => {
-    if (!req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Forbidden' });
+    if (!isVerifiedPlatformStaff(req)) return res.status(403).json({ error: 'Forbidden' });
     const tenants = await db.select().from(schema.tenants);
     res.json(tenants);
   });
 
   targetApp.get('/api/platform/tenants/:id', async (req, res) => {
-    if (!req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Forbidden' });
+    if (!isVerifiedPlatformStaff(req)) return res.status(403).json({ error: 'Forbidden' });
     const { id } = req.params;
     const tenants = await db.select().from(schema.tenants).where(eq(schema.tenants.id, id)).limit(1);
     if (!tenants.length) return res.status(404).json({ error: 'Not found' });
@@ -2537,7 +2580,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   });
 
   targetApp.post('/api/platform/tenants/:id/suspend', async (req, res) => {
-    if (!req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Forbidden' });
+    if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
     const { id } = req.params;
     await db.update(schema.tenants).set({ status: 'suspended' }).where(eq(schema.tenants.id, id));
     adapterLogAudit(req, 'PLATFORM_ACTION', `Suspended tenant ${id}`, req.user, getClientIp(req));
@@ -2545,7 +2588,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   });
 
   targetApp.post('/api/platform/tenants/:id/reactivate', async (req, res) => {
-    if (!req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Forbidden' });
+    if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
     const { id } = req.params;
     await db.update(schema.tenants).set({ status: 'active' }).where(eq(schema.tenants.id, id));
     adapterLogAudit(req, 'PLATFORM_ACTION', `Reactivated tenant ${id}`, req.user, getClientIp(req));
@@ -2554,30 +2597,20 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   // Step 2: Cross-tenant Security Operations Center
   targetApp.get('/api/platform/soc/alerts', async (req, res) => {
-    if (!req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Forbidden' });
+    if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
     res.json([]);
   });
 
   // Step 3: Impersonation
   targetApp.post('/api/platform/impersonate', rateLimiters.sensitiveAdmin, async (req, res) => {
-    if (!req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Forbidden' });
-    const { targetUserId, reason } = req.body;
-    if (!targetUserId || !reason) return res.status(400).json({ error: 'Target User ID and reason are required' });
-    
-    const usersData = await db.select().from(schema.users).where(eq(schema.users.id, targetUserId)).limit(1);
-    if (!usersData.length) return res.status(404).json({ error: 'User not found' });
-    const targetUser = usersData[0];
-
-    adapterLogAudit(req, 'PLATFORM_IMPERSONATION', `Platform staff impersonating ${targetUserId} for reason: ${reason}`, req.user, getClientIp(req), { severity: 'CRITICAL', targetUserId });
-    
-    const sessionId = req.securityContext!.sessionId;
-    const token = signAccessToken({ id: targetUser.id, email: targetUser.email, role: targetUser.role as any, tenantId: targetUser.tenantId, isPlatformStaff: true }, sessionId);
-    
-    res.json({ token, impersonating: targetUser });
+    if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'users:impersonate_tenant'))) return res.status(403).json({ error: 'Forbidden' });
+    // The previous stub issued a mismatched subject/session token and returned
+    // a raw user row without establishing an impersonation session. Fail closed.
+    return res.status(501).json({ error: 'Impersonation initiation is not enabled', code: 'IMPERSONATION_UNSUPPORTED' });
   });
 
   targetApp.post('/api/platform/impersonate/end', async (req, res) => {
-    if (!req.isPlatformStaff) return res.status(403).json({ error: 'Forbidden' });
+    if (!isVerifiedPlatformStaff(req)) return res.status(403).json({ error: 'Forbidden' });
     
     // Find active session in postgres
     const activeRecords = await db.select().from(impersonationSessions)
@@ -2602,23 +2635,23 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   // Step 4: Billing across tenants
   targetApp.get('/api/platform/billing', async (req, res) => {
-    if (!req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Forbidden' });
+    if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
     res.json([]);
   });
 
   targetApp.post('/api/platform/billing/:id/mark-paid', async (req, res) => {
-    if (!req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Forbidden' });
+    if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
     res.json({ success: true });
   });
 
   // Step 5: Feature-flag / release control
   targetApp.get('/api/platform/features', async (req, res) => {
-    if (!req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Forbidden' });
+    if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
     res.json([]);
   });
 
   targetApp.put('/api/platform/features/:id', async (req, res) => {
-    if (!req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Forbidden' });
+    if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
     res.json({ success: true });
   });
 

@@ -218,3 +218,20 @@ export function requirePolicy(
     }
   };
 }
+
+// Fixed delegation ceiling independent of tenant-editable action grants.
+export function canDelegateTenantRole(actorRole: string, targetRole: string): boolean {
+  const actor = normalizeRoleName(actorRole);
+  const operational = ['telecaller', 'tl', 'tl_head'];
+  if (actor === 'owner') return [...operational, 'it', 'cto', 'owner'].includes(targetRole);
+  if (actor === 'cto') return [...operational, 'it', 'cto'].includes(targetRole);
+  if (actor === 'it') return operational.includes(targetRole);
+  return false;
+}
+
+export async function canEditTenantRolePolicy(context: SecurityContext): Promise<boolean> {
+  return Boolean(context && !context.isPlatformStaff && !context.impersonating &&
+    ['owner', 'cto'].includes(normalizeRoleName(context.actorRole)) &&
+    ['COMPANY', 'SYSTEM'].includes(await getScope(context)) &&
+    await can(context, 'MANAGE_POLICY'));
+}
