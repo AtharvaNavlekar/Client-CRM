@@ -3,15 +3,19 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { hashPasswordAsync } from '../server/security/passwords';
 import { and, eq, sql } from 'drizzle-orm';
 import { db, queryClient, closeDatabaseConnections } from '../server/db/client';
-import { leads, users, tenants, tenantSettings } from '../server/db/schema';
+import { leads, users, tenants, tenantSettings, sessions } from '../server/db/schema';
 
 test('live production role separation and concurrent HTTP permission revocation', async () => {
   const suffix = randomBytes(6).toString('hex');
   const controlRole = 'dp_test_control_' + suffix, tenantRole = 'dp_test_tenant_' + suffix;
   const controlPassword = randomBytes(24).toString('hex'), tenantPassword = randomBytes(24).toString('hex');
-  let controlCreated = false, tenantCreated = false;
+  let controlCreated = false, tenantCreated = false, fixtureCreated = false;
+  const browserFixtureId = 'dp-mfa-test-' + suffix;
+  const browserFixtureEmail = browserFixtureId + '@example.test';
+  const browserEnabled = process.env.DP_BROWSER_E2E === 'true';
   try {
     // Only ephemeral CI roles, no real credentials or identities.
     const ownerUrl = new URL(process.env.DATABASE_URL!);
@@ -22,13 +26,22 @@ test('live production role separation and concurrent HTTP permission revocation'
     tenantCreated = true;
     await queryClient.unsafe(`GRANT dialpulse_control_runtime TO "${controlRole}"`);
     await queryClient.unsafe(`GRANT dialpulse_tenant_runtime TO "${tenantRole}"`);
+    if (browserEnabled) {
+      assert.equal(process.env.CI, 'true');
+      assert.match(ownerUrl.pathname, /^\/dialpulse_ci_/);
+      const fixturePassword = process.env.DIALPULSE_DEV_DEMO_PASSWORD;
+      assert.ok(fixturePassword, 'Synthetic test password required');
+      await db.insert(users).values({ id: browserFixtureId, email: browserFixtureEmail, name: 'Synthetic MFA fixture', role: 'owner', tenantId: 'tenant-apex', isPlatformStaff: false, passwordHash: await hashPasswordAsync(fixturePassword) });
+      fixtureCreated = true;
+    }
     const child = spawnSync(process.execPath, ['--import', 'tsx', path.join(process.cwd(), 'tests', 'fixtures', 'tenant-runtime-child.ts')], {
-      env: { ...process.env, NODE_ENV: 'production', K_SERVICE: '', DIALPULSE_NO_AUTOSTART: 'true', DATABASE_URL: roleUrl(controlRole, controlPassword), TENANT_DATABASE_URL: roleUrl(tenantRole, tenantPassword), SKIP_DEV_PROVISIONING: 'true', RATE_LIMIT_STORE: 'memory', RATE_LIMIT_REQUIRE_REDIS: 'false' },
-      encoding: 'utf8', timeout: process.env.DP_BROWSER_E2E === 'true' ? 120000 : 45000
+      env: { ...process.env, NODE_ENV: 'production', K_SERVICE: '', DIALPULSE_NO_AUTOSTART: 'true', DATABASE_URL: roleUrl(controlRole, controlPassword), TENANT_DATABASE_URL: roleUrl(tenantRole, tenantPassword), SKIP_DEV_PROVISIONING: 'true', RATE_LIMIT_STORE: 'memory', RATE_LIMIT_REQUIRE_REDIS: 'false', DP_BROWSER_MFA_FIXTURE_EMAIL: browserFixtureEmail },
+      encoding: 'utf8', timeout: browserEnabled ? 180000 : 45000
     });
     // Do not include subprocess diagnostics that might contain credentials.
     assert.equal(child.status, 0, 'Restricted production database/HTTP verification failed: ' + (child.stdout || '').split('\n').filter(x => /^RUNTIME_TEST_(PASS|FAIL)/.test(x)).join(' '));
     assert.match(child.stdout, /RUNTIME_TEST_PASS/);
+    if (browserEnabled) assert.match(child.stdout, /RUNTIME_TEST_PASS: Chromium production MFA lifecycle/);
     const unsafe = spawnSync(process.execPath, ['--import', 'tsx', path.join(process.cwd(), 'tests', 'fixtures', 'tenant-runtime-child.ts')], {
       env: { ...process.env, NODE_ENV: 'production', K_SERVICE: '', DIALPULSE_NO_AUTOSTART: 'true', TENANT_DATABASE_URL: roleUrl(tenantRole, tenantPassword), DP_TEST_EXPECT_UNSAFE_ROLE: 'true' }, encoding: 'utf8', timeout: 15000
     });
@@ -73,6 +86,10 @@ test('live production role separation and concurrent HTTP permission revocation'
       else await db.delete(tenantSettings).where(eq(tenantSettings.tenantId, tenantId));
     }
   } finally {
+    if (fixtureCreated) {
+      await db.delete(sessions).where(eq(sessions.userId,browserFixtureId));
+      await db.delete(users).where(eq(users.id,browserFixtureId));
+    }
     if (tenantCreated) await queryClient.unsafe(`DROP ROLE "${tenantRole}"`);
     if (controlCreated) await queryClient.unsafe(`DROP ROLE "${controlRole}"`);
     await closeDatabaseConnections();

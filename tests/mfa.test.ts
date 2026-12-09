@@ -63,8 +63,10 @@ test('MFA enrollment revokes password-only sessions, login consumes codes and st
     assert.equal(denied.status, 403);
     const step = await request('/api/auth/mfa/step-up', { password, code: totpAt(secret, counter + 1) }, login.data.token);
     assert.equal(step.status, 200);
-    const recovered = await request('/api/auth/login', { email, password, mfaCode: codes[0] });
-    assert.equal(recovered.status, 200);
+    const recoveryAttempts = await Promise.all([request('/api/auth/login', { email, password, mfaCode: codes[0] }),request('/api/auth/login', { email, password, mfaCode: codes[0] })]);
+    assert.equal(recoveryAttempts.filter(r=>r.status===200).length,1,'Concurrent recovery use must have exactly one winner');
+    assert.equal(recoveryAttempts.filter(r=>r.status===401).length,1);
+    const recovered = recoveryAttempts.find(r=>r.status===200)!;
     assert.equal(recovered.data.securityContext.mfaSetupOnly, true);
     assert.ok(!recovered.cookie || recovered.cookie.includes('refreshToken=;'));
     const deniedData = await fetch(url + '/api/leads', { headers: { Authorization: 'Bearer ' + recovered.data.token } });
@@ -77,6 +79,27 @@ test('MFA enrollment revokes password-only sessions, login consumes codes and st
     assert.equal(reused.status, 401);
     const replacement = await request('/api/auth/mfa/start', { password }, recovered.data.token);
     assert.equal(replacement.status, 200);
+    let replacementBits=0,replacementValue=0;
+    const replacementBytes:number[]=[];
+    for (const char of replacement.data.secret as string) {
+      replacementValue=(replacementValue<<5)|'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(char);replacementBits+=5;
+      if(replacementBits>=8){replacementBytes.push((replacementValue>>>(replacementBits-8))&255);replacementBits-=8;}
+    }
+    const replacementSecret=Buffer.from(replacementBytes), replacementCounter=Math.floor(Date.now()/30000);
+    const replacementConfirm=await request('/api/auth/mfa/confirm',{password,code:totpAt(replacementSecret,replacementCounter-1)},recovered.data.token);
+    assert.equal(replacementConfirm.status,200);
+    const replacementCodes:string[]=replacementConfirm.data.recoveryCodes;
+    assert.equal(replacementCodes.length,8);
+    assert.equal((await request('/api/auth/login',{email,password,mfaCode:codes[1]})).status,401,'Old unused recovery code must not survive replacement');
+    const relogin=await request('/api/auth/login',{email,password,mfaCode:totpAt(replacementSecret,replacementCounter)});
+    assert.equal(relogin.status,200);
+    const regenerated=await request('/api/auth/mfa/recovery-codes',{password,code:totpAt(replacementSecret,replacementCounter+1)},relogin.data.token);
+    assert.equal(regenerated.status,200);
+    assert.equal(regenerated.data.recoveryCodes.length,8);
+    assert.equal((await request('/api/auth/login',{email,password,mfaCode:replacementCodes[0]})).status,401,'Regeneration invalidates prior unused recovery codes');
+    const nextRecovery=await request('/api/auth/login',{email,password,mfaCode:regenerated.data.recoveryCodes[0]});
+    assert.equal(nextRecovery.status,200);
+    assert.equal(nextRecovery.data.securityContext.mfaSetupOnly,true);
   } finally {
     await db.delete(sessions).where(eq(sessions.userId, id));
     await db.delete(users).where(eq(users.id, id));

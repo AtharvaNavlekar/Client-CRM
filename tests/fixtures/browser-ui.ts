@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { chromium, type Page } from 'playwright';
+import { totpAt } from '../../server/security/totp';
 import type { Express } from 'express';
 import { mountProductionUi } from '../../server/routes/productionUi';
 import { createServer } from 'node:https';
@@ -64,10 +65,77 @@ export async function verifyBuiltUi(app: Express) {
         await owner.locator('#login-email-input').waitFor({state:'visible'});
         await ownerContext.close();
         console.log('RUNTIME_TEST_PASS: Chromium production CSP, synthetic login, reload, cross-tab logout and privileged setup screen');
+
+        const email = process.env.DP_BROWSER_MFA_FIXTURE_EMAIL || '';
+        assert.ok(/^dp-mfa-test-[a-f0-9]+@example\.test$/.test(email));
+        const firstContext = await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1280,height:900}});
+        const first = await firstContext.newPage();
+        first.setDefaultTimeout(15000);
+        await first.goto(base);
+        await syntheticSignIn(first,email,password);
+        await first.getByRole('heading',{name:'Authenticator setup required'}).waitFor({state:'visible'});
+        const enrolled = await enrollSyntheticAuthenticator(first,password);
+        await syntheticSignIn(first,email,password,totpAt(enrolled.secret,enrolled.counter+1));
+        await first.getByText('Account security',{exact:true}).waitFor({state:'visible'});
+        const recoveryContext = await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1280,height:900}});
+        const recovery = await recoveryContext.newPage();
+        recovery.setDefaultTimeout(15000);
+        await recovery.goto(base);
+        await syntheticSignIn(recovery,email,password,enrolled.recoveryCodes[0]);
+        await recovery.getByRole('heading',{name:'Authenticator setup required'}).waitFor({state:'visible'});
+        // Recovery revokes the original browser's session, even across contexts.
+        await first.reload();
+        await first.locator('#login-email-input').waitFor({state:'visible'});
+        await firstContext.close();
+        const replaced = await enrollSyntheticAuthenticator(recovery,password);
+        await syntheticSignIn(recovery,email,password,totpAt(replaced.secret,replaced.counter+1));
+        await recovery.getByRole('button',{name:'User account and role menu'}).waitFor({state:'visible'});
+        await recovery.getByRole('button',{name:'User account and role menu'}).click();
+        await recovery.getByRole('button',{name:'Sign Out',exact:true}).click();
+        await recovery.locator('#login-email-input').waitFor({state:'visible'});
+        await recoveryContext.close();
+        console.log('RUNTIME_TEST_PASS: Chromium production MFA lifecycle');
       } finally { await browser.close(); }
     } finally {
       server.closeAllConnections();
       await new Promise<void>(resolve=>server.close(()=>resolve()));
     }
   } finally { rmSync(folder,{recursive:true,force:true}); }
+}
+
+/** Generates authenticator responses exclusively for the dedicated ephemeral
+ * CI identity. No screenshot, trace, storage export or credential logging. */
+async function enrollSyntheticAuthenticator(page: Page, password: string) {
+  await page.getByLabel('Current password').fill(password);
+  await page.getByRole('button',{name:'Generate setup key'}).click();
+  const setup = page.locator('details code');
+  await setup.waitFor({state:'visible'});
+  const key = (await setup.textContent() || '').trim();
+  if (!/^[A-Z2-7]{32}$/.test(key)) throw new Error('Invalid synthetic setup fixture');
+  let bits = 0, acc = 0;
+  const bytes: number[] = [];
+  for (const symbol of key) {
+    acc = (acc << 5) | 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(symbol);
+    bits += 5;
+    if (bits >= 8) { bits -= 8; bytes.push((acc >>> bits) & 255); }
+  }
+  const secret = Buffer.from(bytes);
+  const counter = Math.floor(Date.now()/30000);
+  await page.getByLabel('Current password').fill(password);
+  await page.getByLabel('New authenticator code').fill(totpAt(secret,counter));
+  await page.getByRole('button',{name:'Confirm authenticator'}).click();
+  const acknowledge = page.getByRole('button',{name:'I saved the codes — sign in again'});
+  await acknowledge.waitFor({state:'visible'});
+  const recoveryCodes = await page.locator('details ul li').allTextContents();
+  assert.equal(recoveryCodes.length,8);
+  assert.ok(recoveryCodes.every(value=>/^[a-f0-9]{32}$/.test(value)));
+  await acknowledge.click();
+  await page.locator('#login-email-input').waitFor({state:'visible'});
+  return { secret, counter, recoveryCodes };
+}
+async function syntheticSignIn(page: Page, email: string, password: string, code?: string) {
+  await page.locator('#login-email-input').fill(email);
+  await page.locator('#login-password-input').fill(password);
+  if (code) await page.locator('#login-mfa-code').fill(code);
+  await page.locator('#btn-login-submit').click();
 }

@@ -1169,7 +1169,6 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       });
     }
 
-    validateLeadOptionalFields(req.body);
     validateLeadComplianceFields(req.body);
     // Validate pipeline stage against tenant-configured stages
     let resolvedStage: string;
