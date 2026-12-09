@@ -27,8 +27,8 @@ test('synthetic PostgreSQL backup, isolated restore, RLS and tamper rejection',a
   run('scripts/restore.ts',[file],env);
   const count=(e:NodeJS.ProcessEnv)=>pgTool('psql',['-X','-At','-v','ON_ERROR_STOP=1','-c','SELECT count(*) FROM leads'],e).trim();
   assert.equal(count(target.env),count(source.env));
-  const denied=pgTool('psql',['-X','-At','-v','ON_ERROR_STOP=1','-c',"BEGIN; SET LOCAL ROLE dialpulse_tenant_runtime; SELECT count(*) FROM leads; ROLLBACK;"],target.env);
-  assert.match(denied,/\b0\b/);
+  const denied=pgTool('psql',['-X','-qAt','-v','ON_ERROR_STOP=1','-c',"BEGIN; SET LOCAL ROLE dialpulse_tenant_runtime; SELECT count(*) FROM leads; ROLLBACK;"],target.env).trim();
+  assert.equal(denied,'0','Restored RLS must deny reads without tenant context');
   assert.throws(()=>run('scripts/restore.ts',[file],env));
   appendFileSync(file,'tampered');
   assert.throws(()=>run('scripts/restore.ts',[file],env));

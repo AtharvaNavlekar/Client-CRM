@@ -84,13 +84,25 @@ jobs:
           bun run db:migrate
           bun run db:seed
 
-      - name: Select matching PostgreSQL 16 client tools
+      - name: Select maintenance clients from the running PostgreSQL service image
+        env:
+          PG_SERVICE_ID: ${{ job.services.postgres.id }}
         run: |
-          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends postgresql-client-16
-          fi
-          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          set -euo pipefail
+          IMAGE="$(docker inspect --format '{{.Image}}' "$PG_SERVICE_ID")"
+          [[ "$IMAGE" =~ ^sha256:[a-f0-9]{64}$ ]]
+          TOOL_DIR="$(mktemp -d "$RUNNER_TEMP/dp-pg-tools.XXXXXX")"
+          for TOOL in psql pg_dump pg_restore; do
+            cat > "$TOOL_DIR/$TOOL" <<EOF
+          #!/bin/bash
+          set -euo pipefail
+          exec /usr/bin/docker run --rm --network host --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges --mount type=bind,source=/tmp,target=/tmp -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGCONNECT_TIMEOUT -e PGSSLMODE "$IMAGE" "$TOOL" "\$@"
+          EOF
+            chmod 700 "$TOOL_DIR/$TOOL"
+          done
+          "$TOOL_DIR/pg_dump" --version
+          "$TOOL_DIR/pg_restore" --version
+          echo "$TOOL_DIR" >> "$GITHUB_PATH"
 
       - name: Synthetic database backup and isolated restore rehearsal
         run: bun run test:recovery
@@ -415,6 +427,10 @@ jobs:
       - name: Generate local architecture index
         if: always()
         run: bun run arch:map
-      - name: Audit dependencies
+      - name: Audit dependencies (mandatory high/critical gate)
         if: always()
         run: bun run security:audit
+      - name: Report all dependency advisories for triage
+        if: always()
+        continue-on-error: true
+        run: bun audit --audit-level=low
