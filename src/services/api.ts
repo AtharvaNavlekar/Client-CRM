@@ -414,10 +414,6 @@ export const api = {
     outcome: string;
     notes?: string;
     callbackReminder?: string | null;
-    repId?: string;
-    repName?: string;
-    userName?: string;
-    userRole?: string;
   }): Promise<{ call: Call; lead: Lead }> {
     const res = await authFetch('/api/calls', {
       method: 'POST',
@@ -495,8 +491,6 @@ export const api = {
     leadId?: string;
     initialMessage?: string;
     assignedRepId?: string;
-    userName?: string;
-    userRole?: string;
   }): Promise<Ticket> {
     const res = await authFetch('/api/tickets', {
       method: 'POST',
@@ -508,17 +502,16 @@ export const api = {
 
   async replyTicket(
     ticketId: string,
-    replyData: string | { text: string; updateStatus?: string; sender?: string; senderRole?: string },
-    updateStatus?: string,
-    userName?: string,
-    userRole?: string
+    replyData: string | { text: string; updateStatus?: string },
+    updateStatus?: string
   ): Promise<Ticket> {
     const text = typeof replyData === 'string' ? replyData : replyData.text;
     const status = typeof replyData === 'object' ? (replyData.updateStatus || updateStatus) : updateStatus;
+    const payload = status !== undefined ? { text, updateStatus: status } : { text };
     const res = await authFetch(`/api/tickets/${ticketId}/replies`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, updateStatus: status, userName, userRole })
+      body: JSON.stringify(payload)
     });
     return res.json();
   },

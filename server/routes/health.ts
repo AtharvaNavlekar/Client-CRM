@@ -65,6 +65,16 @@ healthRouter.get('/ready', async (req, res) => {
 
   const status = isReady ? 'ok' : 'error';
   const statusCode = isReady ? 200 : 503;
+  const strictProduction = process.env.NODE_ENV === 'production' && !isManagedPreviewRuntime();
+
+  res.setHeader('Cache-Control', 'no-store');
+  if (strictProduction) {
+    return res.status(statusCode).json({
+      status,
+      database: checks.database === 'UP',
+      ready: isReady
+    });
+  }
 
   res.status(statusCode).json({
     status,
@@ -75,6 +85,7 @@ healthRouter.get('/ready', async (req, res) => {
 
 // METRICS EXPORT
 healthRouter.get('/metrics', requireMetricsAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.set('Content-Type', 'text/plain; version=0.0.4');
   res.send(metricsRegistry.metrics());
 });

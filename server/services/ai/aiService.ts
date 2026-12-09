@@ -11,14 +11,28 @@ import { logger } from '../../infrastructure/logger';
 import { validateAudioPayload } from '../../security/requestValidation';
 import { aiRequestCount, aiErrorCount, aiLatency } from '../../infrastructure/metrics';
 
-class AIService {
+/**
+ * H02 — Treat all AI model outputs as untrusted plain text.
+ * Strips control characters (preserving tabs/newlines) and enforces a strict size cap.
+ */
+export function sanitizeUntrustedAiText(raw: unknown, maxLength = 32000): string {
+  if (typeof raw !== 'string') {
+    throw new Error('Invalid transcription result');
+  }
+  if (raw.length > maxLength) {
+    throw new Error('Invalid transcription result');
+  }
+  return raw.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim();
+}
+
+export class AIService {
   private provider: AIProvider;
   private isSimulated: boolean;
 
-  constructor() {
+  constructor(providerOverride?: AIProvider, forceNonSimulated = false) {
     const apiKey = process.env.GEMINI_API_KEY;
-    this.isSimulated = !apiKey;
-    this.provider = new GeminiProvider(apiKey);
+    this.isSimulated = forceNonSimulated ? false : !apiKey;
+    this.provider = providerOverride || new GeminiProvider(apiKey);
   }
 
   /**
@@ -32,7 +46,7 @@ class AIService {
     
     if (context.isPlatformStaff || context.impersonating || context.mfaSetupOnly || !context.tenantId) throw new Error('Unauthorized to use AI services');
     validateAudioPayload(audioBase64, mimeType);
-    // 1. Authorization
+    // 1. Authorization (strictly enforced outside the AI model)
     if (!(await can(context, 'ai:use'))) {
       await auditService.logNormal({
         eventType: 'AI_DENIED' as any,
@@ -76,7 +90,7 @@ class AIService {
         aiLatency.observe({ model: aiConfig.models.transcription, operation: 'transcribe' }, duration);
 
         if (typeof result.text !== 'string' || result.text.length > 32000 || !Number.isSafeInteger(result.estimatedTokens) || result.estimatedTokens < 0 || result.estimatedTokens > 1000000 || !Number.isFinite(result.estimatedCost) || result.estimatedCost < 0) throw new Error('Invalid transcription result');
-        resultText = result.text.replace(/\0/g, '');
+        resultText = sanitizeUntrustedAiText(result.text, 32000);
         tokens = result.estimatedTokens;
         cost = result.estimatedCost;
       }

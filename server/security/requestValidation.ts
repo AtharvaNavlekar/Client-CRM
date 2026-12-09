@@ -118,3 +118,447 @@ export function validateLeadOptionalFields(body: Record<string, unknown>): void 
   }
   for (const field of ['confirmed','overrideCompliance']) if (body[field] !== undefined && typeof body[field] !== 'boolean') throw new AppError('VALIDATION_ERROR',400,'Invalid confirmation field');
 }
+
+const EMPTY_KEYS: ReadonlySet<string> = new Set();
+
+export function validateBoundedText(value: unknown, min: number, max: number): value is string {
+  return typeof value === 'string' && !value.includes('\0') && value.trim().length >= min && value.length <= max;
+}
+
+export function assertAllowedKeys(
+  value: unknown,
+  allowed: ReadonlySet<string>,
+  label: string
+): Record<string, unknown> {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new AppError('VALIDATION_ERROR', 400, `Invalid ${label}`);
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!allowed.has(key)) {
+      throw new AppError('VALIDATION_ERROR', 400, `Unexpected ${label} field`);
+    }
+  }
+  return record;
+}
+
+export function assertNoQueryParams(query: Record<string, unknown>): void {
+  assertAllowedKeys(query, EMPTY_KEYS, 'query parameter');
+}
+
+export const ALLOWED_CALL_OUTCOMES: ReadonlySet<string> = new Set([
+  'Interested',
+  'Follow-up',
+  'Not interested',
+  'Converted',
+  'Connected',
+  'No Answer',
+  'Busy',
+  'Callback Requested',
+  'Callback Scheduled',
+  'Call Back Later',
+  'Wrong Number',
+  'Voicemail'
+]);
+
+const CALL_CREATE_KEYS: ReadonlySet<string> = new Set([
+  'leadId',
+  'outcome',
+  'disposition',
+  'duration',
+  'notes',
+  'timestamp',
+  'callbackReminder'
+]);
+
+export interface ValidatedCallCreatePayload {
+  leadId: string;
+  outcome: string;
+  duration: number;
+  notes: string;
+  callTimestamp: string;
+  complianceTimestamp: Date;
+  callbackReminder: string | null | undefined;
+}
+
+export function validateCallCreatePayload(
+  body: unknown,
+  options: { isProduction: boolean }
+): ValidatedCallCreatePayload {
+  const record = assertAllowedKeys(body, CALL_CREATE_KEYS, 'call request');
+  const { leadId, outcome, disposition, duration, notes, timestamp, callbackReminder } = record;
+
+  if (!validateBoundedText(leadId, 1, 200)) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Lead ID required');
+  }
+
+  if (outcome !== undefined && outcome !== null && typeof outcome !== 'string') {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid call outcome');
+  }
+  if (disposition !== undefined && disposition !== null && typeof disposition !== 'string') {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid call disposition');
+  }
+  const rawOutcome = (typeof outcome === 'string' && outcome.trim())
+    ? outcome
+    : (typeof disposition === 'string' && disposition.trim())
+      ? disposition
+      : 'Connected';
+  const resolvedOutcome = rawOutcome.trim();
+  if (!ALLOWED_CALL_OUTCOMES.has(resolvedOutcome)) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid call disposition/outcome');
+  }
+
+  if (duration !== undefined && duration !== null && !isBoundedNumber(duration, 86400)) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Call duration must be between 0 and 86400 seconds.');
+  }
+  const parsedDuration = duration === undefined || duration === null ? 0 : Math.floor(Number(duration));
+
+  let cleanNotes = '';
+  if (notes !== undefined && notes !== null) {
+    if (typeof notes !== 'string' || notes.includes('\0') || notes.length > 2000) {
+      throw new AppError('VALIDATION_ERROR', 400, 'Call notes must be a string up to 2000 characters.');
+    }
+    cleanNotes = notes.trim();
+  }
+
+  const now = new Date();
+  let callTimestamp = now.toISOString();
+  let complianceTimestamp = now;
+  if (timestamp !== undefined && timestamp !== null && timestamp !== '') {
+    // Never allow client-supplied timestamps to bypass quiet-hours or rolling-window compliance in production.
+    if (options.isProduction) {
+      throw new AppError('VALIDATION_ERROR', 400, 'Client-supplied call timestamp is not permitted in production.');
+    }
+    if (!isLeadRevisionTimestamp(timestamp)) {
+      throw new AppError('VALIDATION_ERROR', 400, 'Invalid call timestamp.');
+    }
+    const parsedTs = new Date(timestamp);
+    if (!Number.isFinite(parsedTs.getTime())) {
+      throw new AppError('VALIDATION_ERROR', 400, 'Invalid call timestamp.');
+    }
+    callTimestamp = parsedTs.toISOString();
+    complianceTimestamp = parsedTs;
+  }
+
+  let nextCallbackReminder: string | null | undefined = undefined;
+  if (callbackReminder !== undefined) {
+    if (callbackReminder === null || callbackReminder === '') {
+      nextCallbackReminder = null;
+    } else {
+      if (!isLeadRevisionTimestamp(callbackReminder)) {
+        throw new AppError('VALIDATION_ERROR', 400, 'Invalid callbackReminder timestamp.');
+      }
+      const parsedCb = new Date(callbackReminder);
+      if (!Number.isFinite(parsedCb.getTime())) {
+        throw new AppError('VALIDATION_ERROR', 400, 'Invalid callbackReminder timestamp.');
+      }
+      nextCallbackReminder = parsedCb.toISOString();
+    }
+  }
+
+  return {
+    leadId: leadId.trim(),
+    outcome: resolvedOutcome,
+    duration: parsedDuration,
+    notes: cleanNotes,
+    callTimestamp,
+    complianceTimestamp,
+    callbackReminder: nextCallbackReminder
+  };
+}
+
+const MESSAGE_CREATE_KEYS: ReadonlySet<string> = new Set([
+  'leadId',
+  'text',
+  'channel',
+  'direction',
+  'overrideCompliance'
+]);
+
+export interface ValidatedMessageCreatePayload {
+  leadId: string;
+  text: string;
+  channel: 'whatsapp' | 'sms';
+  direction: 'outbound';
+  overrideCompliance: boolean;
+}
+
+export function validateMessageCreatePayload(body: unknown): ValidatedMessageCreatePayload {
+  const record = assertAllowedKeys(body, MESSAGE_CREATE_KEYS, 'message request');
+  const { leadId, text, channel, direction = 'outbound', overrideCompliance = false } = record;
+  if (
+    !validateBoundedText(leadId, 1, 200) ||
+    !validateBoundedText(text, 1, 2000) ||
+    (channel !== undefined && channel !== 'whatsapp' && channel !== 'sms') ||
+    direction !== 'outbound' ||
+    typeof overrideCompliance !== 'boolean'
+  ) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      400,
+      'Invalid message input; inbound replies require a verified ingestion path'
+    );
+  }
+  return {
+    leadId: leadId.trim(),
+    text: text.trim(),
+    channel: (channel ?? 'whatsapp') as 'whatsapp' | 'sms',
+    direction: 'outbound',
+    overrideCompliance
+  };
+}
+
+const SIMULATE_REPLY_KEYS: ReadonlySet<string> = new Set(['leadId', 'text', 'customText']);
+
+export function validateSimulateReplyPayload(body: unknown): { leadId: string; replyText: string } {
+  const record = assertAllowedKeys(body, SIMULATE_REPLY_KEYS, 'reply simulation request');
+  const { leadId, text, customText } = record;
+  if (!validateBoundedText(leadId, 1, 200)) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid lead ID');
+  }
+  if (text !== undefined && typeof text !== 'string') {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid reply text');
+  }
+  if (customText !== undefined && typeof customText !== 'string') {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid reply text');
+  }
+  const replyText = text ?? customText ?? 'Synthetic reply for development testing.';
+  if (!validateBoundedText(replyText, 1, 2000)) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid reply text');
+  }
+  return { leadId: leadId.trim(), replyText: replyText.trim() };
+}
+
+const TRANSCRIBE_KEYS: ReadonlySet<string> = new Set(['audioBase64', 'mimeType']);
+
+export function validateTranscribePayload(body: unknown): { base64: string; mime: string } {
+  const record = assertAllowedKeys(body, TRANSCRIBE_KEYS, 'transcription request');
+  const { audioBase64, mimeType } = record;
+  if (!audioBase64 || typeof audioBase64 !== 'string') {
+    throw new AppError('VALIDATION_ERROR', 400, 'audioBase64 string is required.');
+  }
+  if (mimeType !== undefined && !validateBoundedText(mimeType, 1, 100)) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid or unsupported audio payload');
+  }
+  return validateAudioPayload(audioBase64, mimeType ?? 'audio/webm');
+}
+
+const TICKET_CREATE_KEYS: ReadonlySet<string> = new Set([
+  'subject',
+  'priority',
+  'leadId',
+  'initialMessage',
+  'assignedRepId'
+]);
+
+export interface ValidatedTicketCreatePayload {
+  subject: string;
+  priority: 'Low' | 'Medium' | 'High';
+  leadId: string | null;
+  initialMessage: string | null;
+  assignedRepId: string | undefined;
+}
+
+export function validateTicketCreatePayload(body: unknown): ValidatedTicketCreatePayload {
+  const record = assertAllowedKeys(body, TICKET_CREATE_KEYS, 'ticket request');
+  const { subject, priority = 'Medium', leadId, initialMessage, assignedRepId } = record;
+  if (
+    !validateBoundedText(subject, 1, 200) ||
+    !['Low', 'Medium', 'High'].includes(priority as string) ||
+    (leadId !== undefined && leadId !== null && !validateBoundedText(leadId, 1, 200)) ||
+    (initialMessage !== undefined && initialMessage !== null && initialMessage !== '' && !validateBoundedText(initialMessage, 1, 2000)) ||
+    (assignedRepId !== undefined && !validateBoundedText(assignedRepId, 1, 200))
+  ) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid ticket input');
+  }
+  return {
+    subject: subject.trim(),
+    priority: priority as 'Low' | 'Medium' | 'High',
+    leadId: typeof leadId === 'string' ? leadId.trim() : null,
+    initialMessage: typeof initialMessage === 'string' && initialMessage.trim() ? initialMessage.trim() : null,
+    assignedRepId: typeof assignedRepId === 'string' ? assignedRepId.trim() : undefined
+  };
+}
+
+const TICKET_REPLY_KEYS: ReadonlySet<string> = new Set(['text', 'updateStatus']);
+
+export function validateTicketReplyPayload(body: unknown): {
+  text: string;
+  updateStatus: 'Open' | 'In Progress' | 'Resolved' | undefined;
+} {
+  const record = assertAllowedKeys(body, TICKET_REPLY_KEYS, 'ticket reply request');
+  const { text, updateStatus } = record;
+  if (
+    !validateBoundedText(text, 1, 2000) ||
+    (updateStatus !== undefined && !['Open', 'In Progress', 'Resolved'].includes(updateStatus as string))
+  ) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid reply input');
+  }
+  return {
+    text: text.trim(),
+    updateStatus: updateStatus as 'Open' | 'In Progress' | 'Resolved' | undefined
+  };
+}
+
+const TICKET_UPDATE_KEYS: ReadonlySet<string> = new Set(['status', 'priority', 'assignedRepId']);
+
+export function validateTicketUpdatePayload(body: unknown): {
+  status: 'Open' | 'In Progress' | 'Resolved' | undefined;
+  priority: 'Low' | 'Medium' | 'High' | undefined;
+  assignedRepId: string | undefined;
+} {
+  const record = assertAllowedKeys(body, TICKET_UPDATE_KEYS, 'ticket update request');
+  const { status, priority, assignedRepId } = record;
+  if (
+    (status !== undefined && !['Open', 'In Progress', 'Resolved'].includes(status as string)) ||
+    (priority !== undefined && !['Low', 'Medium', 'High'].includes(priority as string)) ||
+    (assignedRepId !== undefined && !validateBoundedText(assignedRepId, 1, 200))
+  ) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid ticket input');
+  }
+  return {
+    status: status as 'Open' | 'In Progress' | 'Resolved' | undefined,
+    priority: priority as 'Low' | 'Medium' | 'High' | undefined,
+    assignedRepId: typeof assignedRepId === 'string' ? assignedRepId.trim() : undefined
+  };
+}
+
+// --- DP-SEC-001-C: Auth, Sessions & MFA ---
+const LOGIN_KEYS: ReadonlySet<string> = new Set(['email', 'password', 'mfaCode']);
+export function validateLoginPayload(body: unknown): {
+  email: unknown;
+  password: unknown;
+  mfaCode: string | undefined;
+} {
+  const record = assertAllowedKeys(body, LOGIN_KEYS, 'login request');
+  const { email, password, mfaCode } = record;
+  if (mfaCode !== undefined && mfaCode !== null && mfaCode !== '') {
+    if (typeof mfaCode !== 'string' || mfaCode.length > 100 || mfaCode.includes('\0')) {
+      throw new AppError('VALIDATION_ERROR', 400, 'Invalid authenticator code format');
+    }
+  }
+  return {
+    email,
+    password,
+    mfaCode: typeof mfaCode === 'string' && mfaCode.trim() ? mfaCode.trim() : undefined
+  };
+}
+
+const REFRESH_KEYS: ReadonlySet<string> = new Set(['expectedUserId']);
+export function validateRefreshPayload(body: unknown): { expectedUserId: string | undefined } {
+  const record = assertAllowedKeys(body, REFRESH_KEYS, 'refresh request');
+  const { expectedUserId } = record;
+  if (expectedUserId !== undefined && !validateBoundedText(expectedUserId, 1, 200)) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid refresh request');
+  }
+  return { expectedUserId: expectedUserId as string | undefined };
+}
+
+const MFA_START_KEYS: ReadonlySet<string> = new Set(['password']);
+export function validateMfaStartPayload(body: unknown): { password: unknown } {
+  const record = assertAllowedKeys(body, MFA_START_KEYS, 'MFA start request');
+  return { password: record.password };
+}
+
+const MFA_VERIFY_KEYS: ReadonlySet<string> = new Set(['password', 'code']);
+export function validateMfaVerifyPayload(body: unknown): { password: unknown; code: unknown } {
+  const record = assertAllowedKeys(body, MFA_VERIFY_KEYS, 'MFA verification request');
+  return { password: record.password, code: record.code };
+}
+
+const SWITCH_USER_KEYS: ReadonlySet<string> = new Set(['userId']);
+export function validateSwitchUserPayload(body: unknown): { userId: string } {
+  const record = assertAllowedKeys(body, SWITCH_USER_KEYS, 'switch-user request');
+  if (!validateBoundedText(record.userId, 1, 200)) {
+    throw new AppError('VALIDATION_ERROR', 400, 'User ID is required');
+  }
+  return { userId: record.userId.trim() };
+}
+
+// --- DP-SEC-001-D: Compliance ---
+const COMPLIANCE_CHECK_QUERY_KEYS: ReadonlySet<string> = new Set([
+  'entityType',
+  'entityId',
+  'leadId',
+  'channel'
+]);
+export function validateComplianceCheckQuery(query: Record<string, unknown>): void {
+  assertAllowedKeys(query, COMPLIANCE_CHECK_QUERY_KEYS, 'query parameter');
+}
+
+// --- DP-SEC-001-E: Users, Settings & Feature Checks ---
+const USER_CREATE_KEYS: ReadonlySet<string> = new Set([
+  'name',
+  'email',
+  'role',
+  'title',
+  'phone',
+  'password',
+  'teamId',
+  'managesTeamIds'
+]);
+export function validateUserCreatePayload(body: unknown): Record<string, unknown> {
+  const record = assertAllowedKeys(body, USER_CREATE_KEYS, 'user creation request');
+  if (record.title !== undefined && record.title !== null && !validateBoundedText(record.title, 0, 100)) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid user title');
+  }
+  if (record.phone !== undefined && record.phone !== null && !validateBoundedText(record.phone, 0, 40)) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid user phone');
+  }
+  return record;
+}
+
+const SETTINGS_FIELDS_KEYS: ReadonlySet<string> = new Set(['customFields']);
+export function validateSettingsFieldsPayload(body: unknown): unknown[] {
+  const record = assertAllowedKeys(body, SETTINGS_FIELDS_KEYS, 'custom fields request');
+  if (!Array.isArray(record.customFields) || record.customFields.length > 100) {
+    throw new AppError('VALIDATION_ERROR', 400, 'customFields must be an array of at most 100 items');
+  }
+  return record.customFields;
+}
+
+const SETTINGS_ROLES_KEYS: ReadonlySet<string> = new Set(['rolePermissions']);
+export function validateSettingsRolesPayload(body: unknown): unknown[] {
+  const record = assertAllowedKeys(body, SETTINGS_ROLES_KEYS, 'role permissions request');
+  if (!Array.isArray(record.rolePermissions) || record.rolePermissions.length > 50) {
+    throw new AppError('VALIDATION_ERROR', 400, 'rolePermissions must be an array of at most 50 items');
+  }
+  return record.rolePermissions;
+}
+
+const SETTINGS_PIPELINE_KEYS: ReadonlySet<string> = new Set(['pipelineStages', 'stages']);
+export function validateSettingsPipelinePayload(body: unknown): unknown[] {
+  const record = assertAllowedKeys(body, SETTINGS_PIPELINE_KEYS, 'pipeline stages request');
+  const stages = record.pipelineStages ?? record.stages;
+  if (!Array.isArray(stages) || stages.length > 50) {
+    throw new AppError('VALIDATION_ERROR', 400, 'pipelineStages must be an array of at most 50 items');
+  }
+  return stages;
+}
+
+const FEATURE_CHECK_QUERY_KEYS: ReadonlySet<string> = new Set(['feature']);
+export function validateFeatureCheckQuery(query: Record<string, unknown>): void {
+  assertAllowedKeys(query, FEATURE_CHECK_QUERY_KEYS, 'query parameter');
+  if (query.feature !== undefined && !validateBoundedText(query.feature, 1, 100)) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Invalid feature flag name');
+  }
+}
+
+// --- DP-SEC-001-G & H01: Platform Operations ---
+const TENANT_SUSPEND_KEYS: ReadonlySet<string> = new Set(['reason', 'suspensionReason']);
+export function validateTenantSuspendPayload(body: unknown): { reason: string | null } {
+  const record = assertAllowedKeys(body, TENANT_SUSPEND_KEYS, 'tenant suspension request');
+  const raw = record.reason ?? record.suspensionReason;
+  if (raw === undefined || raw === null || raw === '') return { reason: null };
+  if (!validateBoundedText(raw, 1, 500)) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Suspension reason must be 1 to 500 characters');
+  }
+  return { reason: raw.trim() };
+}
+
+export function assertEmptyBody(body: unknown, label: string): void {
+  assertAllowedKeys(body, EMPTY_KEYS, label);
+}
+
+

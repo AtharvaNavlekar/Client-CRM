@@ -92,9 +92,7 @@ export const SupportView: React.FC<SupportViewProps> = ({ leads, users }) => {
         subject: newSubject.trim(),
         priority: newPriority,
         leadId: newLeadId || undefined,
-        initialMessage: newInitialMsg.trim(),
-        userName: currentUser?.name,
-        userRole: currentUser?.role
+        initialMessage: newInitialMsg.trim()
       });
       setTickets(prev => [created, ...prev]);
       setSelectedTicket(created);
@@ -116,9 +114,7 @@ export const SupportView: React.FC<SupportViewProps> = ({ leads, users }) => {
     setIsSendingReply(true);
     try {
       const updated = await api.replyTicket(selectedTicket.id, {
-        text: replyText.trim(),
-        sender: currentUser?.name || 'Support Agent',
-        senderRole: currentUser?.role || 'telecaller'
+        text: replyText.trim()
       });
       setSelectedTicket(updated);
       setTickets(prev => prev.map(t => t.id === updated.id ? updated : t));

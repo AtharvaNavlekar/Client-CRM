@@ -1,6 +1,38 @@
 import { normalizeImportedLead } from './src/utils/leadImport';
 import { bulkLeadUpdateError } from './server/jobs/types';
-import { validateApiEnvelope, validateCompliancePatch, validateLeadComplianceFields, validateLeadOptionalFields, validateAudioPayload, isBoundedNumber, isLeadRevisionTimestamp } from './server/security/requestValidation';
+import {
+  validateApiEnvelope,
+  validateCompliancePatch,
+  validateLeadComplianceFields,
+  validateLeadOptionalFields,
+  validateAudioPayload,
+  isBoundedNumber,
+  isLeadRevisionTimestamp,
+  assertAllowedKeys,
+  assertNoQueryParams,
+  assertEmptyBody,
+  validateBoundedText,
+  validateCallCreatePayload,
+  validateMessageCreatePayload,
+  validateSimulateReplyPayload,
+  validateTranscribePayload,
+  validateTicketCreatePayload,
+  validateTicketReplyPayload,
+  validateTicketUpdatePayload,
+  validateLoginPayload,
+  validateRefreshPayload,
+  validateMfaStartPayload,
+  validateMfaVerifyPayload,
+  validateSwitchUserPayload,
+  validateComplianceCheckQuery,
+  validateUserCreatePayload,
+  validateSettingsFieldsPayload,
+  validateSettingsRolesPayload,
+  validateSettingsPipelinePayload,
+  validateFeatureCheckQuery,
+  validateTenantSuspendPayload
+} from './server/security/requestValidation';
+import { validateEnvironmentIsolation } from './server/security/environmentIsolation';
 import { browserPolicy } from './server/security/browserPolicy';
 import { mountProductionUi } from './server/routes/productionUi';
 import { evaluateCompliance } from './server/compliance';
@@ -41,6 +73,7 @@ import jwt from 'jsonwebtoken';
 import { isBcryptPasswordInput, hashPasswordAsync, verifyLoginPassword } from './server/security/passwords';
 import { initializeDatabase } from './server/db/init';
 import { aiService } from './server/services/ai/aiService';
+import { aiConfig } from './server/services/ai/aiConfig';
 import {
   calculateReports,
   sanitizeUser,
@@ -266,6 +299,9 @@ export async function configureApp(
   targetApp: express.Express = app,
   options: ConfigureAppOptions = {}
 ) {
+  // H03: Fail-closed preview/staging/dev vs production environment isolation check
+  validateEnvironmentIsolation(process.env);
+
   const rlConfig = options.rateLimiterOptions?.config ?? loadRateLimitConfig();
 
   // Trust proxy strictly validated (never permissive 'true')
@@ -391,6 +427,7 @@ export async function configureApp(
   targetApp.use('/api/jobs', enforceImpersonationForRawData);
   targetApp.use('/api/compliance', enforceImpersonationForRawData);
   targetApp.use('/api/users', enforceImpersonationForRawData);
+  targetApp.use('/api/transcribe', enforceImpersonationForRawData);
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
   const list: Record<string, string> = Object.create(null);
@@ -415,7 +452,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     rateLimiters.loginAccountFailed,
     async (req, res) => {
     const requestId = req.securityContext?.requestId || crypto.randomUUID();
-    const { email, password, mfaCode } = req.body ?? {};
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    const { email, password, mfaCode } = validateLoginPayload(req.body);
     if (!email || !isBcryptPasswordInput(password)) return res.status(400).json({ error: 'Invalid email or password format' });
     if (!validateEmail(email)) return res.status(400).json({ error: 'Invalid email address format' });
 
@@ -568,14 +606,12 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   });
 
   targetApp.post('/api/auth/refresh', rateLimiters.sessionRefresh, async (req, res) => {
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const cookies = parseCookies(req.headers.cookie);
     const rawRefreshToken = cookies['refreshToken'];
     if (!rawRefreshToken) return res.status(401).json({ error: 'Refresh token is required', code: 'REFRESH_TOKEN_REQUIRED' });
 
-    const expectedUserId = req.body?.expectedUserId;
-    if (expectedUserId !== undefined && (typeof expectedUserId !== 'string' || !expectedUserId || expectedUserId.length > 200)) {
-      return res.status(400).json({ error: 'Invalid refresh request', code: 'INVALID_REQUEST' });
-    }
+    const { expectedUserId } = validateRefreshPayload(req.body);
     const rotated = await rotateRefreshSession(rawRefreshToken, {
       ip: getClientIp(req), userAgent: req.headers['user-agent']?.substring(0, 255)
     }, expectedUserId);
@@ -596,36 +632,46 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   });
 
   targetApp.get('/api/auth/mfa/status', async (req, res) => {
+    assertNoQueryParams(req.query as Record<string, unknown>);
     res.json({ enabled: await isMfaEnabled(req.user!.id), available: Boolean(mfaKey()), setupOnly: Boolean(req.securityContext?.mfaSetupOnly) });
   });
   const mfaFailure = (res: express.Response, code: string) =>
     res.status(code === 'MFA_UNAVAILABLE' ? 503 : 403).json({ code, error: 'MFA operation denied; verify credentials, setup state and a fresh code' });
   targetApp.post('/api/auth/mfa/start', rateLimiters.sensitiveAdmin, async (req, res) => {
-    const result = await startMfa(req.user!.id, req.securityContext!.sessionId!, req.body?.password);
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    const { password } = validateMfaStartPayload(req.body);
+    const result = await startMfa(req.user!.id, req.securityContext!.sessionId!, password);
     if (result.ok === false) return mfaFailure(res, result.code);
     res.json({ secret: result.secret });
   });
   targetApp.post('/api/auth/mfa/confirm', rateLimiters.sensitiveAdmin, async (req, res) => {
-    const result = await confirmMfa(req.user!.id, req.securityContext!.sessionId!, req.body?.password, req.body?.code);
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    const { password, code } = validateMfaVerifyPayload(req.body);
+    const result = await confirmMfa(req.user!.id, req.securityContext!.sessionId!, password, code);
     if (result.ok === false) return mfaFailure(res, result.code);
     res.clearCookie('refreshToken', { path: '/api/auth', httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' });
     await adapterLogAudit(req, 'SECURITY_ALERT', 'Authenticator MFA enrolled; previous sessions revoked', req.user, getClientIp(req));
     res.json({ success: true, reauthenticationRequired: true, recoveryCodes: result.recoveryCodes });
   });
   targetApp.post('/api/auth/mfa/recovery-codes', rateLimiters.sensitiveAdmin, async (req, res) => {
-    const result = await regenerateRecoveryCodes(req.user!.id, req.securityContext!.sessionId!, req.body?.password, req.body?.code);
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    const { password, code } = validateMfaVerifyPayload(req.body);
+    const result = await regenerateRecoveryCodes(req.user!.id, req.securityContext!.sessionId!, password, code);
     if (result.ok === false) return mfaFailure(res, result.code);
     await adapterLogAudit(req, 'SECURITY_ALERT', 'Authenticator recovery codes replaced', req.user, getClientIp(req));
     res.json({ recoveryCodes: result.recoveryCodes });
   });
   targetApp.post('/api/auth/mfa/step-up', rateLimiters.sensitiveAdmin, async (req, res) => {
-    const result = await stepUpMfa(req.user!.id, req.securityContext!.sessionId!, req.body?.password, req.body?.code);
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    const { password, code } = validateMfaVerifyPayload(req.body);
+    const result = await stepUpMfa(req.user!.id, req.securityContext!.sessionId!, password, code);
     if (result.ok === false) return mfaFailure(res, result.code);
     await adapterLogAudit(req, 'SECURITY_ALERT', 'Authenticator step-up verified', req.user, getClientIp(req));
     res.json({ success: true, validForSeconds: 300 });
   });
 
   targetApp.get('/api/auth/me', async (req, res) => {
+    assertNoQueryParams(req.query as Record<string, unknown>);
     if (!req.user || !req.user.id) return res.status(401).json({ error: 'Not authenticated' });
     const usersData = await db.select().from(schema.users).where(eq(schema.users.id, req.user.id)).limit(1);
     const user = usersData[0];
@@ -647,9 +693,12 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     });
   });
 
+  const LOGOUT_KEYS = new Set(['refreshToken']);
   targetApp.post('/api/auth/logout', async (req, res) => {
     // Authentication middleware already verified the bearer and its persisted session.
     // Never select a revocation target from an unverified cookie/body/JWT decode.
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    assertAllowedKeys(req.body, LOGOUT_KEYS, 'logout request');
     const actorId = req.user?.id;
     const sessionId = req.securityContext?.sessionId;
     if (!actorId || !sessionId || !(await revokeSessionFamily(actorId, sessionId, 'logout'))) {
@@ -663,16 +712,21 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   
   targetApp.get('/api/auth/sessions', async (req, res) => {
+    assertNoQueryParams(req.query as Record<string, unknown>);
     if (!req.user) return res.status(401).json({ error: 'Unauthorized' });
-    const userSessions = await db.select().from(sessions).where(eq(sessions.userId, req.user.id));
+    const userSessions = await db.select().from(sessions).where(eq(schema.sessions.userId, req.user.id));
     // Filter out active ones for display
     const active = userSessions.filter(s => !s.revokedAt && new Date(s.expiresAt) > new Date());
     res.json({ sessions: active.map(s => ({ id: s.id, createdAt: s.createdAt, lastUsedAt: s.lastUsedAt, expiresAt: s.expiresAt, lastUsedIp: s.lastUsedIp, current: s.id === req.securityContext?.sessionId })) });
   });
 
   targetApp.delete('/api/auth/sessions/:id', rateLimiters.sensitiveAdmin, async (req, res) => {
+    assertNoQueryParams(req.query as Record<string, unknown>);
     if (!req.user) return res.status(401).json({ error: 'Unauthorized' });
     const sessionId = req.params.id;
+    if (!validateBoundedText(sessionId, 1, 200)) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid session ID' });
+    }
     if (!(await revokeSessionFamily(req.user.id, sessionId, 'user_revoked'))) {
       return res.status(404).json({ error: 'Session not found' });
     }
@@ -681,6 +735,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   // Switch user (Privilege Escalation Protected: Owner / CTO within same tenant only)
   targetApp.post('/api/auth/switch-user', rateLimiters.sensitiveAdmin, async (req, res) => {
+    assertNoQueryParams(req.query as Record<string, unknown>);
     if (!allowDemoUserSwitch()) {
       return res.status(403).json({ error: 'Demo account switching is disabled', code: 'DEMO_SWITCH_DISABLED' });
     }
@@ -692,10 +747,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
-    const { userId } = req.body;
-    if (!userId || typeof userId !== 'string') {
-      return res.status(400).json({ error: 'User ID is required' });
-    }
+    const { userId } = validateSwitchUserPayload(req.body);
     const targetUsers = await db
       .select()
       .from(schema.users)
@@ -754,6 +806,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
+    assertNoQueryParams(req.query as Record<string, unknown>);
     if (!(await can(req.securityContext!, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Team access denied' });
     const scope = await getScope(req.securityContext!);
     const context = req.securityContext!;
@@ -775,6 +828,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    if (!(await can(req.securityContext!, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Directory access denied' });
 
     const scope = await getScope(req.securityContext!);
     if (scope === 'DENY') {
@@ -798,12 +853,14 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   // Account creation is gated by MANAGE_USERS permission
   targetApp.post('/api/users', tenantRoute(async (req, res) => {
+    assertNoQueryParams(req.query as Record<string, unknown>);
     if (!(await can(req.securityContext!, 'users:create'))) {
       await adapterLogAudit(req, 'ACCESS_DENIED', `Denied MANAGE_USERS`, req.user, getClientIp(req), { actionType: 'MANAGE_USERS' });
       return res.status(403).json({ error: 'Forbidden' });
     }
 
-    const { name, email, role, title, phone, password, teamId, managesTeamIds } = req.body ?? {};
+    const validatedBody = validateUserCreatePayload(req.body);
+    const { name, email, role, title, phone, password, teamId, managesTeamIds } = validatedBody as any;
     if (typeof name !== 'string' || !name.trim() || name.length > 200 || !validateEmail(email)) {
       return res.status(400).json({ error: 'Valid name and email are required' });
     }
@@ -881,9 +938,21 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       authVersion: 1
     };
 
-    await db.insert(schema.users).values(newUser);
+    await db.transaction(async (tx) => {
+      await tx.insert(schema.users).values(newUser);
+      await auditService.logCritical({
+        eventType: AuditEvents.USER_CREATED,
+        outcome: AuditOutcomes.SUCCESS,
+        securityContext: req.securityContext!,
+        resourceType: 'User',
+        resourceId: newUser.id,
+        action: 'USER_INVITED',
+        reason: `Created user ${newUser.name}`,
+        metadata: { userId: newUser.id, role: newUser.role, teamId: newUser.teamId },
+        tx
+      });
+    });
 
-    await adapterLogAudit(req, 'USER_INVITED', `Created user ${newUser.name}`, req.user, getClientIp(req));
     res.json(sanitizeUser(newUser as any));
   }));
 
@@ -1001,7 +1070,11 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const { id } = req.params;
+    if (!validateBoundedText(id, 1, 200)) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid lead ID' });
+    }
     const rows = await db.select().from(schema.leads).where(and(eq(schema.leads.tenantId, tenantId), eq(schema.leads.id, id))).limit(1);
     const lead = rows[0];
     if (!lead) return denyLeadAccess(req, res, id, 'VIEW_LEAD');
@@ -1053,6 +1126,10 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const tenantId = req.securityContext?.tenantId;
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    if (!validateBoundedText(req.params.id, 1, 200)) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid job ID' });
     }
     const job = await jobRepository.getJobById(req.params.id, tenantId);
     if (!job) {
@@ -1710,16 +1787,24 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   }));
 
   // 6. Calls APIs
+  const CALLS_QUERY_KEYS = new Set(['leadId', 'repId']);
   targetApp.get('/api/calls', tenantRoute(async (req, res) => {
     const tenantId = req.securityContext?.tenantId;
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
 
+    assertAllowedKeys(req.query, CALLS_QUERY_KEYS, 'query parameter');
     const requestedRepId = req.query.repId as string | undefined;
     const requestedLeadId = req.query.leadId as string | undefined;
+    if (requestedRepId !== undefined && !validateBoundedText(requestedRepId, 1, 200)) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid repId filter' });
+    }
+    if (requestedLeadId !== undefined && !validateBoundedText(requestedLeadId, 1, 200)) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid leadId filter' });
+    }
 
-    if (!(await can(req.securityContext!, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Read access denied' });
+    if (!(await can(req.securityContext!, 'calls:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Read access denied' });
     const scope = await getScope(req.securityContext!);
     if (scope === 'DENY') {
       return res.json([]);
@@ -1727,9 +1812,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     // If querying calls for a specific lead, verify lead belongs to tenant and caller can read that lead
     if (requestedLeadId) {
-      const leadRows = await db.select().from(schema.leads).where(eq(schema.leads.id, requestedLeadId)).limit(1);
+      const leadRows = await db
+        .select()
+        .from(schema.leads)
+        .where(and(eq(schema.leads.id, requestedLeadId), eq(schema.leads.tenantId, tenantId)))
+        .limit(1);
       const targetLead = leadRows[0];
-      if (!targetLead || targetLead.tenantId !== tenantId) {
+      if (!targetLead) {
         return res.status(403).json({ error: 'Forbidden: Cannot access calls for this lead.', code: 'FORBIDDEN' });
       }
       if (!(await can(req.securityContext!, 'leads:read', { tenantId: targetLead.tenantId || undefined, teamId: targetLead.teamId ?? '', ownerId: targetLead.assignedRepId }))) {
@@ -1753,12 +1842,34 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     } else if (scope === 'TEAM') {
       if (!req.securityContext!.actorTeamId) return res.json([]);
       if (requestedRepId) {
+        const [targetRep] = await db
+          .select({ id: schema.users.id, teamId: schema.users.teamId })
+          .from(schema.users)
+          .where(and(eq(schema.users.id, requestedRepId), eq(schema.users.tenantId, tenantId)))
+          .limit(1);
+        if (!targetRep || targetRep.teamId !== req.securityContext!.actorTeamId) {
+          return res.status(403).json({
+            error: 'Forbidden: Cannot access calls outside your team scope.',
+            code: 'FORBIDDEN'
+          });
+        }
         conditions.push(eq(schema.calls.repId, requestedRepId));
       }
       conditions.push(eq(schema.calls.teamId, req.securityContext!.actorTeamId));
     } else if (scope === 'ALL_TEAMS') {
       if (!req.securityContext!.actorManagesTeamIds?.length) return res.json([]);
       if (requestedRepId) {
+        const [targetRep] = await db
+          .select({ id: schema.users.id, teamId: schema.users.teamId })
+          .from(schema.users)
+          .where(and(eq(schema.users.id, requestedRepId), eq(schema.users.tenantId, tenantId)))
+          .limit(1);
+        if (!targetRep || !targetRep.teamId || !req.securityContext!.actorManagesTeamIds.includes(targetRep.teamId)) {
+          return res.status(403).json({
+            error: 'Forbidden: Cannot access calls outside your managed teams.',
+            code: 'FORBIDDEN'
+          });
+        }
         conditions.push(eq(schema.calls.repId, requestedRepId));
       }
       conditions.push(inArray(schema.calls.teamId, req.securityContext!.actorManagesTeamIds));
@@ -1770,79 +1881,37 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     res.json(calls);
   }));
 
-  const ALLOWED_CALL_OUTCOMES = new Set([
-    'Interested',
-    'Follow-up',
-    'Not interested',
-    'Converted',
-    'Connected',
-    'No Answer',
-    'Busy',
-    'Callback Requested',
-    'Callback Scheduled',
-    'Call Back Later',
-    'Wrong Number',
-    'Voicemail'
-  ]);
-
   targetApp.post('/api/calls', tenantRoute(async (req, res) => {
     const tenantId = req.securityContext?.tenantId;
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
 
-    const { leadId, outcome, disposition, duration, notes, timestamp, callbackReminder } = req.body;
-    if (!leadId || typeof leadId !== 'string') {
-      return res.status(400).json({ error: 'Lead ID required', code: 'VALIDATION_ERROR' });
-    }
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    const {
+      leadId,
+      outcome: resolvedOutcome,
+      duration: parsedDuration,
+      notes: cleanNotes,
+      callTimestamp,
+      complianceTimestamp,
+      callbackReminder: nextCallbackReminder
+    } = validateCallCreatePayload(req.body, { isProduction: process.env.NODE_ENV === 'production' });
 
-    const resolvedOutcome = String(outcome || disposition || 'Connected').trim();
-    if (!ALLOWED_CALL_OUTCOMES.has(resolvedOutcome)) {
-      return res.status(400).json({
-        error: `Invalid call disposition/outcome "${resolvedOutcome}".`,
-        code: 'VALIDATION_ERROR'
-      });
-    }
-
-    const parsedDuration = duration === undefined || duration === null ? 0 : Number(duration);
-    if (duration != null && !isBoundedNumber(duration, 86400)) {
-      return res.status(400).json({ error: 'Call duration must be between 0 and 86400 seconds.', code: 'VALIDATION_ERROR' });
-    }
-
-    let callTimestamp = new Date().toISOString();
-    if (timestamp !== undefined && timestamp !== null && String(timestamp).trim() !== '') {
-      const parsedTs = Date.parse(String(timestamp));
-      if (Number.isNaN(parsedTs)) {
-        return res.status(400).json({ error: 'Invalid call timestamp.', code: 'VALIDATION_ERROR' });
-      }
-      callTimestamp = new Date(parsedTs).toISOString();
-    }
-
-    let nextCallbackReminder: string | null | undefined = undefined;
-    if (callbackReminder !== undefined) {
-      if (callbackReminder === null || String(callbackReminder).trim() === '') {
-        nextCallbackReminder = null;
-      } else {
-        const parsedCb = Date.parse(String(callbackReminder));
-        if (Number.isNaN(parsedCb)) {
-          return res.status(400).json({ error: 'Invalid callbackReminder timestamp.', code: 'VALIDATION_ERROR' });
-        }
-        nextCallbackReminder = new Date(parsedCb).toISOString();
-      }
-    }
-
-    const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, leadId)).limit(1);
-    if (!leads.length) return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
+    const leads = await db
+      .select()
+      .from(schema.leads)
+      .where(and(eq(schema.leads.id, leadId), eq(schema.leads.tenantId, tenantId)))
+      .limit(1);
     const lead = leads[0];
-
-    if (lead.tenantId !== tenantId) {
-      await adapterLogAudit(req, 'CROSS_TENANT_ACCESS_ATTEMPT', `Denied cross-tenant call logging for lead ${leadId}`, req.user, getClientIp(req), { severity: 'HIGH' });
-      return res.status(403).json({ error: 'Forbidden: Lead belongs to another tenant.', code: 'FORBIDDEN' });
+    if (!lead) {
+      await adapterLogAudit(req, 'ACCESS_DENIED', `Denied call logging for inaccessible lead ${leadId}`, req.user, getClientIp(req), { actionType: 'CALL_CREATE', resourceId: leadId });
+      return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
     }
 
     if (!(await can(req.securityContext!, 'calls:create', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
-      await adapterLogAudit(req, 'ACCESS_DENIED', `Denied call logging for lead ${leadId}`, req.user, getClientIp(req), { actionType: 'CALL_CREATE' });
-      return res.status(403).json({ error: 'Forbidden: You are not authorized to log calls for this lead.', code: 'FORBIDDEN' });
+      await adapterLogAudit(req, 'ACCESS_DENIED', `Denied call logging for lead ${leadId}`, req.user, getClientIp(req), { actionType: 'CALL_CREATE', resourceId: leadId });
+      return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
     }
 
     const compliance = await complianceService.checkLeadCompliance(
@@ -1850,7 +1919,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       'Call',
       req.securityContext!,
       tenantId,
-      { timestamp: new Date(callTimestamp) }
+      { timestamp: complianceTimestamp }
     );
     if (!compliance.allowed) {
       return res.status(compliance.statusCode || 403).json({
@@ -1860,11 +1929,10 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       });
     }
 
-    const cleanNotes = typeof notes === 'string' ? notes.trim().slice(0, 2000) : '';
     const complianceFlags: string[] = [];
     if (cleanNotes.length > 0 && /(credit card|ssn|social security|password)/i.test(cleanNotes)) {
       complianceFlags.push('PII_DETECTED');
-      await adapterLogAudit(req, 'COMPLIANCE_VIOLATION', `PII detected in call notes for ${leadId}`, req.user, getClientIp(req), { severity: 'HIGH' });
+      await adapterLogAudit(req, 'COMPLIANCE_VIOLATION', `PII detected in call notes for ${leadId}`, req.user, getClientIp(req), { severity: 'HIGH', resourceId: leadId });
     }
 
     const newCall = {
@@ -1877,7 +1945,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       repName: req.user!.name,
       teamId: lead.teamId || req.user!.teamId || null,
       outcome: resolvedOutcome,
-      duration: Math.floor(parsedDuration),
+      duration: parsedDuration,
       timestamp: callTimestamp,
       notes: cleanNotes,
       complianceFlags
@@ -1929,20 +1997,29 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   }));
 
   // 7. WhatsApp Messaging APIs
+  const MESSAGES_QUERY_KEYS = new Set(['leadId']);
   targetApp.get('/api/messages', tenantRoute(async (req, res) => {
     const tenantId = req.securityContext?.tenantId;
     if (!tenantId) return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
 
+    assertAllowedKeys(req.query, MESSAGES_QUERY_KEYS, 'query parameter');
     const requestedLeadId = req.query.leadId as string | undefined;
+    if (requestedLeadId !== undefined && !validateBoundedText(requestedLeadId, 1, 200)) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid leadId filter' });
+    }
 
     if (!(await can(req.securityContext!, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Read access denied' });
     const scope = await getScope(req.securityContext!);
     if (scope === 'DENY') return res.json([]);
 
     if (requestedLeadId) {
-      const leadRows = await db.select().from(schema.leads).where(eq(schema.leads.id, requestedLeadId)).limit(1);
+      const leadRows = await db
+        .select()
+        .from(schema.leads)
+        .where(and(eq(schema.leads.id, requestedLeadId), eq(schema.leads.tenantId, tenantId)))
+        .limit(1);
       const targetLead = leadRows[0];
-      if (!targetLead || targetLead.tenantId !== tenantId) {
+      if (!targetLead) {
         return res.status(403).json({ error: 'Forbidden: Cannot access messages for this lead.', code: 'FORBIDDEN' });
       }
       if (!(await can(req.securityContext!, 'leads:read', { tenantId: targetLead.tenantId || undefined, teamId: targetLead.teamId ?? '', ownerId: targetLead.assignedRepId }))) {
@@ -1972,6 +2049,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
+    assertNoQueryParams(req.query as Record<string, unknown>);
 
     if (!(await can(req.securityContext!, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Read access denied' });
     const scope = await getScope(req.securityContext!);
@@ -2034,6 +2112,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     });
   }));
 
+  const SUPERVISORY_OVERRIDE_ROLES = new Set(['owner', 'cto', 'it', 'tl', 'tl_head']);
+
   targetApp.post(
     '/api/messages',
     rateLimiters.duplicateSubmissionGuard('message'),
@@ -2043,23 +2123,29 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const tenantId = req.securityContext?.tenantId;
     if (!tenantId) return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
 
-    const { leadId, text, channel, direction = 'outbound', overrideCompliance } = req.body;
-    if (!validateText(leadId, 1, 200) || !validateText(text, 1, 2000) || (channel !== undefined && !['whatsapp', 'sms'].includes(channel)) || direction !== 'outbound' || (overrideCompliance !== undefined && typeof overrideCompliance !== 'boolean')) return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid message input; inbound replies require a verified ingestion path' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    const { leadId, text, channel, direction, overrideCompliance } = validateMessageCreatePayload(req.body);
 
-    const leads = await db.select().from(schema.leads).where(eq(schema.leads.id, leadId)).limit(1);
-    if (!leads.length) return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
+    const leads = await db
+      .select()
+      .from(schema.leads)
+      .where(and(eq(schema.leads.id, leadId), eq(schema.leads.tenantId, tenantId)))
+      .limit(1);
     const lead = leads[0];
-
-    if (lead.tenantId !== tenantId) {
-      return res.status(403).json({ error: 'Forbidden: Lead belongs to another tenant', code: 'FORBIDDEN' });
+    if (!lead) {
+      await adapterLogAudit(req, 'ACCESS_DENIED', `Denied message send for inaccessible lead ${leadId}`, req.user, getClientIp(req), { actionType: 'MESSAGE_CREATE', resourceId: leadId });
+      return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
     }
 
     if (!(await can(req.securityContext!, 'messages:create', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
-      return res.status(403).json({ error: 'Forbidden: Not authorized to message this lead.', code: 'FORBIDDEN' });
+      await adapterLogAudit(req, 'ACCESS_DENIED', `Denied message send for lead ${leadId}`, req.user, getClientIp(req), { actionType: 'MESSAGE_CREATE', resourceId: leadId });
+      return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
     }
 
+    let overriddenRuleCode: string | null = null;
     if (direction === 'outbound') {
-      const isManager = ['owner', 'cto', 'it', 'tl', 'tl_head', 'Admin'].includes(req.user?.role || '');
+      const normalizedActorRole = normalizeRoleName(req.securityContext!.actorRole);
+      const isSupervisoryRole = !req.securityContext!.isPlatformStaff && SUPERVISORY_OVERRIDE_ROLES.has(normalizedActorRole);
       const compliance = await complianceService.checkLeadCompliance(
         lead as any,
         channel === 'sms' ? 'SMS' : 'WhatsApp',
@@ -2069,7 +2155,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
       if (!compliance.allowed) {
         const isHardDnc = compliance.code === 'LEAD_OPTED_OUT' || compliance.code === 'LEAD_BLOCKED';
-        const canOverride = Boolean(overrideCompliance && isManager && !isHardDnc);
+        const canOverride = Boolean(overrideCompliance && isSupervisoryRole && !isHardDnc);
 
         if (!canOverride) {
           return res.status(compliance.statusCode || 403).json({
@@ -2078,70 +2164,114 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
             details: compliance.details
           });
         }
-
-        await adapterLogAudit(
-          req,
-          'COMPLIANCE_OVERRIDE',
-          `Manager ${req.user!.name} overrode ${compliance.code} for ${channel || 'whatsapp'} message to ${leadId}`,
-          req.user,
-          getClientIp(req),
-          { ruleViolated: compliance.code, leadId }
-        );
+        overriddenRuleCode = compliance.code || 'COMPLIANCE_RULE';
       }
     }
 
+    const nowIso = new Date().toISOString();
     const newMsg = {
       id: `msg-${crypto.randomUUID()}`,
       tenantId,
       leadId,
       repId: req.user!.id,
-      teamId: req.user!.teamId || null,
+      teamId: lead.teamId || req.user!.teamId || null,
       direction,
-      channel: channel || 'whatsapp',
-      text: text.trim(),
-      timestamp: new Date().toISOString(),
+      channel,
+      text,
+      timestamp: nowIso,
       status: 'sent',
       deliveryStatus: 'Delivered'
     };
 
-    await db.insert(schema.messages).values(newMsg);
-    await db.update(schema.leads).set({ lastContactDate: newMsg.timestamp }).where(and(eq(schema.leads.id, leadId), eq(schema.leads.tenantId, tenantId)));
-    await adapterLogAudit(req, 'MESSAGE_SENT', `Sent ${newMsg.channel} message to ${leadId}`, req.user, getClientIp(req));
+    await db.transaction(async (tx) => {
+      await tx.insert(schema.messages).values(newMsg);
+      await tx
+        .update(schema.leads)
+        .set({
+          lastContactDate: newMsg.timestamp,
+          updatedAt: nowIso,
+          version: sql`COALESCE(${schema.leads.version}, 1) + 1`
+        })
+        .where(and(eq(schema.leads.id, leadId), eq(schema.leads.tenantId, tenantId)));
+
+      if (overriddenRuleCode) {
+        await auditService.logCritical({
+          eventType: AuditEvents.COMPLIANCE_OVERRIDE,
+          outcome: AuditOutcomes.SUCCESS,
+          securityContext: req.securityContext!,
+          resourceType: 'Lead',
+          resourceId: leadId,
+          action: 'COMPLIANCE_OVERRIDE',
+          reason: `Supervisor ${req.user!.name} overrode ${overriddenRuleCode} for ${channel} message to ${leadId}`,
+          metadata: { ruleViolated: overriddenRuleCode, leadId, messageId: newMsg.id, channel },
+          tx
+        });
+      }
+
+      await auditService.logCritical({
+        eventType: AuditEvents.MESSAGE_CREATED,
+        outcome: AuditOutcomes.SUCCESS,
+        securityContext: req.securityContext!,
+        resourceType: 'Lead',
+        resourceId: leadId,
+        action: 'MESSAGE_SENT',
+        reason: `Sent ${newMsg.channel} message to ${leadId}`,
+        metadata: { messageId: newMsg.id, channel: newMsg.channel, direction: newMsg.direction },
+        tx
+      });
+    });
+
     res.json(newMsg);
   }));
 
-  targetApp.post('/api/messages/simulate-reply', tenantRoute(async (req, res) => {
+  targetApp.post(
+    '/api/messages/simulate-reply',
+    rateLimiters.messageSending,
+    tenantRoute(async (req, res) => {
     // Synthetic inbound messages must never be represented as customer replies
     // in production, including managed production previews.
     if (!['development', 'test'].includes(process.env.NODE_ENV || '')) return res.status(403).json({ code: 'DEMO_DISABLED', error: 'Reply simulation is disabled' });
     const context = req.securityContext!;
     const tenantId = context.tenantId;
-    const { leadId, text, customText } = req.body ?? {};
     if (!tenantId || context.isPlatformStaff) return res.status(403).json({ code: 'FORBIDDEN', error: 'Tenant access required' });
-    if (!validateText(leadId, 1, 200)) return res.status(400).json({ error: 'Invalid lead ID' });
-    const replyText = text ?? customText ?? 'Synthetic reply for development testing.';
-    if (!validateText(replyText, 1, 2000)) return res.status(400).json({ error: 'Invalid reply text' });
+
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    const { leadId, replyText } = validateSimulateReplyPayload(req.body);
+
     const [lead] = await db.select().from(schema.leads).where(and(eq(schema.leads.id, leadId), eq(schema.leads.tenantId, tenantId))).limit(1);
-    if (!lead || !(await can(context, 'leads:update', { tenantId, teamId: lead.teamId, ownerId: lead.assignedRepId }))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
+    if (!lead || !(await can(context, 'leads:update', { tenantId, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Lead access denied' });
+    const nowIso = new Date().toISOString();
     const replyMsg = { id: crypto.randomUUID(), tenantId, leadId, repId: lead.assignedRepId, teamId: lead.teamId,
-      direction: 'inbound', channel: 'whatsapp', text: replyText.trim(), timestamp: new Date().toISOString(), status: 'delivered', deliveryStatus: 'Delivered' };
+      direction: 'inbound', channel: 'whatsapp', text: replyText, timestamp: nowIso, status: 'delivered', deliveryStatus: 'Delivered' };
     await db.transaction(async tx => {
       await tx.insert(schema.messages).values(replyMsg);
-      await tx.update(schema.leads).set({ lastContactDate: replyMsg.timestamp }).where(and(eq(schema.leads.id, leadId), eq(schema.leads.tenantId, tenantId)));
+      await tx.update(schema.leads).set({ lastContactDate: replyMsg.timestamp, updatedAt: nowIso, version: sql`COALESCE(${schema.leads.version}, 1) + 1` }).where(and(eq(schema.leads.id, leadId), eq(schema.leads.tenantId, tenantId)));
+      await auditService.logCritical({
+        eventType: AuditEvents.SIMULATE_REPLY,
+        outcome: AuditOutcomes.SUCCESS,
+        securityContext: context,
+        resourceType: 'Lead',
+        resourceId: leadId,
+        action: 'SIMULATE_REPLY',
+        reason: 'Synthetic inbound message created',
+        metadata: { messageId: replyMsg.id, channel: replyMsg.channel },
+        tx
+      });
     });
-    await adapterLogAudit(req, 'SIMULATE_REPLY', 'Synthetic inbound message created', req.user, getClientIp(req));
     res.json(replyMsg);
   }));
 
   // 8. Compliance Rules & Verification APIs
   targetApp.get('/api/compliance/rules', tenantRoute(async (req, res) => {
     const tenantId = req.securityContext?.tenantId;
-    if (!tenantId || req.securityContext?.isPlatformStaff) return res.status(403).json({ code: 'FORBIDDEN', error: 'Tenant access required' });
+    if (!tenantId || req.securityContext?.isPlatformStaff || !(await can(req.securityContext!, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Tenant access required' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const rules = await compliancePolicyRepository.getEffectivePolicy(tenantId);
     res.json(rules);
   }));
 
   targetApp.put('/api/compliance/rules', tenantRoute(async (req, res) => {
+    assertNoQueryParams(req.query as Record<string, unknown>);
     if (!(await can(req.securityContext!, 'compliance:manage'))) {
       await adapterLogAudit(req, 'ACCESS_DENIED', `Denied MANAGE_COMPLIANCE_RULES to ${req.user!.name}`, req.user, getClientIp(req), { actionType: 'MANAGE_COMPLIANCE_RULES' });
       return res.status(403).json({
@@ -2151,8 +2281,20 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       });
     }
 
+    const tenantId = req.securityContext?.tenantId;
+    if (!tenantId || req.securityContext?.isPlatformStaff) return res.status(403).json({ code: 'FORBIDDEN', error: 'Tenant access required' });
+
+    const { confirmed, ...updates } = req.body ?? {};
+    if (confirmed !== undefined && typeof confirmed !== 'boolean') {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid confirmation flag' });
+    }
+    const expectedVersion = updates.version;
+    delete updates.version;
+    if (expectedVersion !== undefined && (typeof expectedVersion !== 'number' || !isBoundedNumber(expectedVersion, 2147483647, true) || expectedVersion < 1)) return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid compliance version' });
+    validateCompliancePatch(updates);
+
     const requiresApproval = await actionRequiresApproval(req.user!, 'MANAGE_COMPLIANCE_RULES');
-    if (requiresApproval && req.body.confirmed !== true) {
+    if (requiresApproval && confirmed !== true) {
       return res.status(202).json({
         requiresApproval: true,
         action: 'MANAGE_COMPLIANCE_RULES',
@@ -2161,20 +2303,19 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       });
     }
 
-    const tenantId = req.securityContext?.tenantId;
-    if (!tenantId || req.securityContext?.isPlatformStaff) return res.status(403).json({ code: 'FORBIDDEN', error: 'Tenant access required' });
-    const { confirmed, ...updates } = req.body;
-    const expectedVersion = updates.version;
-    delete updates.version;
-    if (expectedVersion !== undefined && (typeof expectedVersion !== 'number' || !isBoundedNumber(expectedVersion, 2147483647, true) || expectedVersion < 1)) return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid compliance version' });
-    validateCompliancePatch(updates);
+    if (!(await requireFreshMfa(req, res))) return;
 
     try {
       const updated = await compliancePolicyRepository.upsert(tenantId, updates, req.user!.id, expectedVersion);
-      await adapterLogAudit(req, 'COMPLIANCE_RULES_UPDATED', `Updated compliance policy for tenant ${tenantId}`, req.user, getClientIp(req), {
-        actionType: 'MANAGE_COMPLIANCE_RULES',
-        requiredApproval: requiresApproval,
-        tenantId,
+      await auditService.logCritical({
+        eventType: AuditEvents.COMPLIANCE_POLICY_UPDATED,
+        outcome: AuditOutcomes.SUCCESS,
+        securityContext: req.securityContext!,
+        resourceType: 'CompliancePolicy',
+        resourceId: tenantId,
+        action: 'MANAGE_COMPLIANCE_RULES',
+        reason: `Updated compliance policy for tenant ${tenantId}`,
+        metadata: { requiredApproval: requiresApproval, updatedFields: Object.keys(updates) }
       });
       res.json({ success: true, rules: updated });
     } catch (err: any) {
@@ -2194,6 +2335,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const context = req.securityContext!;
     const tenantId = context.tenantId;
     if (!tenantId || context.isPlatformStaff || !(await can(context, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Tenant access denied' });
+    validateComplianceCheckQuery(req.query as Record<string, unknown>);
     const { entityType, entityId, leadId, channel } = req.query;
     const type = entityType ?? (leadId ? 'lead' : undefined);
     const id = entityId ?? leadId;
@@ -2203,11 +2345,11 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     let targetLeadId = id;
     if (type === 'call') {
       const [call] = await db.select().from(schema.calls).where(and(eq(schema.calls.id, id), eq(schema.calls.tenantId, tenantId))).limit(1);
-      if (!call || !(await can(context, 'calls:read', { tenantId, teamId: call.teamId, ownerId: call.repId }))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Entity access denied' });
+      if (!call || !(await can(context, 'calls:read', { tenantId, teamId: call.teamId ?? '', ownerId: call.repId }))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Entity access denied' });
       targetLeadId = call.leadId;
     }
     const [lead] = await db.select().from(schema.leads).where(and(eq(schema.leads.id, targetLeadId), eq(schema.leads.tenantId, tenantId))).limit(1);
-    if (!lead || !(await can(context, 'leads:read', { tenantId, teamId: lead.teamId, ownerId: lead.assignedRepId }))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Entity access denied' });
+    if (!lead || !(await can(context, 'leads:read', { tenantId, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Entity access denied' });
     res.json(await complianceService.checkLeadCompliance(lead as unknown as Lead, resolvedChannel, context, tenantId));
   }));
 
@@ -2248,6 +2390,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   targetApp.get('/api/tickets', tenantRoute(async (req, res) => {
     const access = await ticketScope(req);
     if (!access) return ticketDenied(res);
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const rows = await db.select().from(schema.tickets).where(and(...access.conditions)).orderBy(desc(schema.tickets.createdDate)).limit(100);
     const replies = rows.length ? await db.select().from(schema.ticketReplies).where(inArray(schema.ticketReplies.ticketId, rows.map(t => t.id))).orderBy(schema.ticketReplies.timestamp) : [];
     res.json(rows.map(ticket => ({ ...ticket, replies: replies.filter(reply => reply.ticketId === ticket.id) })));
@@ -2256,60 +2399,82 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   targetApp.post('/api/tickets', tenantRoute(async (req, res) => {
     const access = await ticketScope(req, true);
     if (!access) return ticketDenied(res);
-    const { subject, priority = 'Medium', leadId, initialMessage, assignedRepId } = req.body ?? {};
-    if (!validateText(subject, 1, 200) || !['Low', 'Medium', 'High'].includes(priority) ||
-        (leadId != null && !validateText(leadId, 1, 200)) ||
-        (initialMessage != null && initialMessage !== '' && !validateText(initialMessage, 1, 2000))) return res.status(400).json({ error: 'Invalid ticket input' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    const { subject, priority, leadId, initialMessage, assignedRepId } = validateTicketCreatePayload(req.body);
     const assignee = assignedRepId ?? access.context.actorUserId;
     if (!(await validTicketAssignee(access.context, assignee))) return ticketDenied(res);
     let leadName: string | null = null;
     if (leadId) {
       const [lead] = await db.select().from(schema.leads).where(and(eq(schema.leads.id, leadId), eq(schema.leads.tenantId, access.tenantId))).limit(1);
-      if (!lead || !(await can(access.context, 'leads:read', { tenantId: access.tenantId, teamId: lead.teamId, ownerId: lead.assignedRepId }))) return ticketDenied(res);
+      if (!lead || !(await can(access.context, 'leads:read', { tenantId: access.tenantId, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) return ticketDenied(res);
       leadName = lead.name;
     }
     const now = new Date();
-    const ticket = { id: crypto.randomUUID(), tenantId: access.tenantId, subject: subject.trim(), status: 'Open',
+    const ticket = { id: crypto.randomUUID(), tenantId: access.tenantId, subject, status: 'Open',
       createdDate: now.toISOString(), slaDueTime: new Date(now.getTime() + 4 * 3600000).toISOString(), priority,
-      leadId: leadId ?? null, leadName, assignedRepId: assignee };
+      leadId, leadName, assignedRepId: assignee };
     const replies = await db.transaction(async tx => {
       await tx.insert(schema.tickets).values(ticket);
-      if (!initialMessage) return [];
-      const reply = { id: crypto.randomUUID(), ticketId: ticket.id, sender: req.user!.name, senderRole: req.user!.role, text: initialMessage.trim(), timestamp: now.toISOString() };
-      await tx.insert(schema.ticketReplies).values(reply);
-      return [reply];
+      const createdReplies = [];
+      if (initialMessage) {
+        const reply = { id: crypto.randomUUID(), ticketId: ticket.id, sender: req.user!.name, senderRole: req.user!.role, text: initialMessage, timestamp: now.toISOString() };
+        await tx.insert(schema.ticketReplies).values(reply);
+        createdReplies.push(reply);
+      }
+      await auditService.logCritical({
+        eventType: AuditEvents.TICKET_CREATED,
+        outcome: AuditOutcomes.SUCCESS,
+        securityContext: access.context,
+        resourceType: 'Ticket',
+        resourceId: ticket.id,
+        action: 'TICKET_CREATED',
+        reason: 'Support ticket opened',
+        metadata: { ticketId: ticket.id, leadId: ticket.leadId, assignedRepId: ticket.assignedRepId, priority: ticket.priority },
+        tx
+      });
+      return createdReplies;
     });
-    await adapterLogAudit(req, 'TICKET_CREATED', 'Support ticket opened', req.user, getClientIp(req));
     res.json({ ...ticket, replies });
   }));
 
   targetApp.post('/api/tickets/:id/replies', tenantRoute(async (req, res) => {
     const access = await ticketScope(req, true);
     if (!access) return ticketDenied(res);
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const { id } = req.params;
-    const { text, updateStatus } = req.body ?? {};
-    if (!validateText(text, 1, 2000) || (updateStatus !== undefined && !['Open', 'In Progress', 'Resolved'].includes(updateStatus))) return res.status(400).json({ error: 'Invalid reply input' });
+    if (!validateBoundedText(id, 1, 200)) return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid ticket ID' });
+    const { text, updateStatus } = validateTicketReplyPayload(req.body);
     const result = await db.transaction(async tx => {
       const [ticket] = await tx.select().from(schema.tickets).where(and(eq(schema.tickets.id, id), ...access.conditions)).for('update');
       if (!ticket) return null;
-      await tx.insert(schema.ticketReplies).values({ id: crypto.randomUUID(), ticketId: id, sender: req.user!.name, senderRole: req.user!.role, text: text.trim(), timestamp: new Date().toISOString() });
+      await tx.insert(schema.ticketReplies).values({ id: crypto.randomUUID(), ticketId: id, sender: req.user!.name, senderRole: req.user!.role, text, timestamp: new Date().toISOString() });
       const status = updateStatus ?? (ticket.status === 'Open' ? 'In Progress' : ticket.status);
       await tx.update(schema.tickets).set({ status }).where(and(eq(schema.tickets.id, id), eq(schema.tickets.tenantId, access.tenantId)));
       const replies = await tx.select().from(schema.ticketReplies).where(eq(schema.ticketReplies.ticketId, id)).orderBy(schema.ticketReplies.timestamp);
+      await auditService.logCritical({
+        eventType: AuditEvents.TICKET_REPLY,
+        outcome: AuditOutcomes.SUCCESS,
+        securityContext: access.context,
+        resourceType: 'Ticket',
+        resourceId: id,
+        action: 'TICKET_REPLY',
+        reason: 'Support ticket reply added',
+        metadata: { ticketId: id, status },
+        tx
+      });
       return { ...ticket, status, replies };
     });
     if (!result) return ticketDenied(res);
-    await adapterLogAudit(req, 'TICKET_REPLY', 'Support ticket reply added', req.user, getClientIp(req));
     res.json(result);
   }));
 
   targetApp.put('/api/tickets/:id', tenantRoute(async (req, res) => {
     const access = await ticketScope(req, true);
     if (!access) return ticketDenied(res);
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const { id } = req.params;
-    const { status, priority, assignedRepId } = req.body ?? {};
-    if ((status !== undefined && !['Open', 'In Progress', 'Resolved'].includes(status)) ||
-        (priority !== undefined && !['Low', 'Medium', 'High'].includes(priority))) return res.status(400).json({ error: 'Invalid ticket input' });
+    if (!validateBoundedText(id, 1, 200)) return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid ticket ID' });
+    const { status, priority, assignedRepId } = validateTicketUpdatePayload(req.body);
     if (assignedRepId !== undefined && (!(await can(access.context, 'leads:reassign')) || !(await validTicketAssignee(access.context, assignedRepId)))) return ticketDenied(res);
     const updates = { ...(status !== undefined ? { status } : {}), ...(priority !== undefined ? { priority } : {}), ...(assignedRepId !== undefined ? { assignedRepId } : {}) };
     const result = await db.transaction(async tx => {
@@ -2317,10 +2482,20 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       if (!ticket) return null;
       if (Object.keys(updates).length) await tx.update(schema.tickets).set(updates).where(and(eq(schema.tickets.id, id), eq(schema.tickets.tenantId, access.tenantId)));
       const replies = await tx.select().from(schema.ticketReplies).where(eq(schema.ticketReplies.ticketId, id)).orderBy(schema.ticketReplies.timestamp);
+      await auditService.logCritical({
+        eventType: AuditEvents.TICKET_UPDATED,
+        outcome: AuditOutcomes.SUCCESS,
+        securityContext: access.context,
+        resourceType: 'Ticket',
+        resourceId: id,
+        action: 'TICKET_UPDATED',
+        reason: 'Support ticket updated',
+        metadata: { ticketId: id, updatedFields: Object.keys(updates) },
+        tx
+      });
       return { ...ticket, ...updates, replies };
     });
     if (!result) return ticketDenied(res);
-    await adapterLogAudit(req, 'TICKET_UPDATED', 'Support ticket updated', req.user, getClientIp(req));
     res.json(result);
   }));
 
@@ -2330,6 +2505,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const context = req.securityContext!;
     if (!(await can(context, 'leads:read')) || context.isPlatformStaff || context.impersonating) return res.status(403).json({ code: 'FORBIDDEN', error: 'Report access denied' });
     const scope = await getScope(context);
@@ -2340,14 +2516,16 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   // 11. Audit Logs (Business actions)
   targetApp.get('/api/audit-logs', tenantRoute(async (req, res) => {
-    const tenantId = req.securityContext!.tenantId;
-    if (!tenantId && !req.securityContext!.isPlatformStaff) return res.status(403).json({ error: 'Tenant context required' });
+    const context = req.securityContext!;
+    const tenantId = context.tenantId;
+    if (!tenantId && !context.isPlatformStaff) return res.status(403).json({ error: 'Tenant context required' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
 
-    let role = req.user?.role as string;
-    if (role === 'Admin') role = 'owner';
-    const isAuthorized = ['owner', 'it', 'cto'].includes(role) || (await can(req.securityContext!, 'platform:manage'));
-    if (!isAuthorized) {
-       return res.status(403).json({ error: 'Forbidden: Requires admin or IT privileges' });
+    const normalizedRole = normalizeRoleName(String(context.actorRole || ''));
+    const isTenantAdmin = !context.isPlatformStaff && !context.impersonating && ['owner', 'it', 'cto'].includes(normalizedRole);
+    const isPlatformManager = isVerifiedPlatformStaff(req) && (await can(context, 'platform:manage'));
+    if (!isTenantAdmin && !isPlatformManager) {
+      return res.status(403).json({ error: 'Forbidden: Requires admin or IT privileges' });
     }
 
     const conditions = [];
@@ -2367,37 +2545,55 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'platform:manage'))) {
       return res.status(403).json({ error: 'Forbidden: Insufficient privileges to view infrastructure telemetry.' });
     }
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const blocks = getRecentCrawlerBlocks(100);
     res.json({ count: blocks.length, blocks });
   });
 
+  const isAdminOrPlatformAdmin = (req: express.Request): boolean => {
+    if (isVerifiedPlatformStaff(req) && req.user?.role === 'platform_admin') return true;
+    const normalizedRole = normalizeRoleName(String(req.securityContext?.actorRole || ''));
+    return !req.securityContext?.isPlatformStaff && ['owner', 'it', 'cto'].includes(normalizedRole);
+  };
+
   // 12. Automated Backups & Snapshots
   targetApp.get('/api/backups', tenantRoute(async (req, res) => {
-    // Backups are now managed externally via infrastructure. Return empty array to keep UI from crashing.
+    if (!isAdminOrPlatformAdmin(req)) {
+      return res.status(403).json({ code: 'FORBIDDEN', error: 'Forbidden: Requires Admin or IT role.' });
+    }
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    // Backups are managed externally via infrastructure. Return empty array for authorized admins.
     res.json([]);
   }));
 
-  targetApp.post('/api/backups', tenantRoute(async (req, res) => {
-    return res.status(501).json({ error: 'Not Implemented: Backups are now managed by infrastructure scripts (pg_dump). Application identity no longer has backup privileges.' });
+  targetApp.post('/api/backups', rateLimiters.sensitiveAdmin, tenantRoute(async (req, res) => {
+    if (!isAdminOrPlatformAdmin(req)) {
+      return res.status(403).json({ code: 'FORBIDDEN', error: 'Forbidden: Requires Admin or IT role.' });
+    }
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    return res.status(501).json({ code: 'NOT_IMPLEMENTED', error: 'Not Implemented: Backups are now managed by infrastructure scripts (pg_dump). Application identity no longer has backup privileges.' });
   }));
 
   // Admin & IT restore
   targetApp.post('/api/backups/:id/restore', rateLimiters.sensitiveAdmin, tenantRoute(async (req, res) => {
-    let role = req.user?.role as string;
-    if (role === 'Admin') role = 'owner';
-    if (role !== 'owner' && role !== 'it' && role !== 'cto' && role !== 'platform_admin') {
-      return res.status(403).json({ error: 'Forbidden: Requires Admin or IT role.' });
+    if (!isAdminOrPlatformAdmin(req)) {
+      return res.status(403).json({ code: 'FORBIDDEN', error: 'Forbidden: Requires Admin or IT role.' });
     }
-    return res.status(501).json({ error: 'Not Implemented: Restores must be performed by infrastructure administrators using secure restore scripts.' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    if (!validateBoundedText(req.params.id, 1, 200)) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid backup ID' });
+    }
+    return res.status(501).json({ code: 'NOT_IMPLEMENTED', error: 'Not Implemented: Restores must be performed by infrastructure administrators using secure restore scripts.' });
   }));
 
   // Database Reset (Owner, CTO, IT only)
   targetApp.post('/api/reset-data', rateLimiters.sensitiveAdmin, tenantRoute(async (req, res) => {
-    let role = req.user?.role as string;
-    if (role === 'Admin') role = 'owner';
-    if (role !== 'owner' && role !== 'it' && role !== 'cto') {
+    const normalizedRole = normalizeRoleName(String(req.securityContext?.actorRole || ''));
+    if (req.securityContext?.isPlatformStaff || !['owner', 'it', 'cto'].includes(normalizedRole)) {
       return res.status(403).json({ error: 'Forbidden: Admin role required' });
     }
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    assertEmptyBody(req.body, 'reset request');
     return res.status(501).json({ code: 'NOT_IMPLEMENTED', error: 'Database reset is not available through the application' });
   }));
 
@@ -2407,6 +2603,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
+    assertNoQueryParams(req.query as Record<string, unknown>);
 
     const canManageSettings = await can(req.securityContext!, 'MANAGE_POLICY');
     const [customFields, pipelineStages, rolePermissions] = await Promise.all([
@@ -2430,11 +2627,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
+    assertNoQueryParams(req.query as Record<string, unknown>);
     if (!(await can(req.securityContext!, 'MANAGE_POLICY'))) {
       await adapterLogAudit(req, 'ACCESS_DENIED', 'Denied update to tenant custom fields', req.user, getClientIp(req), { actionType: 'MANAGE_POLICY' });
       return res.status(403).json({ error: 'Forbidden: Admin role required', code: 'FORBIDDEN' });
     }
-    const saved = await tenantConfigService.saveCustomFields(tenantId, req.body.customFields, req.securityContext!);
+    const customFieldsPayload = validateSettingsFieldsPayload(req.body);
+    const saved = await tenantConfigService.saveCustomFields(tenantId, customFieldsPayload as any, req.securityContext!);
     res.json({ success: true, customFields: saved });
   }));
 
@@ -2443,12 +2642,14 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
+    assertNoQueryParams(req.query as Record<string, unknown>);
     if (!(await canEditTenantRolePolicy(req.securityContext!))) {
       await adapterLogAudit(req, 'ACCESS_DENIED', 'Denied update to tenant role permissions', req.user, getClientIp(req), { actionType: 'MANAGE_POLICY' });
       return res.status(403).json({ error: 'Forbidden: Admin role required', code: 'FORBIDDEN' });
     }
+    const rolePermissionsPayload = validateSettingsRolesPayload(req.body);
     if (!(await requireFreshMfa(req, res))) return;
-    const saved = await tenantConfigService.saveRolePermissions(tenantId, req.body.rolePermissions, req.securityContext!);
+    const saved = await tenantConfigService.saveRolePermissions(tenantId, rolePermissionsPayload as any, req.securityContext!);
     res.json({ success: true, rolePermissions: saved });
   }));
 
@@ -2457,12 +2658,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
+    assertNoQueryParams(req.query as Record<string, unknown>);
     if (!(await can(req.securityContext!, 'MANAGE_POLICY'))) {
       await adapterLogAudit(req, 'ACCESS_DENIED', 'Denied update to tenant pipeline stages', req.user, getClientIp(req), { actionType: 'MANAGE_POLICY' });
       return res.status(403).json({ error: 'Forbidden: Admin role required', code: 'FORBIDDEN' });
     }
-    const stagesPayload = req.body.pipelineStages ?? req.body.stages;
-    const saved = await tenantConfigService.savePipelineStages(tenantId, stagesPayload, req.securityContext!);
+    const stagesPayload = validateSettingsPipelinePayload(req.body);
+    const saved = await tenantConfigService.savePipelineStages(tenantId, stagesPayload as any, req.securityContext!);
     res.json({ success: true, pipelineStages: saved });
   }));
 
@@ -2471,6 +2673,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
+    assertNoQueryParams(req.query as Record<string, unknown>);
     if (!(await can(req.securityContext!, 'MANAGE_POLICY'))) {
       return res.status(403).json({ error: 'Forbidden: Admin role required', code: 'FORBIDDEN' });
     }
@@ -2486,16 +2689,11 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     rateLimiters.aiTranscription,
     rateLimiters.aiTranscriptionConcurrency,
     tenantRoute(async (req, res) => {
-    const { audioBase64, mimeType } = req.body;
-    if (!audioBase64 || typeof audioBase64 !== 'string') {
-      return res.status(400).json({ error: 'audioBase64 string is required.' });
-    }
-
     if (!req.securityContext) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
-
-    const { base64: cleanBase64, mime: audioMime } = validateAudioPayload(audioBase64, mimeType || 'audio/webm');
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    const { base64: cleanBase64, mime: audioMime } = validateTranscribePayload(req.body);
 
     try {
       const transcribedText = await aiService.transcribeAudio(
@@ -2506,15 +2704,21 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
       res.json({
         text: transcribedText,
-        model: 'gemini-3.5-transcribe' // Hardcoded placeholder to keep UI compatible for now
+        model: aiConfig.models.transcription
       });
     } catch (err: any) {
       logger.error('Audio transcription endpoint error', undefined, { route: '/api/transcribe' }, req.securityContext);
       // aiService will throw if unauthorized, quota exceeded, or provider error.
-      const status = typeof err?.message === 'string' && err.message.includes('Unauthorized') ? 403 : 503;
-      res.status(status).json({
-        error: status === 403 ? 'AI access denied' : 'Transcription unavailable',
-        code: status === 403 ? 'FORBIDDEN' : 'TRANSCRIPTION_FAILED'
+      const msg = typeof err?.message === 'string' ? err.message : '';
+      if (msg.includes('Unauthorized')) {
+        return res.status(403).json({ error: 'AI access denied', code: 'FORBIDDEN' });
+      }
+      if (msg.includes('quota exceeded')) {
+        return res.status(429).json({ error: 'Monthly AI transcription quota exceeded', code: 'AI_QUOTA_EXCEEDED' });
+      }
+      res.status(503).json({
+        error: 'Transcription unavailable',
+        code: 'TRANSCRIPTION_FAILED'
       });
     }
   }));
@@ -2530,54 +2734,109 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   // Step 1: Tenant directory and lifecycle control
   targetApp.get('/api/platform/tenants', async (req, res) => {
     if (!isVerifiedPlatformStaff(req)) return res.status(403).json({ error: 'Forbidden' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const tenants = await db.select().from(schema.tenants);
     res.json(tenants);
   });
 
   targetApp.get('/api/platform/tenants/:id', async (req, res) => {
     if (!isVerifiedPlatformStaff(req)) return res.status(403).json({ error: 'Forbidden' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const { id } = req.params;
+    if (!validateBoundedText(id, 1, 200)) return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid tenant ID' });
     const tenants = await db.select().from(schema.tenants).where(eq(schema.tenants.id, id)).limit(1);
     if (!tenants.length) return res.status(404).json({ error: 'Not found' });
     res.json(tenants[0]);
   });
 
-  targetApp.post('/api/platform/tenants/:id/suspend', async (req, res) => {
+  targetApp.post('/api/platform/tenants/:id/suspend', rateLimiters.sensitiveAdmin, async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
-    if (!(await requireFreshMfa(req, res))) return;
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const { id } = req.params;
-    await db.update(schema.tenants).set({ status: 'suspended' }).where(eq(schema.tenants.id, id));
-    await adapterLogAudit(req, 'PLATFORM_ACTION', `Suspended tenant ${id}`, req.user, getClientIp(req));
-    res.json({ success: true });
+    if (!validateBoundedText(id, 1, 200)) return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid tenant ID' });
+    const { reason } = validateTenantSuspendPayload(req.body);
+    if (!(await requireFreshMfa(req, res))) return;
+    const updated = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(schema.tenants)
+        .set({
+          status: 'suspended',
+          suspendedAt: new Date().toISOString(),
+          suspensionReason: reason || 'Suspended by platform administrator'
+        })
+        .where(eq(schema.tenants.id, id))
+        .returning();
+      if (!row) return null;
+      await auditService.logCritical({
+        eventType: AuditEvents.TENANT_SUSPENDED,
+        outcome: AuditOutcomes.SUCCESS,
+        securityContext: req.securityContext!,
+        resourceType: 'Tenant',
+        resourceId: id,
+        action: 'TENANT_SUSPENDED',
+        reason: reason || `Suspended tenant ${id}`,
+        metadata: { tenantId: id },
+        tx
+      });
+      return row;
+    });
+    if (!updated) return res.status(404).json({ code: 'NOT_FOUND', error: 'Tenant not found' });
+    res.json({ success: true, tenant: updated });
   });
 
-  targetApp.post('/api/platform/tenants/:id/reactivate', async (req, res) => {
+  targetApp.post('/api/platform/tenants/:id/reactivate', rateLimiters.sensitiveAdmin, async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
-    if (!(await requireFreshMfa(req, res))) return;
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    assertEmptyBody(req.body, 'tenant reactivation request');
     const { id } = req.params;
-    await db.update(schema.tenants).set({ status: 'active' }).where(eq(schema.tenants.id, id));
-    await adapterLogAudit(req, 'PLATFORM_ACTION', `Reactivated tenant ${id}`, req.user, getClientIp(req));
-    res.json({ success: true });
+    if (!validateBoundedText(id, 1, 200)) return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid tenant ID' });
+    if (!(await requireFreshMfa(req, res))) return;
+    const updated = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(schema.tenants)
+        .set({ status: 'active', suspendedAt: null, suspensionReason: null })
+        .where(eq(schema.tenants.id, id))
+        .returning();
+      if (!row) return null;
+      await auditService.logCritical({
+        eventType: AuditEvents.TENANT_REACTIVATED,
+        outcome: AuditOutcomes.SUCCESS,
+        securityContext: req.securityContext!,
+        resourceType: 'Tenant',
+        resourceId: id,
+        action: 'TENANT_REACTIVATED',
+        reason: `Reactivated tenant ${id}`,
+        metadata: { tenantId: id },
+        tx
+      });
+      return row;
+    });
+    if (!updated) return res.status(404).json({ code: 'NOT_FOUND', error: 'Tenant not found' });
+    res.json({ success: true, tenant: updated });
   });
 
   // Step 2: Cross-tenant Security Operations Center
   targetApp.get('/api/platform/soc/alerts', async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
     res.json([]);
   });
 
   // Step 3: Impersonation
   targetApp.post('/api/platform/impersonate', rateLimiters.sensitiveAdmin, async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'users:impersonate_tenant'))) return res.status(403).json({ error: 'Forbidden' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
     // The previous stub issued a mismatched subject/session token and returned
     // a raw user row without establishing an impersonation session. Fail closed.
     return res.status(501).json({ error: 'Impersonation initiation is not enabled', code: 'IMPERSONATION_UNSUPPORTED' });
   });
 
-  targetApp.post('/api/platform/impersonate/end', async (req, res) => {
+  targetApp.post('/api/platform/impersonate/end', rateLimiters.sensitiveAdmin, async (req, res) => {
     if (!isVerifiedPlatformStaff(req)) return res.status(403).json({ error: 'Forbidden' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    assertEmptyBody(req.body, 'impersonation end request');
     
-    // Find active session in postgres
+    // Find active session in postgres (strictly owned by caller)
     const activeRecords = await db.select().from(impersonationSessions)
       .where(
         and(
@@ -2589,36 +2848,54 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     if (activeRecords.length > 0) {
        const active = activeRecords[0];
-       await db.update(impersonationSessions)
-         .set({ active: false, endedAt: new Date().toISOString() })
-         .where(eq(impersonationSessions.id, active.id));
+       await db.transaction(async (tx) => {
+         await tx.update(impersonationSessions)
+           .set({ active: false, endedAt: new Date().toISOString() })
+           .where(eq(impersonationSessions.id, active.id));
 
-       await adapterLogAudit(req, 'IMPERSONATION_ENDED', `Ended impersonating ${active.targetTenantName}.`, req.user, getClientIp(req), { tenantId: 'platform' });
+         await auditService.logCritical({
+           eventType: AuditEvents.IMPERSONATION_ENDED,
+           outcome: AuditOutcomes.SUCCESS,
+           securityContext: req.securityContext!,
+           resourceType: 'ImpersonationSession',
+           resourceId: active.id,
+           action: 'IMPERSONATION_ENDED',
+           reason: `Ended impersonating ${active.targetTenantName}.`,
+           metadata: { targetTenantId: active.targetTenantId },
+           tx
+         });
+       });
     }
     res.json({ success: true });
   });
 
-  // Step 4: Billing across tenants
+  // Step 4: Billing across tenants (H01 — Fail-closed until verified payment processor & reconciled ledger exist)
   targetApp.get('/api/platform/billing', async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
     res.json([]);
   });
 
-  targetApp.post('/api/platform/billing/:id/mark-paid', async (req, res) => {
+  targetApp.post('/api/platform/billing/:id/mark-paid', rateLimiters.sensitiveAdmin, async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    if (!validateBoundedText(req.params.id, 1, 200)) return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid invoice ID' });
     if (!(await requireFreshMfa(req, res))) return;
-    // No payment processor or reconciled ledger is connected. Never report a payment as settled.
+    // H01: No payment processor or reconciled ledger is connected. Never report a payment as settled.
     res.status(501).json({ code: 'NOT_IMPLEMENTED', error: 'Payment reconciliation is not available' });
   });
 
-  // Step 5: Feature-flag / release control
+  // Step 5: Feature-flag / release control (H01 — Entitlement integrity)
   targetApp.get('/api/platform/features', async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
     res.json([]);
   });
 
-  targetApp.put('/api/platform/features/:id', async (req, res) => {
+  targetApp.put('/api/platform/features/:id', rateLimiters.sensitiveAdmin, async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    if (!validateBoundedText(req.params.id, 1, 200)) return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid feature ID' });
     if (!(await requireFreshMfa(req, res))) return;
     res.status(501).json({ code: 'NOT_IMPLEMENTED', error: 'Feature mutation is not available' });
   });
@@ -2626,12 +2903,14 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   // Helper endpoint to check a flag for a specific tenant (can be called by frontend)
   targetApp.get('/api/features/check', tenantRoute(async (req, res) => {
     const tenantId = req.securityContext!.tenantId;
-    if (!tenantId) return res.status(403).json({ error: 'Tenant context required' });
+    if (!tenantId || req.securityContext!.isPlatformStaff) return res.status(403).json({ code: 'FORBIDDEN', error: 'Tenant context required' });
+    validateFeatureCheckQuery(req.query as Record<string, unknown>);
     res.json({ ok: true });
   }));
 
   // Health check for testing
   targetApp.get('/api/health', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ status: 'ok' });
   });
 
