@@ -67,6 +67,10 @@ Tenant invitations require company-scoped authorized tenant actors and a fixed r
 
 New login sessions retain the existing seven-day deadline; refresh rotation preserves that deadline rather than extending it. Existing sessions retain their previously stored expiry; this does not retroactively shorten historical sessions. The authenticated session directory exposes expiry for the actor's own sessions, and an HTTP regression checks deadline preservation. CI verification pending. MFA, step-up authentication, CSRF and browser E2E remain open.
 
+## Cookie-auth CSRF increment
+
+All unsafe /api/auth requests reject non-same-origin Fetch Metadata, foreign or opaque Origin and foreign Referer before body parsing/session mutation. Login and refresh additionally require application/json (including empty refresh requests) to reject simple browser form submissions without metadata. Native clients without browser headers remain supported; bearer verification and refresh-cookie validation are unchanged. Optional PUBLIC_APP_ORIGIN pins the exact externally visible origin; otherwise the guard derives it from Host and Express protocol. Production must pin the origin and verify trusted proxy behavior before deployment. No wildcard origin is accepted by this guard. Global CORS policy, actual browser/AI Studio preview compatibility and other cookie-auth endpoints if introduced later still require review. CI verification pending.
+
 ## Per-change and release gate
 
 Each PR: read AGENTS.md; map affected controls; inspect dependency impact; preserve existing tests; test positive/negative paths; run bun run lint, bun run build and relevant tests; record CI links/counts and unverified controls. No unresolved critical/high security finding may be shipped. Full release review includes secret/history scanning, dependency/SAST, auth/tenant checks, applicable replay/DoS/input checks, deployment configuration, logs/alerts, restore drill, rollback and independent review appropriate to risk. See [release checklist](RELEASE-CHECKLIST.md). Do not deploy without owner approval.

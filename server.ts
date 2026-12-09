@@ -1,6 +1,7 @@
 import { evaluateCompliance } from './server/compliance';
 import { generateOpaqueRefreshToken, hashToken } from './server/auth';
 import { rotateRefreshSession, revokeSessionFamily } from './server/services/sessionService';
+import { createAuthCsrfGuard } from './server/middleware/authCsrf';
 import { db, closeDatabaseConnections } from './server/db/client';
 import { auditService } from './server/services/auditService';
 import { AuditEvents, AuditOutcomes } from './server/constants/auditEvents';
@@ -371,6 +372,8 @@ export async function configureApp(
     res.sendFile(path.join(publicDir, 'favicon.svg'));
   });
 
+  // Reject cross-origin auth mutations before parsing bodies or touching sessions.
+  targetApp.use('/api/auth', createAuthCsrfGuard());
   targetApp.use(express.json({ limit: '5mb' }));
 
   // Prototype Pollution Guard

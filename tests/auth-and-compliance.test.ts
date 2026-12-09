@@ -279,6 +279,34 @@ async function runTests() {
 
   const rotationLogin = await loginForRefresh();
   const originalCookie = refreshCookie(rotationLogin);
+  // Browser-origin rejection must occur before consuming the legitimate cookie.
+  const appOrigin = new URL(BASE_URL).origin;
+  for (const [label, headers] of [
+    ['cross-site', { Origin: 'https://untrusted.example.test', 'Sec-Fetch-Site': 'cross-site' }],
+    ['same-site sibling', { Origin: 'https://sibling.example.test', 'Sec-Fetch-Site': 'same-site' }],
+    ['opaque origin', { Origin: 'null' }],
+    ['foreign Origin with same-origin metadata', { Origin: 'https://untrusted.example.test', 'Sec-Fetch-Site': 'same-origin' }],
+    ['foreign Referer', { Referer: 'https://untrusted.example.test/form' }],
+    ['simple form without browser metadata', { 'Content-Type': 'application/x-www-form-urlencoded' }]
+  ] as [string, Record<string, string>][]) {
+    const denied = await httpRequest('/api/auth/refresh', {
+      method: 'POST', headers: { Cookie: originalCookie, ...headers }
+    });
+    checkSession(`CSRF: reject ${label} refresh`,
+      denied.status === 403 && denied.data?.code === 'CSRF_REJECTED',
+      `HTTP ${denied.status}`);
+  }
+  const csrfLogin = await httpRequest('/api/auth/login', {
+    method: 'POST', headers: { Origin: 'https://untrusted.example.test' },
+    body: { email: adminEmail, password: validPassword }
+  });
+  checkSession('CSRF: reject cross-origin login without setting cookie',
+    csrfLogin.status === 403 && !csrfLogin.headers['set-cookie'], `HTTP ${csrfLogin.status}`);
+  const csrfLogout = await httpRequest('/api/auth/logout', {
+    method: 'POST', headers: { Origin: 'https://untrusted.example.test', Authorization: `Bearer ${rotationLogin.data?.token}` }
+  });
+  checkSession('CSRF: reject cross-origin logout',
+    csrfLogout.status === 403 && csrfLogout.data?.code === 'CSRF_REJECTED', `HTTP ${csrfLogout.status}`);
   const beforeRotation = await httpRequest('/api/auth/sessions', { headers: { Authorization: `Bearer ${rotationLogin.data?.token}` } });
   const originalDeadline = beforeRotation.data?.sessions?.find((s: any) => s.current)?.expiresAt;
   const wrongSubject = await httpRequest('/api/auth/refresh', {
@@ -286,7 +314,9 @@ async function runTests() {
   });
   checkSession('Refresh rejects stale-tab identity mismatch without consuming cookie',
     wrongSubject.status === 401, `Mismatched refresh: ${wrongSubject.status}`);
-  const rotated = await refresh(originalCookie);
+  const rotated = await httpRequest('/api/auth/refresh', {
+    method: 'POST', headers: { Cookie: originalCookie, Origin: appOrigin, 'Sec-Fetch-Site': 'same-origin' }
+  });
   const newCookie = refreshCookie(rotated);
   const currentAccess = await access(rotated.data?.token);
   const afterRotation = await httpRequest('/api/auth/sessions', { headers: { Authorization: `Bearer ${rotated.data?.token}` } });
