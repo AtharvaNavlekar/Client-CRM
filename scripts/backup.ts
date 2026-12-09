@@ -3,10 +3,13 @@ import { mkdirSync, statSync, writeFileSync, chmodSync, renameSync, rmSync, exis
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { databaseConfig, pgTool, checksum } from './lib/postgres-tools';
+import { databaseConfig, pgTool, checksum, serverMajor, requireMatchingClient } from './lib/postgres-tools';
 
 async function main(){
   const {env}=databaseConfig();
+  const postgresMajor=serverMajor(env);
+  requireMatchingClient('pg_dump',postgresMajor,env);
+  requireMatchingClient('pg_restore',postgresMajor,env);
   const directory=path.resolve(process.env.BACKUP_DIR || path.join(process.cwd(),'backups','db'));
   mkdirSync(directory,{recursive:true,mode:0o700});
   if((statSync(directory).mode & 0o077)!==0) throw new Error('Backup directory must be private (0700)');
@@ -20,7 +23,7 @@ async function main(){
     if(!statSync(partial).size)throw new Error('Empty backup');
     pgTool('pg_restore',['--list',partial],env);
     let appVersion='unknown';try{appVersion=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();}catch{}
-    const metadata={timestamp,appVersion,sizeBytes:statSync(partial).size,sha256:await checksum(partial),format:'postgres-custom'};
+    const metadata={timestamp,appVersion,postgresMajor,sizeBytes:statSync(partial).size,sha256:await checksum(partial),format:'postgres-custom'};
     renameSync(partial,backup);
     writeFileSync(meta,JSON.stringify(metadata,null,2)+'\n',{mode:0o600,flag:'wx'});
     console.log('[Backup] SUCCESS. Backup validated; upload to approved encrypted storage.');

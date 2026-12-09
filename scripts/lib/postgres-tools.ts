@@ -23,3 +23,13 @@ export async function checksum(file:string):Promise<string>{
   for await(const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest('hex');
 }
+
+export function serverMajor(env: NodeJS.ProcessEnv): number {
+  const version = Number(pgTool('psql',['-X','-At','-v','ON_ERROR_STOP=1','-c','SHOW server_version_num'],env).trim());
+  if (!Number.isInteger(version) || version < 100000) throw new Error('Cannot identify PostgreSQL server version');
+  return Math.floor(version / 10000);
+}
+export function requireMatchingClient(tool: 'pg_dump' | 'pg_restore', major: number, env: NodeJS.ProcessEnv): void {
+  const match = pgTool(tool,['--version'],env).match(/PostgreSQL\)\s+(\d+)\./);
+  if (!match || Number(match[1]) !== major) throw new Error('PostgreSQL maintenance client major must match server major');
+}

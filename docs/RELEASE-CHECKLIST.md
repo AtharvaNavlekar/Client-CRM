@@ -147,7 +147,7 @@ Release will NOT proceed to general user traffic without all three signatures:
 
 ## Additional DP-SEC-001 acceptance evidence
 
-- [ ] Exact release commit passes core/Redis CI, repository secret scan and dependency audit.
+- [ ] Exact release commit passes core/Redis/supply-chain CI, repository secret scan and dependency audit.
 - [ ] Review scan limitations, actual exposures and rotations; independent SAST/DAST review; no unresolved critical/high findings.
 - [ ] Production-like browser auth/MFA/CSRF/CSP/tenant isolation and recovery tests.
 - [ ] Encrypted offsite backup, isolated restore rehearsal, runtime-role/RLS verification and measured RPO/RTO.

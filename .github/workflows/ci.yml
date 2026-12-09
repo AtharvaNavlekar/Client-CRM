@@ -84,6 +84,14 @@ jobs:
           bun run db:migrate
           bun run db:seed
 
+      - name: Select matching PostgreSQL 16 client tools
+        run: |
+          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client-16
+          fi
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+
       - name: Synthetic database backup and isolated restore rehearsal
         run: bun run test:recovery
 
@@ -401,6 +409,17 @@ jobs:
           bun-version: "1.4.5"
       - name: Scan tracked source and reachable history
         run: bun run security:scan
+      # Temporary resolver step: emit only the lockfile diff, never credentials.
+      - name: Resolve patched dependency lockfile candidate
+        run: |
+          bun install --lockfile-only --ignore-scripts
+          echo 'LOCK_DIFF_BEGIN'
+          git diff --no-color -- bun.lock
+          echo 'LOCK_DIFF_END'
+
+      - name: Install resolved dependencies for architecture checks
+        run: bun install --frozen-lockfile --ignore-scripts
+
       - name: Generate local architecture index
         if: always()
         run: bun run arch:map

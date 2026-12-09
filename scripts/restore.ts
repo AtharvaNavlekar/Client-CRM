@@ -1,15 +1,17 @@
 import 'dotenv/config';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { databaseConfig, pgTool, checksum } from './lib/postgres-tools';
+import { databaseConfig, pgTool, checksum, serverMajor, requireMatchingClient } from './lib/postgres-tools';
 
 async function main(){
   const input=process.argv[2];
   if(!input||!input.endsWith('.dump'))throw new Error('Backup filename required');
   const backup=path.resolve(input),{database,env}=databaseConfig();
   if(process.env.RESTORE_CONFIRM!=='true'||process.env.RESTORE_TARGET_DATABASE!==database)throw new Error('Explicit confirmation and exact target required');
+  const postgresMajor=serverMajor(env);
+  requireMatchingClient('pg_restore',postgresMajor,env);
   const meta=JSON.parse(readFileSync(backup.replace(/\.dump$/,'.meta.json'),'utf8'));
-  if(meta.format!=='postgres-custom'||meta.sizeBytes!==statSync(backup).size||!(/^[a-f0-9]{64}$/.test(meta.sha256))||meta.sha256!==await checksum(backup))throw new Error('Backup integrity verification failed');
+  if(meta.format!=='postgres-custom'||meta.postgresMajor!==postgresMajor||meta.sizeBytes!==statSync(backup).size||!(/^[a-f0-9]{64}$/.test(meta.sha256))||meta.sha256!==await checksum(backup))throw new Error('Backup integrity verification failed');
   const existing=pgTool('psql',['-X','-At','-v','ON_ERROR_STOP=1','-c',"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S')"],env).trim();
   if(existing!=='0')throw new Error('Restore target must be empty');
   pgTool('pg_restore',['--list',backup],env);

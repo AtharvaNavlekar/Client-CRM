@@ -18,6 +18,6 @@ The codebase is a modular monolith. Preserve public contracts and test coverage 
 
 Browser -> API -> live session/role -> tenant transaction -> RLS. Queue -> durable job binding -> live tenant/actor -> scoped worker. Control DB cannot read raw customer tables. External AI is opt-in and has no tools or write authority. Maintenance privileges are separate.
 
-Run `bun run arch:map` for an ignored local static import index. Review unresolved imports; regex extraction does not capture every dynamic dependency. Understand Anything remains optional until its installation, license, supported environment and data handling are approved. Do not upload source or customer data to external models. No unreviewed installation or runtime dependency.
+Run `bun run arch:map` for an ignored local static import index. Review unresolved imports; TypeScript preprocessing/resolution excludes historical scratch scripts and does not capture every dynamic dependency. Understand Anything remains optional until its installation, license, supported environment and data handling are approved. Do not upload source or customer data to external models. No unreviewed installation or runtime dependency.
 
 Historical repair scripts require usage review before deletion/movement. Avoid unverified bulk restructuring. Current architecture and release gates are the source of truth, not old prototype screenshots.
