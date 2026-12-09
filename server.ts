@@ -1,5 +1,6 @@
 import { evaluateCompliance } from './server/compliance';
 import { generateOpaqueRefreshToken, hashToken } from './server/auth';
+import { rotateRefreshSession, revokeSessionFamily } from './server/services/sessionService';
 import { db, closeDatabaseConnections } from './server/db/client';
 import { auditService } from './server/services/auditService';
 import { AuditEvents, AuditOutcomes } from './server/constants/auditEvents';
@@ -596,59 +597,23 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const rawRefreshToken = cookies['refreshToken'];
     if (!rawRefreshToken) return res.status(401).json({ error: 'Refresh token is required', code: 'REFRESH_TOKEN_REQUIRED' });
 
-    const hashedToken = hashToken(rawRefreshToken);
-    const sessionRecords = await db.select().from(sessions).where(eq(sessions.refreshTokenHash, hashedToken));
-    const session = sessionRecords[0];
-
-    if (!session) return res.status(401).json({ error: 'Invalid refresh token', code: 'INVALID_TOKEN' });
-
-    if (session.revokedAt) {
-      await db.update(sessions).set({ revokedAt: new Date().toISOString(), revokeReason: 'reuse_detected' }).where(eq(sessions.tokenFamilyId, session.tokenFamilyId));
-      adapterLogAudit(req, 'SECURITY_ALERT', 'Token reuse detected', { id: session.userId, role: 'unknown' }, getClientIp(req), { severity: 'HIGH' });
-      return res.status(401).json({ error: 'Security violation: token reuse detected', code: 'TOKEN_REUSE_DETECTED' });
-    }
-
-    if (new Date(session.expiresAt) < new Date()) {
-      return res.status(401).json({ error: 'Refresh token expired', code: 'TOKEN_EXPIRED' });
-    }
-
-    const usersData = await db.select().from(schema.users).where(eq(schema.users.id, session.userId)).limit(1);
-    const user = usersData[0];
-    if (!user) return res.status(401).json({ error: 'User not found' });
-
-    const newRawRefreshToken = generateOpaqueRefreshToken();
-    const newRefreshTokenHash = hashToken(newRawRefreshToken);
-    const newSessionId = crypto.randomUUID();
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-
-    await db.update(sessions).set({ revokedAt: now.toISOString(), revokeReason: 'rotated' }).where(eq(sessions.id, session.id));
-
-    await db.insert(sessions).values({
-      id: newSessionId,
-      userId: user.id,
-      tenantId: user.tenantId,
-      tokenFamilyId: session.tokenFamilyId,
-      refreshTokenHash: newRefreshTokenHash,
-      createdAt: now.toISOString(),
-      expiresAt: expiresAt.toISOString(),
-      lastUsedAt: now.toISOString(),
-      createdIp: getClientIp(req),
-      lastUsedIp: getClientIp(req),
-      createdUserAgent: req.headers['user-agent']?.substring(0, 255),
-      lastUsedUserAgent: req.headers['user-agent']?.substring(0, 255),
+    const rotated = await rotateRefreshSession(rawRefreshToken, {
+      ip: getClientIp(req), userAgent: req.headers['user-agent']?.substring(0, 255)
     });
+    if (rotated.ok === false) {
+      if (rotated.code === 'TOKEN_REUSE_DETECTED') {
+        adapterLogAudit(req, 'SECURITY_ALERT', 'Token reuse detected', { id: rotated.userId, role: 'unknown' }, getClientIp(req), { severity: 'HIGH' });
+      }
+      return res.status(401).json({ error: 'Refresh session is invalid or no longer active', code: rotated.code });
+    }
 
-    const token = signAccessToken({ id: user.id, email: user.email, role: user.role as any, tenantId: user.tenantId, isPlatformStaff: user.isPlatformStaff }, newSessionId);
-
-    res.cookie('refreshToken', newRawRefreshToken, {
+    res.cookie('refreshToken', rotated.refreshToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'strict',
       path: '/api/auth'
     });
-
-    res.json({ token, expiresIn: 900 });
+    res.json({ token: rotated.token, expiresIn: 900 });
   });
 
   targetApp.get('/api/auth/me', async (req, res) => {
@@ -674,29 +639,14 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   });
 
   targetApp.post('/api/auth/logout', async (req, res) => {
-    const cookies = parseCookies(req.headers.cookie);
-    const rawRefreshToken = cookies['refreshToken'] || req.body?.refreshToken;
-    
-    if (rawRefreshToken) {
-      const hashedToken = hashToken(rawRefreshToken);
-      await db.update(sessions)
-        .set({ revokedAt: new Date().toISOString(), revokeReason: 'logout' })
-        .where(eq(sessions.refreshTokenHash, hashedToken));
+    // Authentication middleware already verified the bearer and its persisted session.
+    // Never select a revocation target from an unverified cookie/body/JWT decode.
+    const actorId = req.user?.id;
+    const sessionId = req.securityContext?.sessionId;
+    if (!actorId || !sessionId || !(await revokeSessionFamily(actorId, sessionId, 'logout'))) {
+      return res.status(401).json({ error: 'Session is invalid', code: 'INVALID_SESSION' });
     }
 
-    const authHeader = req.headers['authorization'];
-    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-    if (token) {
-      try {
-        const decoded = jwt.decode(token) as any;
-        if (decoded?.sessionId) {
-          await db.update(sessions)
-            .set({ revokedAt: new Date().toISOString(), revokeReason: 'logout' })
-            .where(eq(sessions.id, decoded.sessionId));
-        }
-      } catch (e) {}
-    }
-    
     res.clearCookie('refreshToken', { path: '/api/auth' });
     adapterLogAudit(req, 'USER_LOGOUT', `${req.user?.name || 'User'} signed out`, { id: req.user?.id, name: req.user?.name, role: req.user?.role }, getClientIp(req));
     res.json({ success: true, message: 'Successfully logged out' });
@@ -714,14 +664,9 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   targetApp.delete('/api/auth/sessions/:id', rateLimiters.sensitiveAdmin, async (req, res) => {
     if (!req.user) return res.status(401).json({ error: 'Unauthorized' });
     const sessionId = req.params.id;
-    const sessionRecords = await db.select().from(sessions).where(eq(sessions.id, sessionId));
-    const session = sessionRecords[0];
-    if (!session || session.userId !== req.user.id) {
+    if (!(await revokeSessionFamily(req.user.id, sessionId, 'user_revoked'))) {
       return res.status(404).json({ error: 'Session not found' });
     }
-    await db.update(sessions)
-      .set({ revokedAt: new Date().toISOString(), revokeReason: 'user_revoked' })
-      .where(eq(sessions.id, sessionId));
     res.json({ success: true });
   });
 

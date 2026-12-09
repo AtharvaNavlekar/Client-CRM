@@ -251,6 +251,58 @@ async function runTests() {
   });
 
   // --------------------------------------------------------------------------
+  // Session-family regression: use actual HTTP cookies, never synthetic refresh tokens.
+  const loginForRefresh = () => httpRequest('/api/auth/login', {
+    method: 'POST', body: { email: adminEmail, password: validPassword }
+  });
+  const refreshCookie = (response: Awaited<ReturnType<typeof httpRequest>>): string => {
+    const cookie = response.headers['set-cookie']?.find(value => value.startsWith('refreshToken='));
+    if (!cookie) throw new Error('Refresh fixture did not return a cookie');
+    return cookie.split(';')[0];
+  };
+  const refresh = (cookie: string) => httpRequest('/api/auth/refresh', {
+    method: 'POST', headers: { Cookie: cookie }
+  });
+  const access = (token: string) => httpRequest('/api/auth/me', {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  const checkSession = (name: string, passed: boolean, details: string) => {
+    results.push({ name, category: 'Token Validation', passed, details });
+  };
+
+  const rotationLogin = await loginForRefresh();
+  const originalCookie = refreshCookie(rotationLogin);
+  const rotated = await refresh(originalCookie);
+  const newCookie = refreshCookie(rotated);
+  const currentAccess = await access(rotated.data?.token);
+  const previousAccess = await access(rotationLogin.data?.token);
+  checkSession('Refresh rotates cookie and revokes old access session',
+    rotated.status === 200 && newCookie !== originalCookie && currentAccess.status === 200 && previousAccess.status === 401,
+    `Rotation: ${rotated.status}; new access: ${currentAccess.status}; old access: ${previousAccess.status}`);
+
+  const logoutRotated = await httpRequest('/api/auth/logout', {
+    method: 'POST', headers: { Authorization: `Bearer ${rotated.data?.token}`, Cookie: newCookie }
+  });
+  const afterLogout = await refresh(newCookie);
+  checkSession('Logout revokes rotated family and blocks further refresh',
+    logoutRotated.status === 200 && afterLogout.status === 401,
+    `Logout: ${logoutRotated.status}; refresh after logout: ${afterLogout.status}`);
+
+  const racingLogin = await loginForRefresh();
+  const racingCookie = refreshCookie(racingLogin);
+  const simultaneous = await Promise.all([refresh(racingCookie), refresh(racingCookie)]);
+  const winners = simultaneous.filter(response => response.status === 200);
+  const rejected = simultaneous.filter(response => response.status === 401 && response.data?.code === 'TOKEN_REUSE_DETECTED');
+  checkSession('Concurrent refresh permits exactly one rotation and detects replay',
+    winners.length === 1 && rejected.length === 1,
+    `Successful rotations: ${winners.length}; rejected replays: ${rejected.length}`);
+  const winner = winners[0];
+  const replayAccess = winner ? await access(winner.data?.token) : null;
+  checkSession('Replay invalidates the successor access token',
+    Boolean(replayAccess && replayAccess.status === 401),
+    `Successor access after replay: ${replayAccess?.status ?? 'unavailable'}`);
+
+  // --------------------------------------------------------------------------
   // Category 3: Admin Route Authorization (checkUserPermission & RBAC)
   // --------------------------------------------------------------------------
   console.log('\x1b[1m\x1b[35m[CATEGORY 3] Admin Route Authorization & RBAC Helpers\x1b[0m');
