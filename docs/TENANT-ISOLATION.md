@@ -29,3 +29,8 @@ All 39 tenant JSON business handlers and import/bulk/export workers use a restri
 ## Acceptance regressions
 
 Uniform 403 for absent/foreign lead IDs prevents existence disclosure. Runtime integration creates ephemeral separate non-owner database logins, verifies strict production startup, real tenant login and scoped reads, control raw-data denial, owner-credential rejection and privileged enrollment restrictions. HTTP concurrency test holds a tenant row lock while a mutation waits, commits permission revocation, and verifies that the mutation is rejected without changing the lead. The existing worker concurrency regression remains mandatory. These tests use synthetic data and development CI infrastructure, not a production deployment.
+
+
+## Exact revision evidence — 10 December 2026
+
+At f6e42db / CI 48367994951 (core job 148532109522), tenant-rls (1/1), tenant-integrity (2/2), tenant-runtime (1/1 with DP_BROWSER_E2E=true) passed. Runtime verifies restricted logins, cross-tenant denial, unsafe owner credential rejection and concurrent permission revocation without mutation; Chromium MFA marker mandatory. Redis R15/R16 revocation/suspension passed. Earlier RLS assessment above is historical, superseded by migration 0005 and tested runtime wiring. Actual production role/network setup, representative migration/load rehearsal and independent review remain open. See SECURITY-ACCEPTANCE-EVIDENCE.md.

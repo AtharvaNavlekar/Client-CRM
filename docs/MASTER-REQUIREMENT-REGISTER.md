@@ -7,7 +7,11 @@
 
 ---
 
-## Multi-Axis Verification Summary
+## Current acceptance update — 10 December 2026
+
+The original master source is recovered: [normalized specification](MASTER-SECURITY-SPECIFICATION.md). [Current evidence and crosswalk](SECURITY-ACCEPTANCE-EVIDENCE.md) reconciles exact-revision CI, all source IDs, open findings and external drill/approval gates. All three jobs passed at f6e42db, including mandatory Chromium MFA lifecycle and PostgreSQL RLS. New H03 patch 901232e requires fresh CI. Source OPS numbering and roadmap labels differ from this historical register: use crosswalk, not matching numbers. The following historical AI Studio tables are retained for traceability; their stale pending/verified labels and counts do not reflect current acceptance.
+
+## Historical AI Studio Multi-Axis Verification Summary
 
 > **Truthful Reporting Rule:** Implementation, local sandbox verification, GitHub Actions CI verification, browser verification, and production acceptance are tracked independently. Local verification executes against PGlite without Redis, `.git`, or an external Chromium runner. **DP-SEC-001 is NOT yet closed for production or for starting `DP-CRM-002`** until the workspace changes are synchronized to GitHub branch `security/dp-sec-001-final-acceptance`, all 3 GitHub Actions jobs pass on the exact commit, and the missing master specification file is reconciled.
 
