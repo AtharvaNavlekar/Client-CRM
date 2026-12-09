@@ -9,9 +9,10 @@ import { reloadJobActor } from '../authorization';
 
 export async function processExportLeads(job: Job<ExportLeadsPayload>) {
   const { tenantId, securityContext, format, jobId } = job.data;
-  const { context } = await reloadJobActor(tenantId, securityContext);
-  if (!(await can(context, 'leads:export'))) throw new UnrecoverableError('Authorization denied at execution time for EXPORT');
-  const scope = await getScope(context);
+  return db.transaction(async tx => {
+  const { context } = await reloadJobActor(tenantId, securityContext, tx);
+  if (!(await can(context, 'leads:export', {}, tx))) throw new UnrecoverableError('Authorization denied at execution time for EXPORT');
+  const scope = await getScope(context, tx);
   const conditions = [eq(leads.tenantId, tenantId)];
   if (scope === 'SELF') conditions.push(eq(leads.assignedRepId, context.actorUserId));
   else if (scope === 'TEAM' && context.actorTeamId) conditions.push(eq(leads.teamId, context.actorTeamId));
@@ -20,12 +21,14 @@ export async function processExportLeads(job: Job<ExportLeadsPayload>) {
   if (format !== 'csv' && format !== 'json') throw new UnrecoverableError('Invalid export format');
   // Export delivery is not implemented. Do not load customer records or claim
   // that an external storage URL contains a generated file.
-  const [row] = await db.select({ count: sql<number>`count(*)::int` }).from(leads).where(and(...conditions));
-  await auditService.logNormal({
+  const [row] = await tx.select({ count: sql<number>`count(*)::int` }).from(leads).where(and(...conditions));
+  await auditService.logCritical({
     eventType: 'DATA_EXPORT_COMPLETED', outcome: 'SUCCESS',
     reason: 'Scoped export eligibility checked; no file generated',
     securityContext: context,
-    metadata: { jobId, actionType: 'EXPORT', deliverySupported: false }
+    metadata: { jobId, actionType: 'EXPORT', deliverySupported: false },
+    tx
   });
   return { success: true, count: row?.count ?? 0, deliverySupported: false, message: 'Scoped export eligibility checked; file delivery is not implemented.' };
+  });
 }

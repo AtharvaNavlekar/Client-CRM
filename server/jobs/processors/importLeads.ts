@@ -48,21 +48,22 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
     throw new UnrecoverableError('Tenant context is required for lead import.');
   }
 
-  if (!Array.isArray(rawLeads) || rawLeads.length === 0) {
+  if (!Array.isArray(rawLeads) || rawLeads.length === 0 || rawLeads.length > 500) {
     throw new UnrecoverableError('Import payload must include a non-empty leads array.');
   }
 
-  const { actor: actorUser, context: freshContext } = await reloadJobActor(tenantId, securityContext);
+  return db.transaction(async tx => {
+  const { actor: actorUser, context: freshContext } = await reloadJobActor(tenantId, securityContext, tx);
 
-  if (!(await can(freshContext, 'leads:create')) || !(await can(freshContext, 'leads:import'))) {
+  if (!(await can(freshContext, 'leads:create', {}, tx)) || !(await can(freshContext, 'leads:import', {}, tx))) {
     throw new UnrecoverableError('Authorization denied at execution time for lead import.');
   }
 
   // 2. Load tenant-specific pipeline stages, custom fields, and existing phone index
   const [pipelineStages, customFieldDefs, existingTenantLeads] = await Promise.all([
-    tenantConfigService.getPipelineStages(tenantId),
-    tenantConfigService.getCustomFields(tenantId),
-    db.select({ phone: leads.phone }).from(leads).where(eq(leads.tenantId, tenantId)),
+    tenantConfigService.getPipelineStages(tenantId, tx),
+    tenantConfigService.getCustomFields(tenantId, tx),
+    tx.select({ phone: leads.phone }).from(leads).where(eq(leads.tenantId, tenantId)),
   ]);
 
   const validStageIds = new Set(pipelineStages.map((s) => s.id));
@@ -192,7 +193,7 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
         customFields: validatedCustomFields,
       };
 
-      const [inserted] = await db.insert(leads).values(newLead as any).returning({ id: leads.id });
+      const [inserted] = await tx.transaction(savepoint => savepoint.insert(leads).values(newLead as any).returning({ id: leads.id }));
       knownPhones.add(normalizedPhone);
       importedCount++;
       if (inserted?.id) {
@@ -203,7 +204,7 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
       errors.push({
         rowNumber,
         type: 'VALIDATION_ERROR',
-        reason: err?.message || 'Row validation failed.'
+        reason: 'Row validation or persistence failed.'
       });
     }
 
@@ -227,7 +228,8 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
       importedCount,
       skippedCount,
       failedCount,
-    }
+    },
+    tx
   });
 
   return {
@@ -240,4 +242,5 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
     importedIds,
     errors,
   };
+  });
 }

@@ -465,20 +465,29 @@ async function main() {
             canManageTemplates: false,
           },
         ];
+        await db.transaction(async tx => {
+          await tx.select().from(schema.tenants).where(eq(schema.tenants.id, 'tenant-apex')).for('update');
         if (origApexSettingsRows.length === 0) {
-          await db.insert(schema.tenantSettings).values({
+          await tx.insert(schema.tenantSettings).values({
             tenantId: 'tenant-apex',
             settings: { ...currentSettings, rolePermissions: revokedRolePerms },
           });
         } else {
-          await db
+          await tx
             .update(schema.tenantSettings)
             .set({ settings: { ...currentSettings, rolePermissions: revokedRolePerms } })
             .where(eq(schema.tenantSettings.tenantId, 'tenant-apex'));
         }
 
-        // Resume queue so separate worker processes the job under revoked permissions
+        // Resume while revocation is uncommitted and tenant row remains locked.
         await controlQueue!.resume();
+        const queued = await controlQueue!.getJob(r15JobId);
+        assert.ok(queued);
+        const deadline = Date.now() + 10000;
+        while (Date.now() < deadline && await queued!.getState() !== 'active') await new Promise(resolve => setTimeout(resolve, 100));
+        assert.equal(await queued!.getState(), 'active');
+
+        });
 
         r15FinalJob = await pollJobViaHttp(r15JobId, apexOwner.token, ['COMPLETED', 'FAILED']);
         assert.strictEqual(r15FinalJob.status, 'FAILED', `Expected FAILED after permission revocation, got ${r15FinalJob.status}`);

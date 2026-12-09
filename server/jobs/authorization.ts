@@ -1,17 +1,23 @@
 import { UnrecoverableError } from 'bullmq';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../db/client';
-import { users, tenants, jobs } from '../db/schema';
+import { users, tenants, jobs, tenantSettings, rolePermissions } from '../db/schema';
 import { classifyIdentity } from '../security/identity';
+import { normalizeRoleName } from '../services/tenantConfigService';
 import type { SecurityContext } from '../../src/types';
 
 // Redis is transport, not the authority for actor identity or tenant scope.
-export async function reloadJobActor(tenantId: string, queued: SecurityContext) {
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export async function reloadJobActor(tenantId: string, queued: SecurityContext, tx: Tx) {
   if (!tenantId || !queued?.actorUserId || queued.tenantId !== tenantId) throw new UnrecoverableError('Invalid job identity.');
-  const [tenant] = await db.select({ status: tenants.status }).from(tenants).where(eq(tenants.id, tenantId));
+  const [tenant] = await tx.select({ status: tenants.status }).from(tenants).where(eq(tenants.id, tenantId)).for('update');
   if (!tenant || !['active', 'trial'].includes(tenant.status)) throw new UnrecoverableError('Tenant organization is inactive or not found.');
-  const [actor] = await db.select().from(users).where(eq(users.id, queued.actorUserId));
+  const [actor] = await tx.select().from(users).where(eq(users.id, queued.actorUserId)).for('share');
   if (!actor || classifyIdentity(actor) !== 'tenant' || actor.tenantId !== tenantId) throw new UnrecoverableError('Actor user does not belong to target tenant.');
+  // Serialize with settings changes and role/tenant revocation. All processor
+  // permission reads and writes must use this same transaction.
+  await tx.select().from(tenantSettings).where(eq(tenantSettings.tenantId, tenantId)).for('share');
+  await tx.select().from(rolePermissions).where(eq(rolePermissions.role, normalizeRoleName(actor.role))).for('share');
   const context: SecurityContext = {
     ...queued,
     actorUserId: actor.id,

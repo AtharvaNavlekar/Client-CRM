@@ -1,4 +1,5 @@
-import { pgTable, text, timestamp, boolean, jsonb, integer, real, index } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { pgTable, text, timestamp, boolean, jsonb, integer, real, index, unique, foreignKey, check } from 'drizzle-orm/pg-core';
 
 export const sessions = pgTable('sessions', {
   id: text('id').primaryKey(), // Session ID
@@ -55,7 +56,12 @@ export const users = pgTable('users', {
   phone: text('phone'),
   teamId: text('team_id'),
   managesTeamIds: jsonb('manages_team_ids'), // array of strings
-});
+}, (table) => ({
+    usersTenantIdIdUnique: unique('users_tenant_id_id_unique').on(table.tenantId, table.id),
+    usersTenantFk: foreignKey({ name: 'users_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+    usersTenantTeamFk: foreignKey({ name: 'users_tenant_team_fk', columns: [table.tenantId, table.teamId], foreignColumns: [teams.tenantId, teams.id] }),
+    usersTeamRequiresTenant: check('users_team_requires_tenant', sql`${table.teamId} IS NULL OR ${table.tenantId} IS NOT NULL`)
+}));
 
 export const mfaFactors = pgTable('mfa_factors', {
   userId: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
@@ -73,7 +79,11 @@ export const teams = pgTable('teams', {
   name: text('name').notNull(),
   location: text('location').notNull(),
   tenantId: text('tenant_id'),
-});
+}, (table) => ({
+    teamsTenantIdIdUnique: unique('teams_tenant_id_id_unique').on(table.tenantId, table.id),
+    teamsTenantFk: foreignKey({ name: 'teams_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+    teamsTenantRequired: check('teams_tenant_required', sql`${table.tenantId} IS NOT NULL`)
+}));
 
 export const leads = pgTable('leads', {
   id: text('id').primaryKey(),
@@ -103,6 +113,10 @@ export const leads = pgTable('leads', {
   customFields: jsonb('custom_fields'),
 }, (table) => {
   return {
+    leadsTenantFk: foreignKey({ name: 'leads_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+    leadsTenantAssigneeFk: foreignKey({ name: 'leads_tenant_assignee_fk', columns: [table.tenantId, table.assignedRepId], foreignColumns: [users.tenantId, users.id] }),
+    leadsTenantTeamFk: foreignKey({ name: 'leads_tenant_team_fk', columns: [table.tenantId, table.teamId], foreignColumns: [teams.tenantId, teams.id] }),
+    leadsTenantRequired: check('leads_tenant_required', sql`${table.tenantId} IS NOT NULL`),
     tenantStageIdx: index('idx_leads_tenant_stage').on(table.tenantId, table.stage),
     tenantRepIdx: index('idx_leads_tenant_rep').on(table.tenantId, table.assignedRepId),
     tenantCreatedIdx: index('idx_leads_tenant_created').on(table.tenantId, table.createdDate),

@@ -40,21 +40,22 @@ const PLATFORM_ACTIONS = new Set<string>([
   'users:impersonate_tenant'
 ]);
 
-export async function getRolePermission(role: string, tenantId?: string): Promise<RolePermission | undefined> {
-  return tenantConfigService.getEffectiveRolePermission(role, tenantId);
+export async function getRolePermission(role: string, tenantId?: string, executor?: any): Promise<RolePermission | undefined> {
+  return tenantConfigService.getEffectiveRolePermission(role, tenantId, executor);
 }
 
 export async function can(
   context: SecurityContext,
   action: Action,
-  resource: { tenantId?: string; teamId?: string | null; ownerId?: string } = {}
+  resource: { tenantId?: string; teamId?: string | null; ownerId?: string } = {},
+  executor?: any
 ): Promise<boolean> {
   if (!context || !context.actorUserId || !context.actorRole) {
     return false;
   }
 
   const normalizedRole = normalizeRoleName(context.actorRole as string);
-  const perm = await getRolePermission(normalizedRole, context.tenantId);
+  const perm = await getRolePermission(normalizedRole, context.tenantId, executor);
 
   // Fail closed when role has no valid permission record
   if (!perm) {
@@ -134,12 +135,12 @@ export async function can(
   }
 }
 
-export async function getScope(context: SecurityContext): Promise<ViewScope | 'DENY'> {
+export async function getScope(context: SecurityContext, executor?: any): Promise<ViewScope | 'DENY'> {
   if (!context || !context.actorRole) {
     return 'DENY';
   }
   const normalizedRole = normalizeRoleName(context.actorRole as string);
-  const perm = await getRolePermission(normalizedRole, context.tenantId);
+  const perm = await getRolePermission(normalizedRole, context.tenantId, executor);
   if (!perm) {
     return 'DENY';
   }
@@ -160,7 +161,8 @@ export async function getScope(context: SecurityContext): Promise<ViewScope | 'D
  */
 export async function canManageAssignee(
   context: SecurityContext,
-  targetUser: { id: string; tenantId?: string | null; teamId?: string | null }
+  targetUser: { id: string; tenantId?: string | null; teamId?: string | null },
+  executor?: any
 ): Promise<boolean> {
   if (!context || !context.tenantId) {
     return false;
@@ -173,7 +175,7 @@ export async function canManageAssignee(
     return true;
   }
 
-  const scope = await getScope(context);
+  const scope = await getScope(context, executor);
   switch (scope) {
     case 'COMPANY':
     case 'SYSTEM':

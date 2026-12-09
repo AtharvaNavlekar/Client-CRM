@@ -23,13 +23,14 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
     throw new UnrecoverableError('At least one of stage or assignedRepId must be provided.');
   }
 
-  const { actor: actorUser, context: freshContext } = await reloadJobActor(tenantId, securityContext);
+  return db.transaction(async tx => {
+  const { actor: actorUser, context: freshContext } = await reloadJobActor(tenantId, securityContext, tx);
 
-  if (!(await can(freshContext, 'leads:update'))) {
+  if (!(await can(freshContext, 'leads:update', {}, tx))) {
     throw new UnrecoverableError('Authorization denied at execution time for bulk update.');
   }
 
-  if (assignedRepId && !(await can(freshContext, 'leads:reassign'))) {
+  if (assignedRepId && !(await can(freshContext, 'leads:reassign', {}, tx))) {
     throw new UnrecoverableError('Authorization denied at execution time for bulk reassignment.');
   }
 
@@ -37,7 +38,7 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
   let validatedStage: string | undefined = undefined;
   if (stage) {
     const trimmedStage = String(stage).trim();
-    const valid = await tenantConfigService.isValidStageForTenant(tenantId, trimmedStage);
+    const valid = await tenantConfigService.isValidStageForTenant(tenantId, trimmedStage, tx);
     if (!valid) {
       throw new UnrecoverableError(`Invalid pipeline stage "${trimmedStage}" for this tenant.`);
     }
@@ -47,22 +48,22 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
   // 3. Validate target assignee belongs to tenant & is within actor's supervisory scope
   let targetRep: { id: string; name: string; teamId: string | null } | null = null;
   if (assignedRepId) {
-    const [rep] = await db
+    const [rep] = await tx
       .select()
       .from(users)
       .where(and(eq(users.id, assignedRepId), eq(users.tenantId, tenantId)))
-      .limit(1);
+      .limit(1).for('share');
     if (!rep) {
       throw new UnrecoverableError('Invalid rep ID or rep does not belong to tenant.');
     }
-    if (!(await canManageAssignee(freshContext, rep))) {
+    if (!(await canManageAssignee(freshContext, rep, tx))) {
       throw new UnrecoverableError('Authorization denied: target representative is outside managed team scope.');
     }
     targetRep = { id: rep.id, name: rep.name, teamId: rep.teamId || null };
   }
 
   // 4. Fetch target leads in tenant and enforce per-record authorization
-  const tenantLeads = await db
+  const tenantLeads = await tx
     .select()
     .from(leads)
     .where(and(inArray(leads.id, leadIds), eq(leads.tenantId, tenantId)));
@@ -76,8 +77,8 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
       teamId: lead.teamId ?? '',
       ownerId: lead.assignedRepId,
     };
-    const canUpdate = await can(freshContext, 'leads:update', resource);
-    const canReassign = !targetRep || (await can(freshContext, 'leads:reassign', resource));
+    const canUpdate = await can(freshContext, 'leads:update', resource, tx);
+    const canReassign = !targetRep || (await can(freshContext, 'leads:reassign', resource, tx));
 
     if (canUpdate && canReassign) {
       authorizedLeadIds.push(lead.id);
@@ -110,7 +111,7 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
   }
 
   const updatedIds: string[] = [];
-  await db.transaction(async (tx) => {
+  {
     // Compare authorization-relevant ownership and version at write time.
     // Concurrent reassignment must not turn an earlier decision into a bypass.
     for (const lead of tenantLeads.filter(item => authorizedLeadIds.includes(item.id))) {
@@ -142,7 +143,7 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
       },
       tx,
     });
-  });
+  }
 
   return {
     success: true,
@@ -150,4 +151,5 @@ export async function processBulkUpdate(job: Job<BulkUpdateLeadsPayload>) {
     updatedLeadIds: updatedIds,
     skippedUnauthorizedCount,
   };
+  });
 }

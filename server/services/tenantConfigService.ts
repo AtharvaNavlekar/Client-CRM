@@ -439,8 +439,8 @@ export function validateLeadCustomFieldValues(
 }
 
 export const tenantConfigService = {
-  async getCustomFields(tenantId: string): Promise<CustomFieldDefinition[]> {
-    const settings = await readTenantSettingsRow(tenantId);
+  async getCustomFields(tenantId: string, executor: any = db): Promise<CustomFieldDefinition[]> {
+    const settings = await readTenantSettingsRow(tenantId, executor);
     if (Array.isArray(settings.customFields)) {
       return settings.customFields;
     }
@@ -455,6 +455,9 @@ export const tenantConfigService = {
     const validated = validateCustomFieldDefinitions(fields);
 
     await db.transaction(async (tx) => {
+      // Match the job transaction lock order, including absent settings rows.
+      const [tenant] = await tx.select({ id: schema.tenants.id }).from(schema.tenants).where(eq(schema.tenants.id, tenantId)).for('update');
+      if (!tenant) throw new AppError('NO_TENANT_SCOPE', 403, 'Tenant not found');
       const current = await readTenantSettingsRow(tenantId, tx);
       const next: TenantSettingsPayload = {
         ...current,
@@ -477,8 +480,8 @@ export const tenantConfigService = {
     return validated;
   },
 
-  async getPipelineStages(tenantId: string): Promise<PipelineStageConfig[]> {
-    const settings = await readTenantSettingsRow(tenantId);
+  async getPipelineStages(tenantId: string, executor: any = db): Promise<PipelineStageConfig[]> {
+    const settings = await readTenantSettingsRow(tenantId, executor);
     if (Array.isArray(settings.pipelineStages) && settings.pipelineStages.length > 0) {
       return [...settings.pipelineStages].sort((a, b) => a.order - b.order);
     }
@@ -494,6 +497,9 @@ export const tenantConfigService = {
     const validStageIds = new Set(validated.map((s) => s.id));
 
     await db.transaction(async (tx) => {
+      // Match the job transaction lock order, including absent settings rows.
+      const [tenant] = await tx.select({ id: schema.tenants.id }).from(schema.tenants).where(eq(schema.tenants.id, tenantId)).for('update');
+      if (!tenant) throw new AppError('NO_TENANT_SCOPE', 403, 'Tenant not found');
       // Prevent orphaned leads in removed pipeline stages
       const existingLeads = await tx
         .select({ id: schema.leads.id, stage: schema.leads.stage })
@@ -563,13 +569,14 @@ export const tenantConfigService = {
 
   async getEffectiveRolePermission(
     role: string,
-    tenantId?: string
+    tenantId?: string,
+    executor: any = db
   ): Promise<RolePermission | undefined> {
     const normalized = normalizeRoleName(role);
 
     // Platform roles are strictly resolved from global rolePermissions / defaults and cannot be overridden by tenants
     if (PLATFORM_ROLES.has(normalized)) {
-      const dbRecords = await db
+      const dbRecords = await executor
         .select()
         .from(schema.rolePermissions)
         .where(eq(schema.rolePermissions.role, normalized))
@@ -586,7 +593,7 @@ export const tenantConfigService = {
 
     // Tenant-scoped override takes priority when tenantId is present
     if (tenantId) {
-      const settings = await readTenantSettingsRow(tenantId);
+      const settings = await readTenantSettingsRow(tenantId, executor);
       if (Array.isArray(settings.rolePermissions)) {
         const tenantPerm = settings.rolePermissions.find((p) => p.role === normalized);
         if (tenantPerm && tenantPerm.scope !== 'PLATFORM') {
@@ -599,7 +606,7 @@ export const tenantConfigService = {
     }
 
     // Fallback to global table (sanitized of any platform privileges) then static defaults
-    const dbRecords = await db
+    const dbRecords = await executor
       .select()
       .from(schema.rolePermissions)
       .where(eq(schema.rolePermissions.role, normalized))
@@ -628,6 +635,9 @@ export const tenantConfigService = {
     const validated = validateTenantRolePermissions(permissions);
 
     await db.transaction(async (tx) => {
+      // Match the job transaction lock order, including absent settings rows.
+      const [tenant] = await tx.select({ id: schema.tenants.id }).from(schema.tenants).where(eq(schema.tenants.id, tenantId)).for('update');
+      if (!tenant) throw new AppError('NO_TENANT_SCOPE', 403, 'Tenant not found');
       const current = await readTenantSettingsRow(tenantId, tx);
       const next: TenantSettingsPayload = {
         ...current,
@@ -650,8 +660,8 @@ export const tenantConfigService = {
     return validated;
   },
 
-  async isValidStageForTenant(tenantId: string, stage: string): Promise<boolean> {
-    const stages = await this.getPipelineStages(tenantId);
+  async isValidStageForTenant(tenantId: string, stage: string, executor: any = db): Promise<boolean> {
+    const stages = await this.getPipelineStages(tenantId, executor);
     return stages.some((s) => s.id === stage);
   },
 
