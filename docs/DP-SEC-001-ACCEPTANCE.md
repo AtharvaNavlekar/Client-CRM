@@ -19,3 +19,5 @@ Additional acceptance increment: production static serving is restricted to publ
 Scoped esbuild resolver run 48291733163 reported zero dependency advisories; architecture map found zero unresolved imports (172 files, 441 edges). Final frozen CI, including migration-generation compatibility and production asset regression, must pass before this increment is accepted.
 
 Commit e1168b2 passed all three mandatory jobs (run 48291949135), including schema generation, private-artifact denial, isolated recovery, and zero findings in both dependency audits. Added a locked Chromium smoke test for the built production UI over loopback HTTPS, synthetic login, reload and privileged MFA setup screen. It captures no credentials, tokens or traces. Full interactive MFA enrollment/recovery, multi-tab and independent review remain separate from this smoke test. Browser CI pending.
+
+Browser-test dependency resolver run 48292492706: 411 packages audited with zero findings; architecture index 173 files / 443 relative imports / zero unresolved. Exact generated lock committed; frozen verification restored. Chromium execution and final combined CI pending.
