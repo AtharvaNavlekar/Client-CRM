@@ -15,3 +15,5 @@ Status: commit 4a2eddc passed all three jobs (run 48290052231). Additional stati
 All three mandatory jobs passed at 838e169. The final lockfile change requires a fresh successful combined run. See DEPENDENCY-TRIAGE.md, TENANT-ISOLATION.md and RELEASE-CHECKLIST.md. Automated checks are not an independent security assessment. DP-SEC-001 remains a standing engineering policy. No merge, production migration or deployment without founder approval.
 
 Additional acceptance increment: production static serving is restricted to public browser assets and the SPA document. The inline theme initialization is now bundled JavaScript. Synthetic HTTP regression tests verify private artifact denial. Scoped esbuild override and temporary-directory migration generation check require exact locked CI. Actual browser E2E and independent review remain unverified.
+
+Scoped esbuild resolver run 48291733163 reported zero dependency advisories; architecture map found zero unresolved imports (172 files, 441 edges). Final frozen CI, including migration-generation compatibility and production asset regression, must pass before this increment is accepted.

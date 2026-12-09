@@ -424,13 +424,6 @@ jobs:
           bun-version: "1.4.5"
       - name: Scan tracked source and reachable history
         run: bun run security:scan
-      # Temporary resolver; commit the generated lock before acceptance.
-      - name: Resolve scoped esbuild fix
-        run: |
-          bun install --lockfile-only --ignore-scripts
-          echo 'LOCK_DIFF_BEGIN'
-          git diff --no-color -- bun.lock
-          echo 'LOCK_DIFF_END'
       - name: Install dependencies (frozen Bun lockfile)
         run: bun install --frozen-lockfile --ignore-scripts
 

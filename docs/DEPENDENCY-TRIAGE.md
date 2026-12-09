@@ -21,3 +21,5 @@ Patched versions sourced from GitHub Advisory Database (links: https://github.co
 Resolver run 48289840687 reported 409 packages, zero critical/high and one remaining moderate advisory (GHSA-67mh-4wv8-2f99). Eight moderate findings removed. Generated lock diff applied with exact context verification; temporary resolution step removed and frozen installs restored. Final combined CI on committed lock pending. Remaining advisory has no suppression; review it before release and monitor upstream. A risk-owner decision is not made on the founder's behalf.
 
 Residual remediation targets @esbuild-kit/core-utils -> esbuild 0.25.12 using the Bun 1.4 nested override. Verify migration generation and full audit before acceptance; no other esbuild versions intentionally changed.
+
+Resolver run 48291733163: all nine moderate advisories now removed; full and high/critical audits reported zero findings across 409 packages. Exact generated lock applied; no suppressed advisories. Verify locked migration generation and regression on final commit.
