@@ -9,6 +9,7 @@ export const sessions = pgTable('sessions', {
   createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
   expiresAt: timestamp('expires_at', { mode: 'string' }).notNull(),
   lastUsedAt: timestamp('last_used_at', { mode: 'string' }).notNull(),
+  mfaVerifiedAt: timestamp('mfa_verified_at', { mode: 'string' }),
   revokedAt: timestamp('revoked_at', { mode: 'string' }),
   revokeReason: text('revoke_reason'),
   createdIp: text('created_ip'),
@@ -53,6 +54,14 @@ export const users = pgTable('users', {
   phone: text('phone'),
   teamId: text('team_id'),
   managesTeamIds: jsonb('manages_team_ids'), // array of strings
+});
+
+export const mfaFactors = pgTable('mfa_factors', {
+  userId: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  encryptedSecret: text('encrypted_secret').notNull(),
+  enabledAt: timestamp('enabled_at', { mode: 'string' }),
+  pendingExpiresAt: timestamp('pending_expires_at', { mode: 'string' }).notNull(),
+  lastCounter: integer('last_counter').notNull().default(-1)
 });
 
 export const teams = pgTable('teams', {

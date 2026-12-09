@@ -6,7 +6,7 @@ export { hashPassword, verifyPassword } from './security/passwords';
 import crypto from 'crypto';
 import { UserRole, RolePermission, User, Action } from '../src/types';
 import { db, isManagedPreviewRuntime } from './db/client';
-import { users, sessions } from './db/schema';
+import { users, sessions, mfaFactors } from './db/schema';
 import { eq } from 'drizzle-orm';
 import { AppError } from './middleware/errorHandler';
 import { tenantConfigService, normalizeRoleName } from './services/tenantConfigService';
@@ -231,6 +231,11 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
       });
     }
 
+    const [factor] = await db.select({ enabledAt: mfaFactors.enabledAt }).from(mfaFactors).where(eq(mfaFactors.userId, user.id));
+    if (factor?.enabledAt && !session.mfaVerifiedAt) {
+      return res.status(401).json({ code: 'MFA_REQUIRED', error: 'Reauthenticate using your authenticator' });
+    }
+
     req.user = {
       ...user,
       token
@@ -296,7 +301,8 @@ export const requireMetricsAuth: express.RequestHandler = async (req, res, next)
           // Privileges are current database state, never stale JWT role claims.
           const [user] = await db.select().from(users).where(eq(users.id, sess.userId)).limit(1);
           if (user && classifyIdentity(user) === 'platform' && sess.tenantId === user.tenantId) {
-            return next();
+            const [factor] = await db.select({ enabledAt: mfaFactors.enabledAt }).from(mfaFactors).where(eq(mfaFactors.userId, user.id));
+            if (!factor?.enabledAt || sess.mfaVerifiedAt) return next();
           }
         }
       }

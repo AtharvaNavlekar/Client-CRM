@@ -1,3 +1,4 @@
+import { AccountSecurity } from './components/auth/AccountSecurity';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
@@ -343,6 +344,7 @@ const AppContent: React.FC = () => {
           isRefreshing={isRefreshing}
         />
 
+        <AccountSecurity key={currentUser.id} />
         <ImpersonationBanner />
 
         {actionError && (

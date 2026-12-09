@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import { db } from '../db/client';
-import { sessions, users, tenants } from '../db/schema';
+import { sessions, users, tenants, mfaFactors } from '../db/schema';
 import { generateOpaqueRefreshToken, hashToken, signAccessToken } from '../auth';
 import type { UserRole } from '../../src/types';
 import { classifyIdentity } from '../security/identity';
@@ -42,6 +42,8 @@ export async function rotateRefreshSession(rawToken: string, metadata: SessionMe
     if (new Date(session.expiresAt).getTime() <= now.getTime()) {
       return { ok: false, code: 'TOKEN_EXPIRED' };
     }
+    const [factor] = await tx.select({ enabledAt: mfaFactors.enabledAt }).from(mfaFactors).where(eq(mfaFactors.userId, user.id));
+    if (factor?.enabledAt && !session.mfaVerifiedAt) return { ok: false, code: 'INVALID_TOKEN' };
     const identity = classifyIdentity(user);
     if (identity === 'invalid') return { ok: false, code: 'INVALID_TOKEN' };
     const platformStaff = identity === 'platform';
@@ -61,7 +63,7 @@ export async function rotateRefreshSession(rawToken: string, metadata: SessionMe
       .where(and(eq(sessions.id, session.id), isNull(sessions.revokedAt)));
     await tx.insert(sessions).values({
       id, userId: user.id, tenantId: user.tenantId, tokenFamilyId: session.tokenFamilyId,
-      refreshTokenHash: hashToken(refreshToken), createdAt: now.toISOString(),
+      refreshTokenHash: hashToken(refreshToken), createdAt: now.toISOString(), mfaVerifiedAt: session.mfaVerifiedAt,
       expiresAt: expiresAt.toISOString(), lastUsedAt: now.toISOString(),
       createdIp: metadata.ip, lastUsedIp: metadata.ip,
       createdUserAgent: metadata.userAgent, lastUsedUserAgent: metadata.userAgent

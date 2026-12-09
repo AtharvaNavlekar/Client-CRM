@@ -72,6 +72,9 @@ jobs:
           echo "::add-mask::${RATE_LIMIT_SECRET_VAL}"
           echo "JWT_SECRET=${JWT_SECRET_VAL}" >> "$GITHUB_ENV"
           echo "RATE_LIMIT_KEY_SECRET=${RATE_LIMIT_SECRET_VAL}" >> "$GITHUB_ENV"
+          MFA_KEY_VAL="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+          echo "::add-mask::${MFA_KEY_VAL}"
+          echo "MFA_ENCRYPTION_KEY=${MFA_KEY_VAL}" >> "$GITHUB_ENV"
 
       - name: Install dependencies (frozen Bun lockfile)
         run: bun install --frozen-lockfile
@@ -225,6 +228,9 @@ jobs:
           echo "::add-mask::${RATE_LIMIT_SECRET_VAL}"
           echo "JWT_SECRET=${JWT_SECRET_VAL}" >> "$GITHUB_ENV"
           echo "RATE_LIMIT_KEY_SECRET=${RATE_LIMIT_SECRET_VAL}" >> "$GITHUB_ENV"
+          MFA_KEY_VAL="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+          echo "::add-mask::${MFA_KEY_VAL}"
+          echo "MFA_ENCRYPTION_KEY=${MFA_KEY_VAL}" >> "$GITHUB_ENV"
 
       - name: Install dependencies (frozen Bun lockfile)
         run: bun install --frozen-lockfile

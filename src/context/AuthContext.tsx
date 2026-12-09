@@ -9,7 +9,7 @@ interface AuthContextType {
   users: User[];
   isLoading: boolean;
   sessionExpiredMessage: string | null;
-  login: (email: string, password?: string) => Promise<void>;
+  login: (email: string, password?: string, mfaCode?: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshUsers: () => Promise<void>;
   updateCurrentRole: (role: UserRole | string) => Promise<void>;
@@ -92,12 +92,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  const login = async (email: string, password?: string) => {
+  const login = async (email: string, password?: string, mfaCode?: string) => {
     if (!password) throw new Error('Password is required');
     setIsLoading(true);
     setSessionExpiredMessage(null);
     try {
-      const res = await api.login(email, password);
+      const res = await api.login(email, password, mfaCode);
       setCurrentUser(res.user);
       setSecurityContext(res.securityContext || null);
       setPermissions(res.permissions || null);

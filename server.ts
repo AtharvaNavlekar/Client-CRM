@@ -3,6 +3,8 @@ import { generateOpaqueRefreshToken, hashToken } from './server/auth';
 import { rotateRefreshSession, revokeSessionFamily } from './server/services/sessionService';
 import { createAuthCsrfGuard } from './server/middleware/authCsrf';
 import { classifyIdentity, allowDemoUserSwitch } from './server/security/identity';
+import { consumeLoginFactor, isMfaEnabled, startMfa, confirmMfa, stepUpMfa, requireFreshMfa } from './server/services/mfaService';
+import { mfaKey } from './server/security/totp';
 import { db, closeDatabaseConnections } from './server/db/client';
 import { auditService } from './server/services/auditService';
 import { AuditEvents, AuditOutcomes } from './server/constants/auditEvents';
@@ -458,7 +460,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     rateLimiters.loginAccountFailed,
     async (req, res) => {
     const requestId = req.securityContext?.requestId || crypto.randomUUID();
-    const { email, password } = req.body ?? {};
+    const { email, password, mfaCode } = req.body ?? {};
     if (!email || !isBcryptPasswordInput(password)) return res.status(400).json({ error: 'Invalid email or password format' });
     if (!validateEmail(email)) return res.status(400).json({ error: 'Invalid email address format' });
 
@@ -537,7 +539,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
     try {
-      await db.insert(sessions).values({
+      const created = await db.transaction(async tx => {
+        const [locked] = await tx.select().from(schema.users).where(eq(schema.users.id, user.id)).for('update');
+        if (!locked || locked.passwordHash !== user.passwordHash || locked.role !== user.role || locked.tenantId !== user.tenantId || locked.isPlatformStaff !== user.isPlatformStaff) return { ok: false as const, code: 'REAUTH_REQUIRED' };
+        const factor = await consumeLoginFactor(tx, user.id, mfaCode);
+        if (!factor.ok) return factor;
+        await tx.insert(sessions).values({
+        mfaVerifiedAt: factor.verifiedAt,
         id: sessionId,
         userId: user.id,
         tenantId: user.tenantId,
@@ -550,7 +558,12 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
         lastUsedIp: getClientIp(req),
         createdUserAgent: req.headers['user-agent']?.substring(0, 255),
         lastUsedUserAgent: req.headers['user-agent']?.substring(0, 255),
+        });
+        return { ok: true as const };
       });
+      if (created.ok === false) {
+        return res.status(created.code === 'MFA_UNAVAILABLE' ? 503 : 401).json({ code: created.code, error: 'Authentication requires valid credentials and a fresh authenticator code when enrolled' });
+      }
     } catch (sessErr: any) {
       console.error(`[AUTH_SESSION_INSERT_ERROR] requestId=${requestId}`, sessErr?.message || sessErr);
       return res.status(503).json({
@@ -620,6 +633,30 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       path: '/api/auth'
     });
     res.json({ token: rotated.token, userId: rotated.userId, expiresIn: JWT_EXPIRY });
+  });
+
+  targetApp.get('/api/auth/mfa/status', async (req, res) => {
+    res.json({ enabled: await isMfaEnabled(req.user!.id), available: Boolean(mfaKey()) });
+  });
+  const mfaFailure = (res: express.Response, code: string) =>
+    res.status(code === 'MFA_UNAVAILABLE' ? 503 : 403).json({ code, error: 'MFA operation denied; verify credentials, setup state and a fresh code' });
+  targetApp.post('/api/auth/mfa/start', rateLimiters.sensitiveAdmin, async (req, res) => {
+    const result = await startMfa(req.user!.id, req.securityContext!.sessionId!, req.body?.password);
+    if (result.ok === false) return mfaFailure(res, result.code);
+    res.json({ secret: result.secret });
+  });
+  targetApp.post('/api/auth/mfa/confirm', rateLimiters.sensitiveAdmin, async (req, res) => {
+    const result = await confirmMfa(req.user!.id, req.securityContext!.sessionId!, req.body?.password, req.body?.code);
+    if (result.ok === false) return mfaFailure(res, result.code);
+    res.clearCookie('refreshToken', { path: '/api/auth', httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' });
+    adapterLogAudit(req, 'SECURITY_ALERT', 'Authenticator MFA enrolled; previous sessions revoked', req.user, getClientIp(req));
+    res.json({ success: true, reauthenticationRequired: true });
+  });
+  targetApp.post('/api/auth/mfa/step-up', rateLimiters.sensitiveAdmin, async (req, res) => {
+    const result = await stepUpMfa(req.user!.id, req.securityContext!.sessionId!, req.body?.password, req.body?.code);
+    if (result.ok === false) return mfaFailure(res, result.code);
+    adapterLogAudit(req, 'SECURITY_ALERT', 'Authenticator step-up verified', req.user, getClientIp(req));
+    res.json({ success: true, validForSeconds: 300 });
   });
 
   targetApp.get('/api/auth/me', async (req, res) => {
@@ -706,6 +743,9 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(403).json({ error: 'Forbidden: Cannot switch to platform staff account.', code: 'FORBIDDEN' });
     }
 
+    if (await isMfaEnabled(req.user!.id) || await isMfaEnabled(targetUser.id)) {
+      return res.status(403).json({ code: 'MFA_DEMO_SWITCH_DENIED', error: 'Use direct login for MFA-protected accounts' });
+    }
     // Demo sessions are access-token-only, bounded by the access lifetime.
     const now = new Date();
     const expiresAt = new Date(now.getTime() + JWT_EXPIRY * 1000);
@@ -849,6 +889,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const existingUsers = await db.select().from(schema.users).where(eq(schema.users.email, email.trim().toLowerCase())).limit(1);
     if (existingUsers.length > 0) return res.status(400).json({ error: 'A user with this email already exists' });
 
+    if (!(await requireFreshMfa(req, res))) return;
     const passwordHash = await hashPasswordAsync(password || crypto.randomBytes(32).toString('hex'));
     const defaultTitle: Record<string, string> = { owner: 'Owner', cto: 'CTO', it: 'IT Admin', tl_head: 'Head', tl: 'Team Lead', telecaller: 'Telecaller' };
 
@@ -2492,6 +2533,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       adapterLogAudit(req, 'ACCESS_DENIED', 'Denied update to tenant role permissions', req.user, getClientIp(req), { actionType: 'MANAGE_POLICY' });
       return res.status(403).json({ error: 'Forbidden: Admin role required', code: 'FORBIDDEN' });
     }
+    if (!(await requireFreshMfa(req, res))) return;
     const saved = await tenantConfigService.saveRolePermissions(tenantId, req.body.rolePermissions, req.securityContext!);
     res.json({ success: true, rolePermissions: saved });
   });
@@ -2589,6 +2631,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   targetApp.post('/api/platform/tenants/:id/suspend', async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
+    if (!(await requireFreshMfa(req, res))) return;
     const { id } = req.params;
     await db.update(schema.tenants).set({ status: 'suspended' }).where(eq(schema.tenants.id, id));
     adapterLogAudit(req, 'PLATFORM_ACTION', `Suspended tenant ${id}`, req.user, getClientIp(req));
@@ -2597,6 +2640,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   targetApp.post('/api/platform/tenants/:id/reactivate', async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
+    if (!(await requireFreshMfa(req, res))) return;
     const { id } = req.params;
     await db.update(schema.tenants).set({ status: 'active' }).where(eq(schema.tenants.id, id));
     adapterLogAudit(req, 'PLATFORM_ACTION', `Reactivated tenant ${id}`, req.user, getClientIp(req));
@@ -2649,6 +2693,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   targetApp.post('/api/platform/billing/:id/mark-paid', async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
+    if (!(await requireFreshMfa(req, res))) return;
     res.json({ success: true });
   });
 
@@ -2660,6 +2705,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
   targetApp.put('/api/platform/features/:id', async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
+    if (!(await requireFreshMfa(req, res))) return;
     res.json({ success: true });
   });
 

@@ -1,0 +1,67 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { base32, encryptFactor, decryptFactor, totpAt, matchTotp, freshMfa } from '../server/security/totp';
+import { db, closeDatabaseConnections } from '../server/db/client';
+import { users, sessions } from '../server/db/schema';
+import { eq } from 'drizzle-orm';
+import { hashPasswordAsync } from '../server/security/passwords';
+
+test('RFC TOTP vector, counter replay, encrypted factor subject binding, freshness', () => {
+  const secret = Buffer.from('12345678901234567890');
+  assert.equal(base32(secret), 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
+  assert.equal(totpAt(secret, 1), '287082');
+  assert.equal(matchTotp(secret, '287082', -1, 59000), 1);
+  assert.equal(matchTotp(secret, '287082', 1, 59000), null);
+  assert.equal(matchTotp(secret, 'x', -1, 59000), null);
+  const key = randomBytes(32), encrypted = encryptFactor(secret, 'actor-a', key);
+  assert.deepEqual(decryptFactor(encrypted, 'actor-a', key), secret);
+  assert.throws(() => decryptFactor(encrypted, 'actor-b', key));
+  assert.throws(() => decryptFactor(encrypted, 'actor-a', randomBytes(32)));
+  assert.equal(freshMfa(new Date(1000).toISOString(), 301000), true);
+  assert.equal(freshMfa(new Date(1000).toISOString(), 301001), false);
+  assert.equal(freshMfa(new Date(1000).toISOString(), 999), false);
+});
+
+test('MFA enrollment revokes password-only sessions, login consumes codes and step-up rejects replay', async () => {
+  // Ephemeral database fixture; the API and test process must use the same key.
+  assert.match(process.env.MFA_ENCRYPTION_KEY || '', /^[a-f0-9]{64}$/);
+  const id = randomUUID(), email = id + '@example.test', password = randomBytes(20).toString('hex');
+  const url = process.env.TEST_URL || 'http://localhost:3000';
+  const request = async (path: string, body: object, token?: string) => {
+    const res = await fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: JSON.stringify(body) });
+    return { status: res.status, data: await res.json(), cookie: res.headers.get('set-cookie') };
+  };
+  try {
+    await db.insert(users).values({ id, email, name: 'Synthetic MFA owner', role: 'owner', tenantId: 'tenant-apex', passwordHash: await hashPasswordAsync(password), isPlatformStaff: false });
+    const first = await request('/api/auth/login', { email, password });
+    assert.equal(first.status, 200);
+    const started = await request('/api/auth/mfa/start', { password }, first.data.token);
+    assert.equal(started.status, 200);
+    // Decode the setup key independently of the server encryption implementation.
+    let bits = 0, value = 0; const bytes: number[] = [];
+    for (const char of started.data.secret as string) {
+      value = (value << 5) | 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(char); bits += 5;
+      if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 255); bits -= 8; }
+    }
+    const secret = Buffer.from(bytes), counter = Math.floor(Date.now()/30000);
+    const confirmed = await request('/api/auth/mfa/confirm', { password, code: totpAt(secret, counter - 1) }, first.data.token);
+    assert.equal(confirmed.status, 200);
+    const old = await fetch(url + '/api/auth/me', { headers: { Authorization: 'Bearer ' + first.data.token } });
+    assert.equal(old.status, 401);
+    const missing = await request('/api/auth/login', { email, password });
+    assert.equal(missing.status, 401); assert.equal(missing.data.code, 'MFA_REQUIRED'); assert.equal(missing.cookie, null);
+    const login = await request('/api/auth/login', { email, password, mfaCode: totpAt(secret, counter) });
+    assert.equal(login.status, 200);
+    const replay = await request('/api/auth/login', { email, password, mfaCode: totpAt(secret, counter) });
+    assert.equal(replay.status, 401);
+    const denied = await request('/api/auth/mfa/step-up', { password, code: totpAt(secret, counter) }, login.data.token);
+    assert.equal(denied.status, 403);
+    const step = await request('/api/auth/mfa/step-up', { password, code: totpAt(secret, counter + 1) }, login.data.token);
+    assert.equal(step.status, 200);
+  } finally {
+    await db.delete(sessions).where(eq(sessions.userId, id));
+    await db.delete(users).where(eq(users.id, id));
+    await closeDatabaseConnections();
+  }
+});

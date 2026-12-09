@@ -207,12 +207,12 @@ export const api = {
     return res.json();
   },
 
-  async login(email: string, password: string): Promise<{ user: User; token: string; securityContext?: any; permissions?: any }> {
+  async login(email: string, password: string, mfaCode?: string): Promise<{ user: User; token: string; securityContext?: any; permissions?: any }> {
     return withSessionCookieLock(async () => {
       const res = await fetch('/api/auth/login', {
         method: 'POST', credentials: 'include', cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, mfaCode }),
         signal: AbortSignal.timeout(15000)
       });
       if (!res.ok) {
@@ -243,6 +243,16 @@ export const api = {
 
   async refreshToken(): Promise<string | null> {
     return refreshSession();
+  },
+
+  async mfaStatus(): Promise<{ enabled: boolean; available: boolean }> {
+    return (await authFetch('/api/auth/mfa/status')).json();
+  },
+  async mfaAction(action: 'start' | 'confirm' | 'step-up', password: string, code?: string): Promise<{ secret?: string; success?: boolean }> {
+    const res = await authFetch('/api/auth/mfa/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, code }) });
+    const data = await res.json();
+    if (action === 'confirm') { setStoredTokens(null); notifyIdentityChange(); notifyUnauthorized(); }
+    return data;
   },
 
   async getCurrentUser(): Promise<{ user: User; securityContext?: any; permissions?: any }> {
