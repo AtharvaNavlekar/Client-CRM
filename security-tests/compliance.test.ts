@@ -224,19 +224,20 @@ export async function runComplianceTests(): Promise<TestResult[]> {
       const repPutRes = await request('/api/compliance/rules', {
         method: 'PUT',
         token: repToken,
-        body: { maxCallsPerDay: 50 }
+        body: { callCapMaxAttempts: 50 }
       });
 
       // Admin modifies compliance frequency rules
       const adminPutRes = await request('/api/compliance/rules', {
         method: 'PUT',
         token: adminToken,
-        body: { maxCallsPerDay: 5 }
+        body: { callCapMaxAttempts: 5 }
       });
 
       const repDenied = repPutRes.status === 403;
       const adminAllowed = adminPutRes.status === 200;
-      const passed = repDenied && adminAllowed;
+      const malformed = await request('/api/compliance/rules', { method: 'PUT', token: adminToken, body: { maxCallsPerDay: 5 } });
+      const passed = repDenied && adminAllowed && malformed.status === 400;
 
       results.push({
         category: 'Outreach Compliance',

@@ -104,13 +104,13 @@ export async function verifyRuntimeDatabaseRoles(): Promise<void> {
         pg_has_role(current_user, ${group}, 'MEMBER') AS expected,
         pg_has_role(current_user, ${forbidden}, 'MEMBER') AS forbidden,
         EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND pg_has_role(current_user,c.relowner,'MEMBER')) AS owns_tables,
-        (SELECT count(*)::int FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relrowsecurity AND c.relname IN ('tenants','users','teams','leads','calls','messages','tickets','ticket_replies','tenant_settings','compliance_rules','jobs','ai_usage','audit_logs','sessions','mfa_factors','tenant_lead_keys')) AS protected_count
+        (SELECT count(*)::int FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relrowsecurity AND c.relname IN ('tenants','users','teams','leads','calls','messages','tickets','ticket_replies','tenant_settings','compliance_rules','jobs','ai_usage','audit_logs','sessions','mfa_factors','tenant_lead_keys','request_receipts')) AS protected_count
       FROM pg_roles r WHERE r.rolname=current_user
     `);
     const row = rows[0] as any;
-    if (!row || row.rolsuper || row.rolbypassrls || row.rolcreaterole || row.rolcreatedb || row.elevated_member || !row.expected || row.forbidden || row.owns_tables || Number(row.protected_count) !== 16) throw new Error('Unsafe runtime database role or missing RLS migration');
+    if (!row || row.rolsuper || row.rolbypassrls || row.rolcreaterole || row.rolcreatedb || row.elevated_member || !row.expected || row.forbidden || row.owns_tables || Number(row.protected_count) !== 17) throw new Error('Unsafe runtime database role or missing RLS migration');
   }
-  const [permissions] = await primaryDb.execute(sql`SELECT EXISTS (SELECT 1 FROM unnest(ARRAY['leads','calls','messages','tickets','ticket_replies','tenant_lead_keys']) t(name) WHERE has_table_privilege(current_user, 'public.' || t.name, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')) AS raw_access`);
+  const [permissions] = await primaryDb.execute(sql`SELECT EXISTS (SELECT 1 FROM unnest(ARRAY['leads','calls','messages','tickets','ticket_replies','tenant_lead_keys','request_receipts']) t(name) WHERE has_table_privilege(current_user, 'public.' || t.name, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')) AS raw_access`);
   if ((permissions as any)?.raw_access) throw new Error('Control database login has raw tenant data privileges');
 }
 

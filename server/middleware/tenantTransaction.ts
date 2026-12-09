@@ -4,6 +4,7 @@ import { withTenantTransaction } from '../db/client';
 import { tenants, users, sessions, mfaFactors } from '../db/schema';
 import { classifyIdentity, requiresPrivilegedMfa } from '../security/identity';
 import { AppError } from './errorHandler';
+import { prepareReceipt, saveReceipt } from '../security/idempotency';
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
 
@@ -31,8 +32,11 @@ export function tenantRoute(handler: Handler, allowPlatform = false) {
         const [factor] = await tx.select({ enabledAt: mfaFactors.enabledAt }).from(mfaFactors).where(eq(mfaFactors.userId, actor.id));
         if ((factor?.enabledAt || requiresPrivilegedMfa(actor.role)) && !session.mfaVerifiedAt) throw new AppError('AUTHENTICATION_ERROR', 401, 'MFA verification required');
         res.json = function (value: unknown) { if (captured) throw new Error('Multiple tenant responses'); captured = true; body = value; return res; } as Response['json'];
+        const receipt = await prepareReceipt(req);
+        if (receipt?.existing) { res.status(receipt.existing.statusCode).json(receipt.existing.response); return; }
         await handler(req, res);
         if (!captured) throw new Error('Tenant route did not return JSON');
+        if (receipt) await saveReceipt(receipt, res.statusCode, body);
       });
       res.json = originalJson;
       return originalJson.call(res, body);

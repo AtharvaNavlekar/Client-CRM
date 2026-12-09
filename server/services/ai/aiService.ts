@@ -8,6 +8,7 @@ import { can } from '../../policy';
 import { randomUUID } from 'crypto';
 import { sql } from 'drizzle-orm';
 import { logger } from '../../infrastructure/logger';
+import { validateAudioPayload } from '../../security/requestValidation';
 import { aiRequestCount, aiErrorCount, aiLatency } from '../../infrastructure/metrics';
 
 class AIService {
@@ -29,6 +30,8 @@ class AIService {
     mimeType: string
   ): Promise<string> {
     
+    if (context.isPlatformStaff || context.impersonating || context.mfaSetupOnly || !context.tenantId) throw new Error('Unauthorized to use AI services');
+    validateAudioPayload(audioBase64, mimeType);
     // 1. Authorization
     if (!(await can(context, 'ai:use'))) {
       await auditService.logNormal({
@@ -45,6 +48,8 @@ class AIService {
       throw new Error('Tenant context is required for AI usage');
     }
 
+    // Production is opt-in after data-processing review and provider budget setup.
+    if (process.env.NODE_ENV === 'production' && (this.isSimulated || process.env.ENABLE_EXTERNAL_AI !== 'true')) throw new Error('AI service unavailable');
     // 2. Quota Check
     await this.checkQuota(context.tenantId);
 
@@ -70,7 +75,8 @@ class AIService {
         aiRequestCount.inc({ model: aiConfig.models.transcription, operation: 'transcribe' });
         aiLatency.observe({ model: aiConfig.models.transcription, operation: 'transcribe' }, duration);
 
-        resultText = result.text;
+        if (typeof result.text !== 'string' || result.text.length > 32000 || !Number.isSafeInteger(result.estimatedTokens) || result.estimatedTokens < 0 || result.estimatedTokens > 1000000 || !Number.isFinite(result.estimatedCost) || result.estimatedCost < 0) throw new Error('Invalid transcription result');
+        resultText = result.text.replace(/\0/g, '');
         tokens = result.estimatedTokens;
         cost = result.estimatedCost;
       }
@@ -99,20 +105,17 @@ class AIService {
 
     } catch (err: any) {
       aiErrorCount.inc({ model: aiConfig.models.transcription, operation: 'transcribe' });
-      logger.error('AI transcription failed', err, {
-        tenantId: context.tenantId,
-        errorDetail: err.message
-      }, context);
+      logger.error('AI transcription failed', undefined, { tenantId: context.tenantId }, context);
 
       // 6. Audit Failure
       await auditService.logNormal({
         eventType: 'AI_FAILED' as any,
         outcome: 'FAILURE',
         securityContext: context,
-        reason: err.message || 'Unknown provider error',
+        reason: 'Provider execution failed',
         metadata: { action: 'transcribe' }
       });
-      throw new Error('AI transcription failed: ' + (err.message || 'Unknown error'));
+      throw new Error('AI transcription failed');
     }
   }
 
@@ -129,9 +132,9 @@ class AIService {
       .from(aiUsage)
       .where(sql`${aiUsage.tenantId} = ${tenantId} AND ${aiUsage.occurredAt} >= ${currentMonthStart.toISOString()}`);
 
-    const totalCost = res[0]?.totalCost || 0;
-
-    if (totalCost >= aiConfig.limits.maxCostPerTenantPerMonth) {
+    const totalCost = Number(res[0]?.totalCost || 0);
+    // Estimate only; provider-enforced budgets are also required before external AI is enabled.
+    if (!Number.isFinite(totalCost) || totalCost < 0 || totalCost >= aiConfig.limits.maxCostPerTenantPerMonth) {
       throw new Error('Tenant AI quota exceeded for the month.');
     }
   }

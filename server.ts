@@ -2527,7 +2527,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
         model: 'gemini-3.5-transcribe' // Hardcoded placeholder to keep UI compatible for now
       });
     } catch (err: any) {
-      logger.error('Audio transcription endpoint error', err, { route: '/api/transcribe' }, req.securityContext);
+      logger.error('Audio transcription endpoint error', undefined, { route: '/api/transcribe' }, req.securityContext);
       // aiService will throw if unauthorized, quota exceeded, or provider error.
       const status = typeof err?.message === 'string' && err.message.includes('Unauthorized') ? 403 : 503;
       res.status(status).json({
@@ -2625,7 +2625,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   targetApp.post('/api/platform/billing/:id/mark-paid', async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
     if (!(await requireFreshMfa(req, res))) return;
-    res.json({ success: true });
+    // No payment processor or reconciled ledger is connected. Never report a payment as settled.
+    res.status(501).json({ code: 'NOT_IMPLEMENTED', error: 'Payment reconciliation is not available' });
   });
 
   // Step 5: Feature-flag / release control
@@ -2637,7 +2638,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   targetApp.put('/api/platform/features/:id', async (req, res) => {
     if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
     if (!(await requireFreshMfa(req, res))) return;
-    res.json({ success: true });
+    res.status(501).json({ code: 'NOT_IMPLEMENTED', error: 'Feature mutation is not available' });
   });
 
   // Helper endpoint to check a flag for a specific tenant (can be called by frontend)

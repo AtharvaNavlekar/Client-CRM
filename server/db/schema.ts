@@ -405,3 +405,17 @@ export const tenantSettings = pgTable('tenant_settings', {
 }, (table) => ({
     tenantSettingsTenantFk: foreignKey({ name: 'tenant_settings_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] })
 }));
+
+// Per-actor request deduplication; no auth credentials or media stored here.
+export const requestReceipts = pgTable('request_receipts', {
+  id: text('id').primaryKey(),
+  tenantId: text('tenant_id').notNull(),
+  actorId: text('actor_id').notNull(),
+  requestHash: text('request_hash').notNull(),
+  response: jsonb('response').notNull(),
+  statusCode: integer('status_code').notNull(),
+  expiresAt: timestamp('expires_at', { mode: 'string' }).notNull()
+}, table => ({
+  tenantActorFk: foreignKey({ name: 'request_receipts_tenant_actor_fk', columns: [table.tenantId, table.actorId], foreignColumns: [users.tenantId, users.id] }),
+  expiryIdx: index('request_receipts_expiry_idx').on(table.tenantId, table.actorId, table.expiresAt)
+}));
