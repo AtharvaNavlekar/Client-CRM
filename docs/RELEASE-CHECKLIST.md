@@ -156,3 +156,5 @@ Release will NOT proceed to general user traffic without all three signatures:
 - [ ] Independent security reviewer and founder approve the exact release commit.
 
 - [ ] Review and approve remaining moderate dependency findings in DEPENDENCY-TRIAGE.md; no implicit waiver. Recheck full inventory on exact release commit.
+
+- [ ] Independently approve and rehearse all-factors-lost identity proofing and recovery operations; review historical credential exposure and rotate any verified exposures. See MFA-RECOVERY-OPERATIONS.md. No bypass shipped.

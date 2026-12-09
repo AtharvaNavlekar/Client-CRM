@@ -1,6 +1,6 @@
 # DP-SEC-001 acceptance record
 
-Status: commit 4a2eddc passed all three jobs (run 48290052231). Additional static-serving and toolchain remediation pending verification; production release not approved.
+Status: fce5228 passed all three jobs (48292699921), including Chromium smoke and 411-package zero-finding audit. Additional acceptance increment pending CI. No production approval.
 
 | Area | Development evidence | Release limitations |
 |---|---|---|
@@ -21,3 +21,7 @@ Scoped esbuild resolver run 48291733163 reported zero dependency advisories; arc
 Commit e1168b2 passed all three mandatory jobs (run 48291949135), including schema generation, private-artifact denial, isolated recovery, and zero findings in both dependency audits. Added a locked Chromium smoke test for the built production UI over loopback HTTPS, synthetic login, reload and privileged MFA setup screen. It captures no credentials, tokens or traces. Full interactive MFA enrollment/recovery, multi-tab and independent review remain separate from this smoke test. Browser CI pending.
 
 Browser-test dependency resolver run 48292492706: 411 packages audited with zero findings; architecture index 173 files / 443 relative imports / zero unresolved. Exact generated lock committed; frozen verification restored. Chromium execution and final combined CI pending.
+
+## Remaining development acceptance increment
+
+Workspace component state is identity/session keyed; stale directory and CRM loads are discarded after invalidation/unmount. Cookie-mutating MFA confirmation serializes with login/refresh/logout; unverified logout is not reported as successful. Real Chromium checks shared-cookie restoration, sibling-tab sign-out, cross-tab invalidation and reload after revocation. Protected API inventory tests anonymous denial for every directly declared route in server.ts; additional optional lead and custom-field type checks, structured query rejection and truthful unsupported reset. Inventory is not full schema or object-authorization proof. CI pending. See [MFA recovery operations](MFA-RECOVERY-OPERATIONS.md).

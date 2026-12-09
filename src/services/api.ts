@@ -94,7 +94,7 @@ export function isAppSecurityLocked(): boolean {
 
 async function requestRefresh(expectedSubject: string | null): Promise<{ token: string; userId: string } | null> {
   const res = await fetch('/api/auth/refresh', {
-    method: 'POST', credentials: 'include', cache: 'no-store',
+    method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(expectedSubject ? { expectedUserId: expectedSubject } : {}),
     signal: AbortSignal.timeout(15000)
@@ -173,7 +173,7 @@ export async function authFetch(url: string, options: RequestInit = {}): Promise
   }
   if (response.status === 401 && token && !new Headers(options.headers).has('Authorization') &&
       !url.startsWith('/api/auth/login') && !url.startsWith('/api/auth/refresh') &&
-      !url.startsWith('/api/auth/logout') && !url.startsWith('/api/auth/switch-user')) {
+      !url.startsWith('/api/auth/logout') && !url.startsWith('/api/auth/switch-user') && !url.startsWith('/api/auth/mfa/confirm')) {
     const latest = sessionSnapshot();
     const refreshed = latest.token && latest.token !== token ? latest.token : await refreshSession();
     if (refreshed && sessionSnapshot().generation === before.generation) {
@@ -213,7 +213,7 @@ export const api = {
   async login(email: string, password: string, mfaCode?: string): Promise<{ user: User; token: string; securityContext?: any; permissions?: any }> {
     return withSessionCookieLock(async () => {
       const res = await fetch('/api/auth/login', {
-        method: 'POST', credentials: 'include', cache: 'no-store',
+        method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password, mfaCode }),
         signal: AbortSignal.timeout(15000)
@@ -252,10 +252,13 @@ export const api = {
     return (await authFetch('/api/auth/mfa/status')).json();
   },
   async mfaAction(action: 'start' | 'confirm' | 'step-up' | 'recovery-codes', password: string, code?: string): Promise<{ secret?: string; success?: boolean; recoveryCodes?: string[] }> {
-    const res = await authFetch('/api/auth/mfa/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, code }) });
-    const data = await res.json();
-    if (action === 'confirm') { setStoredTokens(null); notifyIdentityChange(); }
-    return data;
+    const perform = async () => {
+      const res = await authFetch('/api/auth/mfa/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, code }) });
+      const data = await res.json();
+      if (action === 'confirm') { setStoredTokens(null); notifyIdentityChange(); }
+      return data;
+    };
+    return action === 'confirm' ? withSessionCookieLock(perform) : perform();
   },
 
   finishMfaSetup(): void { notifyUnauthorized(); },
@@ -271,7 +274,7 @@ export const api = {
       try {
         let token = before.token;
         const sendLogout = (value: string) => fetch('/api/auth/logout', {
-          method: 'POST', credentials: 'include', cache: 'no-store',
+          method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error',
           headers: { Authorization: `Bearer ${value}`, 'Content-Type': 'application/json' },
           signal: AbortSignal.timeout(15000)
         });
@@ -284,6 +287,10 @@ export const api = {
             }
           }
           if (!response.ok) throw new ApiError('Server logout could not be confirmed', response.status);
+        } else {
+          // Do not rotate an unknown identity's shared cookie to manufacture a
+          // logout. The caller must report that server revocation is unconfirmed.
+          throw new ApiError('Server logout could not be confirmed', 401);
         }
       } finally {
         if (sessionSnapshot().generation === before.generation) {

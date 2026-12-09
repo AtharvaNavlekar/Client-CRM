@@ -24,7 +24,7 @@ export const validateApiEnvelope: RequestHandler = (req, _res, next) => {
   if (req.originalUrl.length > 8192) return next(new AppError('VALIDATION_ERROR', 414, 'Request URL exceeds limits'));
   // Query filters in this API are scalar strings; reject repeated/structured keys.
   for (const [key, value] of Object.entries(req.query)) {
-    if (forbidden.has(key) || key.length > 100 || typeof value !== 'string' || value.length > 2000 || value.includes('\0')) return next(new AppError('VALIDATION_ERROR', 400, 'Invalid query parameter'));
+    if (forbidden.has(key) || !/^[A-Za-z0-9_-]{1,100}$/.test(key) || typeof value !== 'string' || value.length > 2000 || value.includes('\0')) return next(new AppError('VALIDATION_ERROR', 400, 'Invalid query parameter'));
   }
   const media = req.get('content-type');
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && (Number(req.get('content-length') || 0) > 0 || req.get('transfer-encoding')) && !req.is('application/json')) {
@@ -100,4 +100,13 @@ export function validateAudioPayload(audio: unknown, mime: unknown): { base64: s
   const valid = type === 'audio/webm' ? prefix('1a45dfa3') : type === 'audio/ogg' ? prefix('4f676753') : type === 'audio/wav' ? prefix('52494646') && bytes.subarray(8,12).toString() === 'WAVE' : type === 'audio/mpeg' ? prefix('494433') || (bytes.length >= 2 && bytes[0] === 255 && (bytes[1] & 224) === 224) : type === 'audio/mp4' ? bytes.subarray(4,8).toString() === 'ftyp' : false;
   if (!valid) return reject() as never;
   return { base64, mime: type };
+}
+
+export function validateLeadOptionalFields(body: Record<string, unknown>): void {
+  const limits: Record<string, number> = { source:100, stage:60, industry:100, assignedRepId:200, declaredCallReason:200, assignedCampaign:100, callbackReminder:40, lastContactDate:40, updatedAt:40 };
+  for (const [key, max] of Object.entries(limits)) {
+    const value = body[key];
+    if (value != null && (typeof value !== 'string' || value.length > max)) throw new AppError('VALIDATION_ERROR', 400, 'Invalid lead field: ' + key);
+  }
+  for (const field of ['confirmed','overrideCompliance']) if (body[field] !== undefined && typeof body[field] !== 'boolean') throw new AppError('VALIDATION_ERROR',400,'Invalid confirmation field');
 }

@@ -1,4 +1,4 @@
-import { validateApiEnvelope, validateCompliancePatch, validateLeadComplianceFields, validateAudioPayload, isBoundedNumber } from './server/security/requestValidation';
+import { validateApiEnvelope, validateCompliancePatch, validateLeadComplianceFields, validateLeadOptionalFields, validateAudioPayload, isBoundedNumber } from './server/security/requestValidation';
 import { browserPolicy } from './server/security/browserPolicy';
 import { mountProductionUi } from './server/routes/productionUi';
 import { evaluateCompliance } from './server/compliance';
@@ -654,7 +654,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(401).json({ error: 'Session is invalid', code: 'INVALID_SESSION' });
     }
 
-    res.clearCookie('refreshToken', { path: '/api/auth' });
+    res.clearCookie('refreshToken', { path: '/api/auth', httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' });
     await adapterLogAudit(req, 'USER_LOGOUT', `${req.user?.name || 'User'} signed out`, { id: req.user?.id, name: req.user?.name, role: req.user?.role }, getClientIp(req));
     res.json({ success: true, message: 'Successfully logged out' });
   });
@@ -1126,6 +1126,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       assignedCampaign
     } = req.body;
 
+    validateLeadOptionalFields(req.body);
     if (!name || !validateText(name, 1, 100)) return res.status(400).json({ error: 'Invalid name (1-100 characters required)', code: 'VALIDATION_ERROR' });
     if (!phone || !validatePhone(phone)) return res.status(400).json({ error: 'Invalid phone number format', code: 'VALIDATION_ERROR' });
     if (email !== undefined && email !== null && String(email).trim() !== '' && !validateEmail(email)) {
@@ -1168,6 +1169,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       });
     }
 
+    validateLeadOptionalFields(req.body);
     validateLeadComplianceFields(req.body);
     // Validate pipeline stage against tenant-configured stages
     let resolvedStage: string;
@@ -1330,6 +1332,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       });
     }
 
+    validateLeadOptionalFields(req.body);
     validateLeadComplianceFields(req.body);
     const updates: Record<string, any> = {
       updatedAt: new Date().toISOString()
@@ -2417,7 +2420,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (role !== 'owner' && role !== 'it' && role !== 'cto') {
       return res.status(403).json({ error: 'Forbidden: Admin role required' });
     }
-    return res.json({ success: true, message: 'Database reset completed' });
+    return res.status(501).json({ code: 'NOT_IMPLEMENTED', error: 'Database reset is not available through the application' });
   }));
 
   // 14. Tenant-Scoped Settings APIs (Custom Fields, Role Permissions, Pipeline Stages)

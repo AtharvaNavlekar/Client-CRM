@@ -40,6 +40,16 @@ export async function verifyBuiltUi(app: Express) {
         await page.getByText('Account security',{exact:true}).waitFor({state:'visible'});
         await page.reload();
         await page.getByText('Account security',{exact:true}).waitFor({state:'visible'});
+        const sibling = await context.newPage();
+        sibling.setDefaultTimeout(15000);
+        await sibling.goto(base);
+        await sibling.getByText('Account security',{exact:true}).waitFor({state:'visible'});
+        await sibling.getByRole('button',{name:'User account and role menu'}).click();
+        await sibling.getByRole('button',{name:'Sign Out',exact:true}).click();
+        await sibling.locator('#login-email-input').waitFor({state:'visible'});
+        await page.locator('#login-email-input').waitFor({state:'visible'});
+        await page.reload();
+        await page.locator('#login-email-input').waitFor({state:'visible'});
         await context.close();
 
         const ownerContext = await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1280,height:900}});
@@ -53,7 +63,7 @@ export async function verifyBuiltUi(app: Express) {
         await owner.getByRole('button',{name:'Sign out',exact:true}).click();
         await owner.locator('#login-email-input').waitFor({state:'visible'});
         await ownerContext.close();
-        console.log('RUNTIME_TEST_PASS: Chromium production CSP, synthetic login, reload and privileged setup screen');
+        console.log('RUNTIME_TEST_PASS: Chromium production CSP, synthetic login, reload, cross-tab logout and privileged setup screen');
       } finally { await browser.close(); }
     } finally {
       server.closeAllConnections();

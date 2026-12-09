@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateJsonEnvelope, validateAudioPayload, validateCompliancePatch, validateLeadComplianceFields, isBoundedNumber } from '../server/security/requestValidation';
+import { validateJsonEnvelope, validateAudioPayload, validateCompliancePatch, validateLeadComplianceFields, validateLeadOptionalFields, isBoundedNumber } from '../server/security/requestValidation';
 import { browserPolicy } from '../server/security/browserPolicy';
 import { authFetch } from '../src/services/api';
+import { readFileSync } from 'node:fs';
 
 test('bounded request envelope rejects pollution, depth, width, invalid text and root arrays', () => {
   assert.throws(() => validateJsonEnvelope(JSON.parse('{"nested":{"__proto__":{"x":1}}}')));
@@ -47,6 +48,28 @@ test('live API rejects malformed JSON, duplicate query parameters and unsafe pay
   assert.equal((await request('/api/leads?stage=New&stage=Contacted','GET')).status, 400);
   assert.equal((await request('/api/messages','POST',JSON.stringify({leadId:'lead-101',text:'Synthetic',direction:'inbound'}))).status, 400);
   assert.equal((await request('/api/transcribe','POST',JSON.stringify({audioBase64:'abcd',mimeType:'text/html'}))).status, 400);
+  assert.equal((await request('/api/leads?filter[stage]=New','GET')).status,400);
+  assert.equal((await request('/api/leads','POST',JSON.stringify({name:'Synthetic',phone:'9999999999',source:{invalid:true}}))).status,400);
+  assert.equal((await request('/api/reset-data','POST','{}')).status,501);
   const oversized = await request('/api/leads','POST',JSON.stringify({notes:'x'.repeat(5*1024*1024)}));
   assert.equal(oversized.status, 413);
+});
+
+test('all declared protected API handlers reject anonymous requests', async () => {
+  const base = process.env.TEST_URL || 'http://127.0.0.1:3000';
+  const source = readFileSync('server.ts','utf8');
+  const publicRoutes = new Set(['/api/health','/api/auth/login','/api/auth/refresh']);
+  const routes = [...source.matchAll(/targetApp\.(get|post|put|delete|patch)\(\s*['"]([^'"]+)['"]/g)]
+    .filter(([, , path]) => path.startsWith('/api/') && !publicRoutes.has(path));
+  assert.ok(routes.length >= 50, 'Protected route inventory unexpectedly incomplete');
+  for (const [,method,path] of routes) {
+    const url = base + path.replace(/:[A-Za-z][A-Za-z0-9_]*/g,'synthetic-id');
+    const response = await fetch(url,{method:method.toUpperCase(),...(method==='get'?{}:{headers:{'Content-Type':'application/json'},body:'{}'})});
+    assert.equal(response.status,401,method.toUpperCase()+' '+path);
+    await response.arrayBuffer();
+  }
+});
+test('optional lead fields reject structured values and invalid confirmation types', () => {
+  for (const body of [{source:{}},{assignedRepId:[]},{callbackReminder:42},{lastContactDate:{}},{confirmed:'true'},{industry:'x'.repeat(101)}]) assert.throws(()=>validateLeadOptionalFields(body));
+  validateLeadOptionalFields({source:'Synthetic',industry:null,confirmed:true});
 });

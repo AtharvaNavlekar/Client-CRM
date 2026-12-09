@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { User, UserRole, SecurityContext, RolePermission, Action } from '../types';
 import { api, getStoredToken, setStoredToken } from '../services/api';
+import { sessionSnapshot } from '../services/browserSession';
 
 interface AuthContextType {
   currentUser: User | null;
@@ -27,8 +28,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState<string | null>(null);
 
   const fetchUsers = async () => {
+    const before = sessionSnapshot();
+    if (!before.token) return [];
     try {
       const userList = await api.getUsers();
+      if (sessionSnapshot().generation !== before.generation) return [];
       setUsers(userList);
       return userList;
     } catch (e) {
@@ -52,23 +56,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const initAuth = async () => {
       setIsLoading(true);
+      const initialGeneration = sessionSnapshot().generation;
       try {
         // Reloads restore using the HttpOnly cookie, not browser storage.
         const token = getStoredToken() || await api.refreshToken();
         if (cancelled) return;
         if (token) {
+          const before = sessionSnapshot();
           const me = await api.getCurrentUser();
-          if (cancelled) return;
+          if (cancelled || sessionSnapshot().generation !== before.generation) return;
           if (me?.user) {
             setCurrentUser(me.user);
             setSecurityContext(me.securityContext || null);
             setPermissions(me.permissions || null);
-            await fetchUsers();
+            if (!me.securityContext?.mfaSetupOnly) await fetchUsers();
             return;
           }
         }
       } catch {
-        if (cancelled) return;
+        if (cancelled || sessionSnapshot().generation !== initialGeneration) return;
         setStoredToken(null);
         setSessionExpiredMessage('Previous session expired. Please sign in.');
       } finally {
@@ -98,6 +104,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setSessionExpiredMessage(null);
     try {
       const res = await api.login(email, password, mfaCode);
+      if (!sessionSnapshot().token || sessionSnapshot().subject !== res.user.id) throw new Error('Authentication context changed. Sign in again.');
       setCurrentUser(res.user);
       setSecurityContext(res.securityContext || null);
       setPermissions(res.permissions || null);
@@ -147,9 +154,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const { user } = await api.switchUser(targetUser.id);
+    const before = sessionSnapshot();
+    if (!before.token || before.subject !== user.id) return;
     setCurrentUser(user);
     try {
       const me = await api.getCurrentUser();
+      if (sessionSnapshot().generation !== before.generation) return;
       if (me.securityContext) setSecurityContext(me.securityContext);
       if (me.permissions) setPermissions(me.permissions);
     } catch {

@@ -75,3 +75,13 @@ test('parallel requests retry with one refreshed token', async () => {
     setStoredTokens(null);
   }
 });
+
+test('logout without a verified in-memory identity does not claim server revocation', async () => {
+  setStoredTokens(null);
+  const originalFetch=globalThis.fetch;
+  try {
+    globalThis.fetch=async()=>{throw new Error('unexpected network request')};
+    await assert.rejects(api.logout(), /Server logout could not be confirmed/);
+    assert.equal(sessionSnapshot().token,null);
+  } finally {globalThis.fetch=originalFetch;}
+});

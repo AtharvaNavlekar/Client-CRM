@@ -170,6 +170,8 @@ export function validateCustomFieldDefinitions(fields: unknown): CustomFieldDefi
       );
     }
 
+    if (['__proto__', 'constructor', 'prototype'].includes(id)) throw new AppError('INVALID_CUSTOM_FIELDS', 400, 'Reserved custom field identifier');
+    if (raw.required !== undefined && typeof raw.required !== 'boolean') throw new AppError('INVALID_CUSTOM_FIELDS', 400, 'Required flag must be a boolean');
     if (seenIds.has(id)) {
       throw new AppError('INVALID_CUSTOM_FIELDS', 400, `Duplicate custom field id "${id}".`);
     }
@@ -186,7 +188,7 @@ export function validateCustomFieldDefinitions(fields: unknown): CustomFieldDefi
 
     let options: string[] | undefined = undefined;
     if (type === 'select') {
-      if (!Array.isArray(raw.options)) {
+      if (!Array.isArray(raw.options) || raw.options.length > 100 || raw.options.some((item: unknown) => typeof item !== 'string' || item.trim().length < 1 || item.trim().length > 100)) {
         throw new AppError('INVALID_CUSTOM_FIELDS', 400, `Select field "${name}" must provide an options array.`);
       }
       options = Array.from(
@@ -397,7 +399,7 @@ export function validateLeadCustomFieldValues(
       }
       case 'number': {
         const num = typeof rawValue === 'number' ? rawValue : Number(rawValue);
-        if (!Number.isFinite(num)) {
+        if ((typeof rawValue !== 'number' && (typeof rawValue !== 'string' || rawValue.length > 32 || !/^-?\d+(?:\.\d+)?$/.test(rawValue))) || !Number.isFinite(num) || Math.abs(num) > 1e12) {
           throw new AppError('VALIDATION_ERROR', 400, `Custom field "${def.name}" must be a valid number.`);
         }
         merged[key] = num;
