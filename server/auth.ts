@@ -275,49 +275,41 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
  * Protects Prometheus /metrics endpoints when METRICS_AUTH_TOKEN is configured or in production.
  * Accepts either a matching Bearer METRICS_AUTH_TOKEN or an authenticated platform staff JWT.
  */
+async function verifyMetricsPlatformAccess(bearer: string): Promise<boolean> {
+  try {
+    const decoded = jwt.verify(bearer, JWT_SECRET, {
+      algorithms: ['HS256'], issuer: 'dialpulse-crm', audience: 'dialpulse-client', maxAge: JWT_EXPIRY
+    }) as { id?: string; sessionId?: string; type?: string; exp?: number };
+    if (decoded.type !== 'access' || typeof decoded.id !== 'string' || typeof decoded.sessionId !== 'string' || !Number.isFinite(decoded.exp)) return false;
+    const [sess] = await db.select().from(sessions).where(eq(sessions.id, decoded.sessionId)).limit(1);
+    if (!sess || sess.revokedAt || new Date(sess.expiresAt).getTime() <= Date.now() || sess.userId !== decoded.id || sess.mfaSetupOnly) return false;
+    const [user] = await db.select().from(users).where(eq(users.id, sess.userId)).limit(1);
+    if (!user || classifyIdentity(user) !== 'platform' || sess.tenantId !== user.tenantId) return false;
+    const [factor] = await db.select({ enabledAt: mfaFactors.enabledAt }).from(mfaFactors).where(eq(mfaFactors.userId, user.id));
+    return Boolean((!factor?.enabledAt && !requiresPrivilegedMfa(user.role)) || sess.mfaVerifiedAt);
+  } catch { return false; }
+}
+
+function verifyMetricsScrapeToken(bearer: string, configuredToken: string | undefined): boolean {
+  if (!configuredToken) return false;
+  // Fixed-length digest comparison avoids length-dependent secret comparison.
+  const supplied = crypto.createHash('sha256').update(bearer).digest();
+  const expected = crypto.createHash('sha256').update(configuredToken).digest();
+  return crypto.timingSafeEqual(supplied, expected);
+}
+
 export const requireMetricsAuth: express.RequestHandler = async (req, res, next) => {
   const configuredToken = process.env.METRICS_AUTH_TOKEN?.trim();
-  const isProd = isStrictProductionRuntime();
-
-  if (!configuredToken && !isProd) {
-    return next();
-  }
-
-  const authHeader = req.headers['authorization'];
-  const bearer = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-
-  if (configuredToken && bearer) {
-    const a = Buffer.from(bearer);
-    const b = Buffer.from(configuredToken);
-    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
-      return next();
-    }
-  }
-
-  if (bearer) {
-    try {
-      const decoded = jwt.verify(bearer, JWT_SECRET, {
-        algorithms: ['HS256'], issuer: 'dialpulse-crm', audience: 'dialpulse-client', maxAge: JWT_EXPIRY
-      }) as { id?: string; sessionId?: string; type?: string; exp?: number };
-      if (decoded.type === 'access' && typeof decoded.id === 'string' &&
-          typeof decoded.sessionId === 'string' && Number.isFinite(decoded.exp)) {
-        const [sess] = await db.select().from(sessions).where(eq(sessions.id, decoded.sessionId)).limit(1);
-        if (sess && !sess.revokedAt && new Date(sess.expiresAt).getTime() > Date.now() && sess.userId === decoded.id) {
-          // Privileges are current database state, never stale JWT role claims.
-          const [user] = await db.select().from(users).where(eq(users.id, sess.userId)).limit(1);
-          if (user && classifyIdentity(user) === 'platform' && sess.tenantId === user.tenantId) {
-            const [factor] = await db.select({ enabledAt: mfaFactors.enabledAt }).from(mfaFactors).where(eq(mfaFactors.userId, user.id));
-            if (!sess.mfaSetupOnly && ((!factor?.enabledAt && !requiresPrivilegedMfa(user.role)) || sess.mfaVerifiedAt)) return next();
-          }
-        }
-      }
-    } catch {
-      // Fall through to 401
-    }
-  }
-
-  return res.status(401).json({
-    error: 'Authentication required to access metrics endpoint.',
-    code: 'UNAUTHORIZED'
+  if (!configuredToken && !isStrictProductionRuntime()) return next();
+  const authHeader = req.headers.authorization;
+  const bearer = typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const validBearer = bearer.length > 0 && bearer.length <= 8192;
+  // Two independently verified credential types, one allow decision. An invalid
+  // or absent credential cannot skip authorization or access DB/metrics data.
+  const scrapeAllowed = validBearer && verifyMetricsScrapeToken(bearer, configuredToken);
+  const staffAllowed = validBearer && !scrapeAllowed && await verifyMetricsPlatformAccess(bearer);
+  if (!(scrapeAllowed || staffAllowed)) return res.status(401).json({
+    error: 'Authentication required to access metrics endpoint.', code: 'UNAUTHORIZED'
   });
+  return next();
 };

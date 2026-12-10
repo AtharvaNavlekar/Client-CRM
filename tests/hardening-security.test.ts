@@ -36,6 +36,7 @@ import {
 import { browserPolicy } from '../server/security/browserPolicy';
 import { resolveSigningSecret } from '../server/security/authConfig';
 import { requireMetricsAuth } from '../server/auth';
+import { sanitizeCrawlerTelemetry } from '../server/crawlerAgents';
 import type { SecurityContext } from '../src/types';
 
 const BASE_URL = process.env.TEST_URL || process.env.TEST_BASE_URL || 'http://127.0.0.1:3000';
@@ -963,4 +964,13 @@ test('H03: managed preview never invokes an external AI provider, even with an i
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
   }
+});
+
+
+test('crawler telemetry strips identifiers and untrusted query and user agent text', () => {
+  const entry = sanitizeCrawlerTelemetry({ userAgent: 'GPTBot synthetic private string', path: '/api/leads/synthetic-record?token=synthetic-secret', ip: '198.51.100.42' });
+  assert.equal(entry.path, '/api/leads');
+  assert.equal(entry.userAgent, 'GPTBot');
+  assert.equal(entry.ip, '[REDACTED]');
+  assert.equal(sanitizeCrawlerTelemetry({userAgent:'unknown',path:'/private/synthetic-secret'}).path, '/[OTHER]');
 });

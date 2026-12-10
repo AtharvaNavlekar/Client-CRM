@@ -356,9 +356,17 @@ export async function configureApp(
     helmet({
       contentSecurityPolicy: { directives: browser.directives },
       crossOriginEmbedderPolicy: false,
-      frameguard: browser.allowPreviewFraming ? false : { action: 'deny' }
+      frameguard: { action: 'deny' }
     })
   );
+  // The default remains DENY. The verified AI Studio runtime requires an
+  // explicit CSP ancestor allowlist in place of conflicting X-Frame-Options.
+  // No request header or query parameter selects this exception.
+  targetApp.use((_req, res, next) => {
+    if (browser.allowPreviewFraming) res.removeHeader('X-Frame-Options');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), payment=(), usb=(), microphone=(self)');
+    next();
+  });
   targetApp.use(cors({
     origin: (origin, callback) => callback(null, !origin || browser.allowsOrigin(origin)),
     credentials: true,

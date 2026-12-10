@@ -125,7 +125,8 @@ async function runTests() {
     assert.strictEqual(logs.length, 1);
     assert.strictEqual(logs[0].matchedAgent, 'GPTBot');
     assert.strictEqual(logs[0].path, '/api/leads');
-    assert.strictEqual(logs[0].ip, '198.51.100.42');
+    assert.strictEqual(logs[0].ip, '[REDACTED]');
+    assert.strictEqual(logs[0].userAgent, 'GPTBot');
     assert(typeof logs[0].timestamp === 'string');
   });
 
