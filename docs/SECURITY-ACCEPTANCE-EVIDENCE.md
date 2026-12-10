@@ -150,3 +150,8 @@ Chromium/RLS individual evidence reconciliation COMPLETE at f6e42db. All 30 SEC,
 ## Scanner and independent-review increment — 10 December 2026
 
 The parent 0719de4 / CI 48380139231 passed all three mandatory jobs. Added dedicated pinned CodeQL SAST and mandatory passive ZAP scan within the synthetic production-mode Chromium fixture; fresh CI required. [Independent assessment handoff](INDEPENDENT-SECURITY-ASSESSMENT.md) records scope, private evidence handling, independent penetration-test coverage and unsigned reviewer decision. Do not certify external review or production acceptance from these automated checks. SEC-22 and other existing findings remain open.
+
+
+## Closure increment — 10 December 2026
+
+At 8f24315, all three original jobs passed (CI 48459076383); CodeQL 48459076399 remained red on two high-classified authorization results. Previous 70d3b3a verified session consent migration and rotations. The new revision removes anonymous metrics access in development/preview as well as production, rejects malformed expiry, validates runtime DB and Redis resource configuration before client initialization and supports explicit credential-free expected endpoint bindings with a deployment-controlled enforcement switch. The owner must configure and verify these identities using the infrastructure control plane; the switch is not enabled in actual hosting by this commit. The temporary encrypted diagnostic step and script are removed; use an owner-approved private channel for full findings. No scanner suppression, independent sign-off or production approval. Fresh exact-revision CI required.

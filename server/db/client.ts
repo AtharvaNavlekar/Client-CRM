@@ -14,7 +14,11 @@ import {
   isStrictProductionRuntime
 } from '../security/runtimeEnvironment';
 
+import { validateEnvironmentIsolation } from '../security/environmentIsolation';
+
 dotenv.config();
+// Must run before creating any runtime PostgreSQL client.
+validateEnvironmentIsolation(process.env);
 
 export { isManagedPreviewRuntime, isStrictProductionRuntime };
 

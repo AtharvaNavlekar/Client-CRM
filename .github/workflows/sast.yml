@@ -46,11 +46,6 @@ jobs:
         env:
           SARIF_DIR: ${{ runner.temp }}/dp-codeql-results
         run: node scripts/sast-summary.mjs
-      - name: Seal minimal finding locations for authorized reviewer
-        if: always()
-        env:
-          SARIF_DIR: ${{ runner.temp }}/dp-codeql-results
-        run: node scripts/sast-sealed-locations.mjs
       - name: Remove sensitive scanner output
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/dp-codeql-results"

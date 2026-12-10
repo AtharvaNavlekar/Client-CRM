@@ -570,6 +570,10 @@ test('DP-SEC-001-H unit: requireMetricsAuth fails closed in production or when s
     // Matching scrape token allowed
     const ok = await runMiddleware('Bearer synthetic-metrics-token-123456');
     assert.equal(ok.nextCalled, true);
+    // Even a local or preview runtime must not expose anonymous metrics.
+    delete process.env.METRICS_AUTH_TOKEN;
+    process.env.NODE_ENV = 'development';
+    assert.equal((await runMiddleware()).status, 401);
   } finally {
     if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = prevNodeEnv;
@@ -973,4 +977,32 @@ test('crawler telemetry strips identifiers and untrusted query and user agent te
   assert.equal(entry.userAgent, 'GPTBot');
   assert.equal(entry.ip, '[REDACTED]');
   assert.equal(sanitizeCrawlerTelemetry({userAgent:'unknown',path:'/private/synthetic-secret'}).path, '/[OTHER]');
+});
+
+
+test('H03: exact resource binding prevents mismatched endpoints and identity overrides', () => {
+  const env = { NODE_ENV:'production', DIALPULSE_REQUIRE_RESOURCE_BINDINGS:'true',
+    DATABASE_URL:'postgres://synthetic:pw@db.example.test:5432/crm',
+    TENANT_DATABASE_URL:'postgresql://tenant:pw@db.example.test/crm',
+    DIALPULSE_EXPECTED_DATABASE_URL:'postgresql://db.example.test/crm',
+    REDIS_URL:'rediss://synthetic:pw@cache.example.test/0',
+    DIALPULSE_EXPECTED_REDIS_URL:'rediss://cache.example.test:6379',
+    PUBLIC_APP_ORIGIN:'https://crm.example.test',
+    DIALPULSE_EXPECTED_APP_ORIGIN:'https://crm.example.test',
+    GCS_BUCKET:'synthetic-bucket', DIALPULSE_EXPECTED_STORAGE_BUCKET:'synthetic-bucket' };
+  assert.equal(validateEnvironmentIsolation(env).strictProduction, true);
+  for (const changes of [
+    { DATABASE_URL:'postgres://synthetic:pw@other.example.test/crm' },
+    { TENANT_DATABASE_URL:'postgres://tenant:pw@db.example.test/another' },
+    { DATABASE_URL:'postgres://synthetic:pw@db.example.test/crm?host=other.example.test' },
+    { REDIS_URL:'redis://cache.example.test/0' },
+    { REDIS_URL:'rediss://cache.example.test/1' },
+    { DIALPULSE_EXPECTED_DATABASE_URL:undefined },
+    { DIALPULSE_EXPECTED_REDIS_URL:undefined },
+    { S3_BUCKET:'another-bucket' },
+    { PUBLIC_APP_ORIGIN:'https://another.example.test' },
+    { DATABASE_URL:'not-a-url' },
+    { DIALPULSE_EXPECTED_DATABASE_URL:'postgres://synthetic:pw@db.example.test/crm' }
+  ]) assert.throws(()=>validateEnvironmentIsolation({...env,...changes}), /ENVIRONMENT ISOLATION ERROR/);
+  assert.throws(()=>validateEnvironmentIsolation({NODE_ENV:'development',K_SERVICE:'ais-dev-synthetic',STORAGE_BUCKET:'safe-bucket',GCS_BUCKET:'prod-bucket'}), /production storage/);
 });
