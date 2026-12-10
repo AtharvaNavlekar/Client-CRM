@@ -5,6 +5,9 @@ import { validateJsonEnvelope, validateAudioPayload, validateCompliancePatch, va
 import { browserPolicy } from '../server/security/browserPolicy';
 import { authFetch } from '../src/services/api';
 import { readFileSync } from 'node:fs';
+import express from 'express';
+import rateLimit from 'express-rate-limit';
+import { createRateLimiters, loadRateLimitConfig } from '../server/middleware/rateLimits';
 
 test('bounded request envelope rejects pollution, depth, width, invalid text and root arrays', () => {
   assert.throws(() => validateJsonEnvelope(JSON.parse('{"nested":{"__proto__":{"x":1}}}')));
@@ -87,4 +90,24 @@ test('bulk edit payload uses the same bounded field contract for HTTP and queued
 test('optional lead fields reject structured values and invalid confirmation types', () => {
   for (const body of [{source:{}},{assignedRepId:[]},{callbackReminder:42},{lastContactDate:{}},{confirmed:'true'},{industry:'x'.repeat(101)}]) assert.throws(()=>validateLeadOptionalFields(body));
   validateLeadOptionalFields({source:'Synthetic',industry:null,confirmed:true});
+});
+
+
+test('pre-authentication ingress limit blocks before expensive handler and preserves liveness', async () => {
+  const cfg = loadRateLimitConfig({NODE_ENV:'test',RATE_LIMIT_STORE:'memory',RATE_LIMIT_REQUIRE_REDIS:'false',RATE_LIMIT_INGRESS_LIMIT:'2'});
+  const limits = await createRateLimiters({config:cfg});
+  const app=express(); let expensiveCalls=0;
+  app.use(rateLimit(limits.ingressIpOptions));
+  app.get('/health/live',(_req,res)=>res.sendStatus(200));
+  app.post('/api/fixture',(_req,res)=>{expensiveCalls++;res.sendStatus(200);});
+  const server=app.listen(0,'127.0.0.1');
+  try {
+    await new Promise<void>((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject);});
+    const address=server.address();assert.ok(address&&typeof address!=='string');
+    const base='http://127.0.0.1:'+address.port;
+    for(let i=0;i<2;i++) assert.equal((await fetch(base+'/api/fixture',{method:'POST'})).status,200);
+    assert.equal((await fetch(base+'/api/fixture',{method:'POST'})).status,429);
+    assert.equal(expensiveCalls,2);
+    assert.equal((await fetch(base+'/health/live')).status,200);
+  } finally {server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });

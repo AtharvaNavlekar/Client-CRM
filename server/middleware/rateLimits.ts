@@ -59,6 +59,7 @@ export interface RateLimitConfig {
     loginAccountFailed: PolicyWindowLimit;
     sessionRefresh: PolicyWindowLimit;
     authenticatedApi: PolicyWindowLimit;
+    ingressIp: PolicyWindowLimit;
     messageSending: PolicyWindowLimit;
     messageRecipient: PolicyWindowLimit;
     aiTranscription: PolicyWindowLimit;
@@ -207,6 +208,10 @@ export function loadRateLimitConfig(
     sessionRefresh: {
       windowMs: parseIntEnv(env.RATE_LIMIT_REFRESH_WINDOW_MS, 5 * 60 * 1000, 'RATE_LIMIT_REFRESH_WINDOW_MS'),
       limit: parseIntEnv(env.RATE_LIMIT_REFRESH_LIMIT, 30, 'RATE_LIMIT_REFRESH_LIMIT')
+    },
+    ingressIp: {
+      windowMs: parseIntEnv(env.RATE_LIMIT_INGRESS_WINDOW_MS, 60_000, 'RATE_LIMIT_INGRESS_WINDOW_MS'),
+      limit: parseIntEnv(env.RATE_LIMIT_INGRESS_LIMIT, 1200, 'RATE_LIMIT_INGRESS_LIMIT', 1, 10000)
     },
     authenticatedApi: {
       windowMs: parseIntEnv(env.RATE_LIMIT_API_WINDOW_MS, 60 * 1000, 'RATE_LIMIT_API_WINDOW_MS'),
@@ -545,6 +550,7 @@ export interface RateLimiterSuite {
   loginAccountFailed: RateLimitRequestHandler;
   sessionRefresh: RateLimitRequestHandler;
   authenticatedApi: RateLimitRequestHandler;
+  ingressIpOptions: Partial<Options>;
   messageSending: RateLimitRequestHandler;
   messageRecipient: RateLimitRequestHandler;
   aiTranscription: RateLimitRequestHandler;
@@ -786,6 +792,20 @@ export async function createRateLimiters(
   const { keySecret, ipv6Subnet, environment, policies } = config;
   const strictPassOnStoreError = false;
   const apiPassOnStoreError = config.apiFailOpen;
+
+  // Separate distributed pre-authentication budget. The actual middleware is
+  // installed before body parsing, credential verification and public files.
+  const ingressIpOptions: Partial<Options> = {
+    windowMs: policies.ingressIp.windowMs, limit: policies.ingressIp.limit,
+    store: createStore('ingress_ip'), identifier: 'ingress_ip', requestPropertyName: 'rateLimit_ingress_ip',
+    standardHeaders: 'draft-8', legacyHeaders: false, passOnStoreError: false,
+    skip: req => req.method === 'OPTIONS' || (['GET','HEAD'].includes(req.method) && ['/health/live','/api/health'].includes(req.path)),
+    keyGenerator: req => createHmacSafeKey('rl:ingress', 'global', ipKeyGenerator(req.ip || req.socket.remoteAddress || '127.0.0.1', ipv6Subnet), keySecret),
+    handler: (req, res) => {
+      rateLimitExceededTotal.inc({policy:'ingress_ip',route_category:'api',environment});
+      res.status(429).json({error:'Ingress request limit exceeded',code:'RATE_LIMIT_EXCEEDED',policy:'ingress_ip',requestId:req.securityContext?.requestId});
+    }
+  };
 
   // 1a. Login IP overall request ceiling (protects DB/bcrypt against high-volume sprays)
   const loginIpRequest = buildLimiter({
@@ -1231,6 +1251,7 @@ export async function createRateLimiters(
     loginAccountFailed,
     sessionRefresh,
     authenticatedApi,
+    ingressIpOptions,
     messageSending,
     messageRecipient,
     aiTranscription,

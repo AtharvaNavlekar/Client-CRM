@@ -67,6 +67,7 @@ import { leadRepository } from './server/repositories/lead.repository';
 import path from 'path';
 import crypto from 'crypto';
 import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
 import cors from 'cors';
 import { redisService } from './server/infrastructure/redis';
 import {
@@ -375,6 +376,18 @@ export async function configureApp(
     exposedHeaders: ['Content-Disposition', 'RateLimit', 'RateLimit-Policy', 'Retry-After']
   }));
 
+  // Protect unauthenticated and public requests before parsing, I/O or auth.
+  // 2. Initialize Distributed Rate Limiting Suite (waits for Redis readiness if configured)
+  const rateLimiters = await createRateLimiters({
+    config: rlConfig,
+    ...(options.rateLimiterOptions || {})
+  });
+  logger.info('[INIT] Rate limiting initialized', {
+    storeType: rateLimiters.activeStoreType,
+    requireRedis: rlConfig.requireRedis
+  });
+  targetApp.use(rateLimit(rateLimiters.ingressIpOptions));
+
   // --------------------------------------------------------------------------
   // AI CRAWLER & SCRAPING AGENT BLOCKING MIDDLEWARE (Feature 2)
   // --------------------------------------------------------------------------
@@ -432,15 +445,6 @@ export async function configureApp(
   // 1. Observability & Telemetry
   targetApp.use(telemetryMiddleware);
 
-  // 2. Initialize Distributed Rate Limiting Suite (waits for Redis readiness if configured)
-  const rateLimiters = await createRateLimiters({
-    config: rlConfig,
-    ...(options.rateLimiterOptions || {})
-  });
-  logger.info('[INIT] Rate limiting initialized', {
-    storeType: rateLimiters.activeStoreType,
-    requireRedis: rlConfig.requireRedis
-  });
 
   // 3. Global Authentication Middleware (validates JWT tokens in Authorization header)
   targetApp.use('/api', authenticateToken);

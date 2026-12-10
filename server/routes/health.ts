@@ -1,4 +1,5 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import { db, isUsingEmbeddedPostgres } from '../db/client';
 import { isStrictProductionRuntime } from '../security/runtimeEnvironment';
 import { isDatabaseInitialized } from '../db/init';
@@ -85,7 +86,9 @@ healthRouter.get('/ready', async (req, res) => {
 });
 
 // METRICS EXPORT
-healthRouter.get('/metrics', requireMetricsAuth, (req, res) => {
+// Secondary local work ceiling for this router; the mounted application also
+// enforces the distributed ingress IP budget before routing.
+healthRouter.get('/metrics', rateLimit({windowMs:60_000,limit:120,standardHeaders:'draft-8',legacyHeaders:false,passOnStoreError:false}), requireMetricsAuth, (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.set('Content-Type', 'text/plain; version=0.0.4');
   res.send(metricsRegistry.metrics());
