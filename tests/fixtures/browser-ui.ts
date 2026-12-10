@@ -193,6 +193,7 @@ async function verifyPassiveDast(base: string) {
     const report = JSON.parse(readFileSync(path.join(scratch, 'report.json'), 'utf8'));
     assert.ok(Array.isArray(report.site) && report.site.length > 0, 'Scanner report lacks site evidence');
     const counts = [0, 0, 0, 0];
+    const ruleCounts = new Map<string, number>();
     for (const site of report.site) {
       assert.equal(site['@name'], base, 'Scanner report has an unexpected target');
       assert.ok(Array.isArray(site.alerts), 'Missing alert collection');
@@ -200,9 +201,15 @@ async function verifyPassiveDast(base: string) {
         const risk = Number(alert.riskcode);
         assert.ok(Number.isInteger(risk) && risk >= 0 && risk <= 3, 'Unknown passive alert severity');
         counts[risk]++;
+        const id = String(alert.pluginid ?? '');
+        assert.match(id, /^\d{1,10}$/, 'Missing passive scanner rule identifier');
+        const key = risk + ':' + id;
+        ruleCounts.set(key, (ruleCounts.get(key) ?? 0) + 1);
       }
     }
     const summary = 'ZAP passive DAST: high=' + counts[3] + ' medium=' + counts[2] + ' low=' + counts[1] + ' info=' + counts[0];
+    // Log only public scanner rule IDs and severity/count, never request data or locations.
+    console.log('RUNTIME_TEST_PASS: ZAP rule counts ' + JSON.stringify(Object.fromEntries([...ruleCounts].sort())));
     // High findings fail; medium/low findings require reviewer triage, not waiver.
     if (counts[3] !== 0 || exitCode === 1) {
       console.log('RUNTIME_TEST_FAIL: ' + summary);

@@ -27,3 +27,8 @@ Reviewer decision (approve/reject), date, signature: pending.
 Founder acceptance and deployment permission: separate, pending.
 
 No approval unless independently evidenced. No live target was tested. DP-SEC-001 remains open.
+
+
+### Scanner verification and parser repair
+
+At 9faffff / CI 48452887495, all three existing jobs passed, including passive ZAP: 0 high, 3 medium, 3 low, 5 informational findings. CodeQL analysis completed in run 48452887565 but its gate rejected the report (`Missing rules/results`). The next revision supports rule descriptors stored in SARIF tool extensions, still requires an actual results array, checks invocation failures, and includes synthetic parser regressions. It preserves the high/critical and unclassified gate; uses numeric security severity instead of confusing an error-level result with a high security score. ZAP and CodeQL emit only rule identifiers and counts to support triage, not raw reports, locations, payloads or credentials. Fresh exact-revision results and triage remain required. No independent approval.

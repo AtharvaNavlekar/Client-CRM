@@ -40,6 +40,8 @@ jobs:
           upload: never
           upload-database: false
           output: ${{ runner.temp }}/dp-codeql-results
+      - name: Test SARIF gate against synthetic fixtures
+        run: node --test scripts/sast-summary.test.mjs
       - name: Require complete SARIF and gate severe findings
         env:
           SARIF_DIR: ${{ runner.temp }}/dp-codeql-results
