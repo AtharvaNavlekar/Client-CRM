@@ -194,6 +194,7 @@ async function verifyPassiveDast(base: string) {
     assert.ok(Array.isArray(report.site) && report.site.length > 0, 'Scanner report lacks site evidence');
     const counts = [0, 0, 0, 0];
     const ruleCounts = new Map<string, number>();
+    const responseCategories = new Map<string, number>();
     for (const site of report.site) {
       assert.equal(site['@name'], base, 'Scanner report has an unexpected target');
       assert.ok(Array.isArray(site.alerts), 'Missing alert collection');
@@ -205,11 +206,19 @@ async function verifyPassiveDast(base: string) {
         assert.match(id, /^\d{1,10}(?:-\d{1,5})?$/, 'Missing passive scanner rule identifier');
         const key = risk + ':' + id;
         ruleCounts.set(key, (ruleCounts.get(key) ?? 0) + 1);
+        // Fixed categories only: no raw URL, query, header, evidence or response body.
+        const instances = Array.isArray(alert.instances) ? alert.instances : [];
+        for (const instance of instances.length ? instances : [{}]) {
+          const category = syntheticResponseCategory(base, instance?.uri);
+          const categoryKey = key + ':' + category;
+          responseCategories.set(categoryKey, (responseCategories.get(categoryKey) ?? 0) + 1);
+        }
       }
     }
     const summary = 'ZAP passive DAST: high=' + counts[3] + ' medium=' + counts[2] + ' low=' + counts[1] + ' info=' + counts[0];
     // Log only public scanner rule IDs and severity/count, never request data or locations.
     console.log('RUNTIME_TEST_PASS: ZAP rule counts ' + JSON.stringify(Object.fromEntries([...ruleCounts].sort())));
+    console.log('RUNTIME_TEST_PASS: ZAP response categories ' + JSON.stringify(Object.fromEntries([...responseCategories].sort())));
     // High findings fail; medium/low findings require reviewer triage, not waiver.
     if (counts[3] !== 0 || exitCode === 1) {
       console.log('RUNTIME_TEST_FAIL: ' + summary);
@@ -223,4 +232,22 @@ async function verifyPassiveDast(base: string) {
     try { execFileSync('docker', ['rm', '-f', name], {stdio:'ignore',timeout:10000}); } catch { /* --rm normally removed it */ }
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+// Only fixed coarse response classes are exported from the synthetic scanner.
+export function syntheticResponseCategory(base: string, raw: unknown): string {
+  if (typeof raw !== 'string' || !raw) return 'unknown';
+  try {
+    const url = new URL(raw);
+    if (url.origin !== new URL(base).origin) return 'external';
+    if (url.pathname === '/' || url.pathname === '/index.html') return 'document';
+    if (url.pathname.startsWith('/assets/')) {
+      if (/\.js$/i.test(url.pathname)) return 'script';
+      if (/\.css$/i.test(url.pathname)) return 'stylesheet';
+      return 'asset';
+    }
+    if (['/favicon.svg','/favicon.ico','/login-illustration.jpg'].includes(url.pathname)) return 'publicasset';
+    if (url.pathname.startsWith('/api/') || url.pathname === '/metrics' || url.pathname.startsWith('/health/')) return 'api';
+    return 'other';
+  } catch { return 'unknown'; }
 }

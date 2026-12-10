@@ -175,7 +175,7 @@ export function buildRefreshCookieOptions(params: {
     isAiStudioPreview(env) &&
     params.reqSecure &&
     isVerifiedPreviewHost(params.host, env);
-  const strictProd = isStrictProductionRuntime(env);
+  const strictProd = isStrictProductionRuntime(env) || classifyRuntimeEnvironment(env) === 'staging';
 
   const options: RefreshCookieOptions = {
     httpOnly: true,

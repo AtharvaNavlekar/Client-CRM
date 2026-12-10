@@ -1023,3 +1023,25 @@ test('H03: staging cannot activate development provisioning or demo switching', 
     assert.equal(validateEnvironmentIsolation(env).environment,'staging');
   }
 });
+
+
+test('H03: staging browser policies remain production-strength and iframe parents cannot become CORS origins', () => {
+  for (const NODE_ENV of ['development','test','production']) {
+    const env = {NODE_ENV,APP_ENV:'staging',PUBLIC_APP_ORIGIN:'https://stage.example.test'};
+    const policy = browserPolicy(env);
+    assert.equal(policy.strict,true);
+    assert.equal(policy.allowPreviewFraming,false);
+    assert.deepEqual(policy.directives.scriptSrc,["'self'"]);
+    assert.deepEqual(policy.directives.connectSrc,["'self'"]);
+    assert.deepEqual(policy.directives.frameAncestors,["'none'"]);
+    assert.equal(policy.allowsOrigin('http://localhost:3000'),false);
+    assert.equal(policy.allowsOrigin('https://stage.example.test'),true);
+    const cookie = buildRefreshCookieOptions({reqSecure:false,host:'stage.example.test',env});
+    assert.equal(cookie.secure,true);
+    assert.equal(cookie.sameSite,'strict');
+    assert.throws(()=>browserPolicy({...env,PUBLIC_APP_ORIGIN:'http://stage.example.test'}),/Invalid public application origin/);
+  }
+  for (const PUBLIC_APP_ORIGIN of ['https://aistudio.google.com','https://ai.studio','https://synthetic.scf.usercontent.goog']) {
+    assert.throws(()=>browserPolicy({NODE_ENV:'development',K_SERVICE:'ais-dev-synthetic',PUBLIC_APP_ORIGIN}),/Iframe parent/);
+  }
+});

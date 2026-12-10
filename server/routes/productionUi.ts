@@ -4,6 +4,16 @@ import path from 'node:path';
 
 // Only browser assets and the SPA document are public.
 export function mountProductionUi(app: express.Express, distPath = path.resolve(process.cwd(), 'dist')) {
+  // Vite copies these reviewed public files to the dist root. Serve exact
+  // names only, never the whole dist directory (which includes server code).
+  for (const file of ['favicon.svg', 'favicon.ico', 'login-illustration.jpg']) {
+    app.get('/' + file, rateLimit({windowMs:60_000,limit:600,standardHeaders:'draft-8',legacyHeaders:false,passOnStoreError:false}), (_req, res, next) => {
+      res.sendFile(file, {root:distPath, dotfiles:'deny', maxAge:'1h'}, err => {
+        if (err && !res.headersSent) res.sendStatus(404);
+        else if (err) next(err);
+      });
+    });
+  }
   app.use('/assets', (req, res, next) => {
     if (!/^\/[A-Za-z0-9_/-]+(?:\.[A-Za-z0-9_-]+)*\.(?:js|css|svg|png|jpe?g|webp|gif|ico|woff2?|ttf|otf)$/i.test(req.path)) return res.sendStatus(404);
     next();

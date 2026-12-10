@@ -49,6 +49,9 @@ test('live production role separation and concurrent HTTP permission revocation'
       const rules = (child.stdout || '').split('\n').find(line => /^RUNTIME_TEST_PASS: ZAP rule counts \{[\d\s":{},\-]*\}$/.test(line));
       assert.ok(rules, 'Missing sanitized ZAP rule evidence');
       console.log(rules);
+      const categories = (child.stdout || '').split('\n').find(line => /^RUNTIME_TEST_PASS: ZAP response categories \{[a-z\d\s":{},\-]*\}$/.test(line));
+      assert.ok(categories, 'Missing sanitized ZAP response category evidence');
+      console.log(categories);
     }
     const unsafe = spawnSync(process.execPath, ['--import', 'tsx', path.join(process.cwd(), 'tests', 'fixtures', 'tenant-runtime-child.ts')], {
       env: { ...process.env, NODE_ENV: 'production', K_SERVICE: '', DIALPULSE_NO_AUTOSTART: 'true', TENANT_DATABASE_URL: roleUrl(tenantRole, tenantPassword), SKIP_DEV_PROVISIONING: 'true', RATE_LIMIT_STORE: 'memory', RATE_LIMIT_REQUIRE_REDIS: 'false', DP_TEST_EXPECT_UNSAFE_ROLE: 'true' }, encoding: 'utf8', timeout: 15000

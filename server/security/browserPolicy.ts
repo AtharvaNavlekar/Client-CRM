@@ -1,5 +1,6 @@
 import {
   AI_STUDIO_FRAME_ANCESTORS,
+  AI_STUDIO_TRUSTED_PARENT_ORIGINS,
   classifyRuntimeEnvironment,
   isAiStudioPreview,
   isStrictProductionRuntime,
@@ -9,7 +10,8 @@ import {
 export function browserPolicy(env: NodeJS.ProcessEnv = process.env) {
   const environment = classifyRuntimeEnvironment(env);
   const preview = isAiStudioPreview(env);
-  const strict = isStrictProductionRuntime(env);
+  // Staging must exercise the production browser policy, not dev shortcuts.
+  const strict = isStrictProductionRuntime(env) || environment === 'staging';
   const origins = new Set<string>();
 
   const configured = env.PUBLIC_APP_ORIGIN?.trim();
@@ -25,6 +27,11 @@ export function browserPolicy(env: NodeJS.ProcessEnv = process.env) {
       url.hash
     ) {
       throw new Error('Invalid public application origin');
+    }
+    // Iframe parents are not API origins, even if accidentally configured.
+    if (AI_STUDIO_TRUSTED_PARENT_ORIGINS.some(origin => origin === url.origin) ||
+        url.hostname === 'scf.usercontent.goog' || url.hostname.endsWith('.scf.usercontent.goog')) {
+      throw new Error('Iframe parent cannot be configured as a public application origin');
     }
     origins.add(url.origin);
   }
