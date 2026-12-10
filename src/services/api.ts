@@ -12,7 +12,10 @@ import {
   PipelineStageConfig,
   ContactFrequencyRules,
   Team,
-  LeadActivityResponse
+  LeadActivityResponse,
+  LoanProductDetail,
+  LoanProductListResponse,
+  LoanProductPolicyRevision
 } from '../types';
 
 import { sessionSnapshot, replaceBrowserSession, applyRefreshedSession, withSessionCookieLock } from './browserSession';
@@ -621,5 +624,106 @@ export const api = {
     } catch {
       // Telemetry failures are non-fatal
     }
+  },
+
+  // Loan Product Management (DP-CRM-002-A)
+  async getLoanProducts(filters?: {
+    search?: string;
+    category?: string;
+    status?: string;
+  }): Promise<LoanProductListResponse> {
+    const params = new URLSearchParams();
+    if (filters?.search?.trim()) params.set('search', filters.search.trim());
+    if (filters?.category) params.set('category', filters.category);
+    if (filters?.status) params.set('status', filters.status);
+    const qs = params.toString();
+    const res = await authFetch(`/api/loan-products${qs ? `?${qs}` : ''}`);
+    return res.json();
+  },
+
+  async getLoanProduct(id: string): Promise<LoanProductDetail> {
+    const res = await authFetch(`/api/loan-products/${encodeURIComponent(id)}`);
+    return res.json();
+  },
+
+  async createLoanProduct(payload: Record<string, unknown>): Promise<LoanProductDetail> {
+    const res = await authFetch('/api/loan-products', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return res.json();
+  },
+
+  async updateLoanProduct(id: string, payload: Record<string, unknown>): Promise<LoanProductDetail> {
+    const res = await authFetch(`/api/loan-products/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return res.json();
+  },
+
+  async activateLoanProduct(id: string, version: number, reason?: string): Promise<LoanProductDetail> {
+    const body: Record<string, unknown> = { version };
+    if (reason && reason.trim()) body.reason = reason.trim();
+    const res = await authFetch(`/api/loan-products/${encodeURIComponent(id)}/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    return res.json();
+  },
+
+  async deactivateLoanProduct(id: string, version: number, reason?: string): Promise<LoanProductDetail> {
+    const body: Record<string, unknown> = { version };
+    if (reason && reason.trim()) body.reason = reason.trim();
+    const res = await authFetch(`/api/loan-products/${encodeURIComponent(id)}/deactivate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    return res.json();
+  },
+
+  async getLoanProductRevisions(id: string): Promise<{ revisions: LoanProductPolicyRevision[] }> {
+    const res = await authFetch(`/api/loan-products/${encodeURIComponent(id)}/revisions`);
+    return res.json();
+  },
+
+  async createLoanProductRevision(id: string, payload: Record<string, unknown>): Promise<LoanProductDetail> {
+    const res = await authFetch(`/api/loan-products/${encodeURIComponent(id)}/revisions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return res.json();
+  },
+
+  async updateLoanProductEligibility(id: string, payload: Record<string, unknown>): Promise<LoanProductDetail> {
+    const res = await authFetch(`/api/loan-products/${encodeURIComponent(id)}/eligibility`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return res.json();
+  },
+
+  async updateLoanProductDocuments(id: string, payload: Record<string, unknown>): Promise<LoanProductDetail> {
+    const res = await authFetch(`/api/loan-products/${encodeURIComponent(id)}/documents`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return res.json();
+  },
+
+  async updateLoanProductWorkflow(id: string, payload: Record<string, unknown>): Promise<LoanProductDetail> {
+    const res = await authFetch(`/api/loan-products/${encodeURIComponent(id)}/workflow`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return res.json();
   }
 };

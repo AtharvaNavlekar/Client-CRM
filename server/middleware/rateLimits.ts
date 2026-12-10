@@ -294,23 +294,24 @@ export function getTrustedClientIp(req: Request): string {
   return candidate.replace(/^::ffff:/, '');
 }
 
+const FORBIDDEN_COOKIE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function parseCookiesHeader(cookieHeader?: string): Record<string, string> {
-  const list: Record<string, string> = {};
-  if (!cookieHeader) return list;
+  const entries = new Map<string, string>();
+  if (!cookieHeader) return Object.create(null);
   for (const segment of cookieHeader.split(';')) {
     const idx = segment.indexOf('=');
     if (idx === -1) continue;
     const key = segment.slice(0, idx).trim();
     const val = segment.slice(idx + 1).trim();
-    if (key) {
-      try {
-        list[key] = decodeURIComponent(val);
-      } catch {
-        list[key] = val;
-      }
+    if (!key || FORBIDDEN_COOKIE_KEYS.has(key)) continue;
+    try {
+      entries.set(key, decodeURIComponent(val));
+    } catch {
+      entries.set(key, val);
     }
   }
-  return list;
+  return Object.fromEntries(entries);
 }
 
 function observeStoreDuration(policy: string, operation: string, environment: string, startNs: bigint) {

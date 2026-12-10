@@ -96,6 +96,7 @@ import {
 import { complianceService } from './server/services/complianceService';
 import { compliancePolicyRepository } from './server/repositories/compliancePolicyRepository';
 import { healthRouter } from './server/routes/health';
+import { loanProductHandlers } from './server/routes/loanProducts';
 import { metricsRegistry } from './server/infrastructure/metrics';
 import {
   authenticateToken,
@@ -447,14 +448,16 @@ export async function configureApp(
 
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
-  const list: Record<string, string> = Object.create(null);
-  if (!cookieHeader) return list;
+  const forbiddenCookieKeys = new Set(['__proto__', 'constructor', 'prototype']);
+  const entries = new Map<string, string>();
+  if (!cookieHeader) return Object.create(null);
   cookieHeader.split(';').forEach(cookie => {
     const parts = cookie.split('=');
     const key = parts.shift()!.trim();
-    try { list[key] = decodeURI(parts.join('=')); } catch { /* Ignore malformed cookie values. */ }
+    if (!key || forbiddenCookieKeys.has(key)) return;
+    try { entries.set(key, decodeURI(parts.join('='))); } catch { /* Ignore malformed cookie values. */ }
   });
-  return list;
+  return Object.fromEntries(entries);
 }
 
   // 3. Auth Routes
@@ -2953,6 +2956,22 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     validateFeatureCheckQuery(req.query as Record<string, unknown>);
     res.json({ ok: true });
   }));
+
+  // =========================================================================
+  // DP-CRM-002-A: AUTOMOTIVE FINANCE — LOAN PRODUCT MANAGEMENT ROUTES
+  // Strictly tenant-scoped, RBAC-enforced, versioned, and critically audited.
+  // =========================================================================
+  targetApp.get('/api/loan-products', enforceImpersonationForRawData, tenantRoute(loanProductHandlers.list));
+  targetApp.get('/api/loan-products/:id', enforceImpersonationForRawData, tenantRoute(loanProductHandlers.getById));
+  targetApp.post('/api/loan-products', enforceImpersonationForRawData, tenantRoute(loanProductHandlers.create));
+  targetApp.put('/api/loan-products/:id', enforceImpersonationForRawData, tenantRoute(loanProductHandlers.update));
+  targetApp.post('/api/loan-products/:id/activate', enforceImpersonationForRawData, rateLimiters.sensitiveAdmin, tenantRoute(loanProductHandlers.activate));
+  targetApp.post('/api/loan-products/:id/deactivate', enforceImpersonationForRawData, rateLimiters.sensitiveAdmin, tenantRoute(loanProductHandlers.deactivate));
+  targetApp.get('/api/loan-products/:id/revisions', enforceImpersonationForRawData, tenantRoute(loanProductHandlers.listRevisions));
+  targetApp.post('/api/loan-products/:id/revisions', enforceImpersonationForRawData, tenantRoute(loanProductHandlers.createRevision));
+  targetApp.put('/api/loan-products/:id/eligibility', enforceImpersonationForRawData, tenantRoute(loanProductHandlers.updateEligibility));
+  targetApp.put('/api/loan-products/:id/documents', enforceImpersonationForRawData, tenantRoute(loanProductHandlers.updateDocuments));
+  targetApp.put('/api/loan-products/:id/workflow', enforceImpersonationForRawData, tenantRoute(loanProductHandlers.updateWorkflow));
 
   // 404 handler for API routes
   targetApp.all('/api/*', (req, res, next) => {

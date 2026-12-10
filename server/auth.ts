@@ -120,7 +120,7 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
     '/api/users', '/api/settings', '/api/teams', '/api/reports', '/api/compliance',
     '/api/audit-logs', '/api/audit', '/api/crawler-telemetry', '/api/security',
     '/api/platform', '/api/backups', '/api/reset-data', '/api/jobs',
-    '/api/features', '/api/health', '/api/transcribe'
+    '/api/features', '/api/health', '/api/transcribe', '/api/loan-products'
   ];
   const isKnownApi = knownPrefixes.some(
     (prefix) => path === prefix || path.startsWith(prefix + '/') || path.startsWith(prefix + '?')

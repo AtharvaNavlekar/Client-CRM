@@ -484,3 +484,214 @@ export interface ComplianceWatchCategory {
   flaggedReasons: string[];
 }
 
+// ==========================================
+// AUTOMOTIVE FINANCE — LOAN PRODUCT TYPES (DP-CRM-002-A)
+// ==========================================
+
+export type LoanProductCategory =
+  | 'personal_loan'
+  | 'business_loan'
+  | 'car_personal_loan'
+  | 'car_loan'
+  | 'used_car_loan'
+  | 'car_loan_top_up'
+  | 'loan_against_car'
+  | 'custom_loan_product';
+
+export type LoanProductStatus = 'active' | 'inactive';
+
+export type InterestRateType =
+  | 'unconfigured'
+  | 'fixed'
+  | 'reducing_balance'
+  | 'floating'
+  | 'flat'
+  | 'hybrid';
+
+export type LoanCustomerCategory =
+  | 'salaried'
+  | 'self_employed_professional'
+  | 'self_employed_business'
+  | 'corporate'
+  | 'partnership'
+  | 'nri'
+  | 'other';
+
+export type LoanEligibilityRuleType =
+  | 'customer_category'
+  | 'income'
+  | 'age'
+  | 'employment'
+  | 'vehicle_age'
+  | 'credit_bureau'
+  | 'ltv'
+  | 'custom';
+
+export type LoanEligibilityOperator =
+  | 'eq'
+  | 'neq'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'in'
+  | 'between'
+  | 'boolean'
+  | 'manual_review';
+
+export type LoanDocumentCategory =
+  | 'identity'
+  | 'address'
+  | 'income'
+  | 'banking'
+  | 'vehicle'
+  | 'business'
+  | 'collateral'
+  | 'other';
+
+export type LoanWorkflowStageType =
+  | 'intake'
+  | 'profiling'
+  | 'document_collection'
+  | 'eligibility_check'
+  | 'login'
+  | 'sanction'
+  | 'disbursement'
+  | 'handover'
+  | 'custom';
+
+export type LoanWorkflowOwnerRole =
+  | 'telecaller'
+  | 'tl'
+  | 'tl_head'
+  | 'owner'
+  | 'cto'
+  | 'it';
+
+export interface LoanProduct {
+  id: string;
+  tenantId: string;
+  code: string;
+  name: string;
+  category: LoanProductCategory;
+  description: string;
+  status: LoanProductStatus;
+  currency: string;
+  minAmountMinor: number;
+  maxAmountMinor: number;
+  minTenureMonths: number;
+  maxTenureMonths: number;
+  interestRateType: InterestRateType;
+  applicableCustomerCategories: LoanCustomerCategory[];
+  currentRevisionNumber: number;
+  currentRevisionId: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+  updatedBy: string;
+}
+
+export interface LoanProductPolicyRevision {
+  id: string;
+  tenantId: string;
+  productId: string;
+  revisionNumber: number;
+  status: 'active' | 'superseded';
+  changeSummary: string;
+  currency: string;
+  minAmountMinor: number;
+  maxAmountMinor: number;
+  minTenureMonths: number;
+  maxTenureMonths: number;
+  interestRateType: InterestRateType;
+  applicableCustomerCategories: LoanCustomerCategory[];
+  createdAt: string;
+  createdBy: string;
+  eligibilityRulesCount?: number;
+  documentRequirementsCount?: number;
+  workflowStagesCount?: number;
+}
+
+export interface LoanProductEligibilityRule {
+  id: string;
+  tenantId: string;
+  productId: string;
+  revisionId: string;
+  ruleKey: string;
+  label: string;
+  ruleType: LoanEligibilityRuleType;
+  operator: LoanEligibilityOperator;
+  ruleValue: unknown;
+  unit?: string | null;
+  isMandatory: boolean;
+  enabled: boolean;
+  sortOrder: number;
+  notes?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LoanProductDocumentRequirement {
+  id: string;
+  tenantId: string;
+  productId: string;
+  revisionId: string;
+  documentCode: string;
+  documentName: string;
+  category: LoanDocumentCategory;
+  mandatory: boolean;
+  applicableCustomerCategories: LoanCustomerCategory[];
+  stageKey?: string | null;
+  description?: string | null;
+  enabled: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LoanProductWorkflowStage {
+  id: string;
+  tenantId: string;
+  productId: string;
+  revisionId: string;
+  stageKey: string;
+  stageName: string;
+  stageOrder: number;
+  stageType: LoanWorkflowStageType;
+  ownerRole: LoanWorkflowOwnerRole;
+  slaHours?: number | null;
+  requiresApproval: boolean;
+  enabled: boolean;
+  description?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LoanProductDetail {
+  product: LoanProduct;
+  currentRevision: LoanProductPolicyRevision | null;
+  eligibilityRules: LoanProductEligibilityRule[];
+  documentRequirements: LoanProductDocumentRequirement[];
+  workflowStages: LoanProductWorkflowStage[];
+  revisionCount: number;
+  permissions: {
+    canManage: boolean;
+  };
+}
+
+export interface LoanProductListResponse {
+  products: LoanProduct[];
+  summary: {
+    total: number;
+    active: number;
+    inactive: number;
+    totalRevisions: number;
+  };
+  permissions: {
+    canManage: boolean;
+    activeOnly: boolean;
+  };
+}
+
+

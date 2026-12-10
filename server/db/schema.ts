@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { pgTable, text, timestamp, boolean, jsonb, integer, real, index, unique, foreignKey, check } from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, boolean, jsonb, integer, bigint, real, index, unique, foreignKey, check } from 'drizzle-orm/pg-core';
 
 export const sessions = pgTable('sessions', {
   id: text('id').primaryKey(), // Session ID
@@ -419,4 +419,156 @@ export const requestReceipts = pgTable('request_receipts', {
 }, table => ({
   tenantActorFk: foreignKey({ name: 'request_receipts_tenant_actor_fk', columns: [table.tenantId, table.actorId], foreignColumns: [users.tenantId, users.id] }),
   expiryIdx: index('request_receipts_expiry_idx').on(table.tenantId, table.actorId, table.expiresAt)
+}));
+
+// ============================================================================
+// DP-CRM-002-A: AUTOMOTIVE FINANCE — TENANT-CONFIGURABLE LOAN PRODUCTS
+// Monetary limits use exact integer minor units (e.g. INR paise). No lender
+// rates or unapproved eligibility thresholds are auto-populated.
+// ============================================================================
+
+export const loanProducts = pgTable('loan_products', {
+  id: text('id').primaryKey(),
+  tenantId: text('tenant_id').notNull(),
+  code: text('code').notNull(),
+  name: text('name').notNull(),
+  category: text('category').notNull(),
+  description: text('description').notNull().default(''),
+  status: text('status').notNull().default('inactive'),
+  currency: text('currency').notNull().default('INR'),
+  minAmountMinor: bigint('min_amount_minor', { mode: 'number' }).notNull(),
+  maxAmountMinor: bigint('max_amount_minor', { mode: 'number' }).notNull(),
+  minTenureMonths: integer('min_tenure_months').notNull(),
+  maxTenureMonths: integer('max_tenure_months').notNull(),
+  interestRateType: text('interest_rate_type').notNull().default('unconfigured'),
+  applicableCustomerCategories: jsonb('applicable_customer_categories').$type<string[]>().notNull().default([]),
+  currentRevisionNumber: integer('current_revision_number').notNull().default(1),
+  currentRevisionId: text('current_revision_id'),
+  version: integer('version').notNull().default(1),
+  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
+  createdBy: text('created_by').notNull(),
+  updatedBy: text('updated_by').notNull(),
+}, (table) => ({
+  tenantIdentityUnique: unique('loan_products_tenant_id_id_unique').on(table.tenantId, table.id),
+  tenantCodeUnique: unique('loan_products_tenant_code_unique').on(table.tenantId, table.code),
+  tenantFk: foreignKey({ name: 'loan_products_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+  createdByFk: foreignKey({ name: 'loan_products_tenant_created_by_fk', columns: [table.tenantId, table.createdBy], foreignColumns: [users.tenantId, users.id] }),
+  updatedByFk: foreignKey({ name: 'loan_products_tenant_updated_by_fk', columns: [table.tenantId, table.updatedBy], foreignColumns: [users.tenantId, users.id] }),
+  tenantStatusIdx: index('idx_loan_products_tenant_status').on(table.tenantId, table.status),
+  tenantCategoryIdx: index('idx_loan_products_tenant_category').on(table.tenantId, table.category),
+  categoryCheck: check('loan_products_category_check', sql`${table.category} IN ('personal_loan','business_loan','car_personal_loan','car_loan','used_car_loan','car_loan_top_up','loan_against_car','custom_loan_product')`),
+  statusCheck: check('loan_products_status_check', sql`${table.status} IN ('active','inactive')`),
+  amountBoundsCheck: check('loan_products_amount_bounds_check', sql`${table.minAmountMinor} >= 0 AND ${table.maxAmountMinor} >= ${table.minAmountMinor}`),
+  tenureBoundsCheck: check('loan_products_tenure_bounds_check', sql`${table.minTenureMonths} >= 1 AND ${table.maxTenureMonths} >= ${table.minTenureMonths} AND ${table.maxTenureMonths} <= 600`),
+  rateTypeCheck: check('loan_products_rate_type_check', sql`${table.interestRateType} IN ('unconfigured','fixed','reducing_balance','floating','flat','hybrid')`),
+  revisionCheck: check('loan_products_revision_check', sql`${table.currentRevisionNumber} >= 1 AND ${table.version} >= 1`),
+}));
+
+export const loanProductPolicyRevisions = pgTable('loan_product_policy_revisions', {
+  id: text('id').primaryKey(),
+  tenantId: text('tenant_id').notNull(),
+  productId: text('product_id').notNull(),
+  revisionNumber: integer('revision_number').notNull(),
+  status: text('status').notNull().default('active'),
+  changeSummary: text('change_summary').notNull().default(''),
+  currency: text('currency').notNull().default('INR'),
+  minAmountMinor: bigint('min_amount_minor', { mode: 'number' }).notNull(),
+  maxAmountMinor: bigint('max_amount_minor', { mode: 'number' }).notNull(),
+  minTenureMonths: integer('min_tenure_months').notNull(),
+  maxTenureMonths: integer('max_tenure_months').notNull(),
+  interestRateType: text('interest_rate_type').notNull().default('unconfigured'),
+  applicableCustomerCategories: jsonb('applicable_customer_categories').$type<string[]>().notNull().default([]),
+  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
+  createdBy: text('created_by').notNull(),
+}, (table) => ({
+  tenantIdentityUnique: unique('lp_revisions_tenant_id_id_unique').on(table.tenantId, table.id),
+  productRevisionUnique: unique('lp_revisions_product_rev_unique').on(table.tenantId, table.productId, table.revisionNumber),
+  tenantFk: foreignKey({ name: 'lp_revisions_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+  productFk: foreignKey({ name: 'lp_revisions_tenant_product_fk', columns: [table.tenantId, table.productId], foreignColumns: [loanProducts.tenantId, loanProducts.id] }).onDelete('cascade'),
+  createdByFk: foreignKey({ name: 'lp_revisions_tenant_created_by_fk', columns: [table.tenantId, table.createdBy], foreignColumns: [users.tenantId, users.id] }),
+  productIdx: index('idx_lp_revisions_product').on(table.tenantId, table.productId, table.revisionNumber),
+  statusCheck: check('lp_revisions_status_check', sql`${table.status} IN ('active','superseded')`),
+  amountBoundsCheck: check('lp_revisions_amount_bounds_check', sql`${table.minAmountMinor} >= 0 AND ${table.maxAmountMinor} >= ${table.minAmountMinor}`),
+  tenureBoundsCheck: check('lp_revisions_tenure_bounds_check', sql`${table.minTenureMonths} >= 1 AND ${table.maxTenureMonths} >= ${table.minTenureMonths} AND ${table.maxTenureMonths} <= 600`),
+  revisionNumberCheck: check('lp_revisions_number_check', sql`${table.revisionNumber} >= 1`),
+}));
+
+export const loanProductEligibilityRules = pgTable('loan_product_eligibility_rules', {
+  id: text('id').primaryKey(),
+  tenantId: text('tenant_id').notNull(),
+  productId: text('product_id').notNull(),
+  revisionId: text('revision_id').notNull(),
+  ruleKey: text('rule_key').notNull(),
+  label: text('label').notNull(),
+  ruleType: text('rule_type').notNull(),
+  operator: text('operator').notNull(),
+  ruleValue: jsonb('rule_value'),
+  unit: text('unit'),
+  isMandatory: boolean('is_mandatory').notNull().default(true),
+  enabled: boolean('enabled').notNull().default(false),
+  sortOrder: integer('sort_order').notNull().default(0),
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
+}, (table) => ({
+  revisionRuleUnique: unique('lp_eligibility_rev_rule_unique').on(table.tenantId, table.revisionId, table.ruleKey),
+  tenantFk: foreignKey({ name: 'lp_eligibility_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+  productFk: foreignKey({ name: 'lp_eligibility_tenant_product_fk', columns: [table.tenantId, table.productId], foreignColumns: [loanProducts.tenantId, loanProducts.id] }).onDelete('cascade'),
+  revisionFk: foreignKey({ name: 'lp_eligibility_tenant_revision_fk', columns: [table.tenantId, table.revisionId], foreignColumns: [loanProductPolicyRevisions.tenantId, loanProductPolicyRevisions.id] }).onDelete('cascade'),
+  revisionOrderIdx: index('idx_lp_eligibility_revision').on(table.tenantId, table.revisionId, table.sortOrder),
+  ruleTypeCheck: check('lp_eligibility_rule_type_check', sql`${table.ruleType} IN ('customer_category','income','age','employment','vehicle_age','credit_bureau','ltv','custom')`),
+  operatorCheck: check('lp_eligibility_operator_check', sql`${table.operator} IN ('eq','neq','gt','gte','lt','lte','in','between','boolean','manual_review')`),
+}));
+
+export const loanProductDocumentRequirements = pgTable('loan_product_document_requirements', {
+  id: text('id').primaryKey(),
+  tenantId: text('tenant_id').notNull(),
+  productId: text('product_id').notNull(),
+  revisionId: text('revision_id').notNull(),
+  documentCode: text('document_code').notNull(),
+  documentName: text('document_name').notNull(),
+  category: text('category').notNull(),
+  mandatory: boolean('mandatory').notNull().default(true),
+  applicableCustomerCategories: jsonb('applicable_customer_categories').$type<string[]>().notNull().default([]),
+  stageKey: text('stage_key'),
+  description: text('description'),
+  enabled: boolean('enabled').notNull().default(true),
+  sortOrder: integer('sort_order').notNull().default(0),
+  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
+}, (table) => ({
+  revisionCodeUnique: unique('lp_documents_rev_code_unique').on(table.tenantId, table.revisionId, table.documentCode),
+  tenantFk: foreignKey({ name: 'lp_documents_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+  productFk: foreignKey({ name: 'lp_documents_tenant_product_fk', columns: [table.tenantId, table.productId], foreignColumns: [loanProducts.tenantId, loanProducts.id] }).onDelete('cascade'),
+  revisionFk: foreignKey({ name: 'lp_documents_tenant_revision_fk', columns: [table.tenantId, table.revisionId], foreignColumns: [loanProductPolicyRevisions.tenantId, loanProductPolicyRevisions.id] }).onDelete('cascade'),
+  revisionOrderIdx: index('idx_lp_documents_revision').on(table.tenantId, table.revisionId, table.sortOrder),
+  categoryCheck: check('lp_documents_category_check', sql`${table.category} IN ('identity','address','income','banking','vehicle','business','collateral','other')`),
+}));
+
+export const loanProductWorkflowStages = pgTable('loan_product_workflow_stages', {
+  id: text('id').primaryKey(),
+  tenantId: text('tenant_id').notNull(),
+  productId: text('product_id').notNull(),
+  revisionId: text('revision_id').notNull(),
+  stageKey: text('stage_key').notNull(),
+  stageName: text('stage_name').notNull(),
+  stageOrder: integer('stage_order').notNull(),
+  stageType: text('stage_type').notNull(),
+  ownerRole: text('owner_role').notNull(),
+  slaHours: integer('sla_hours'),
+  requiresApproval: boolean('requires_approval').notNull().default(false),
+  enabled: boolean('enabled').notNull().default(true),
+  description: text('description'),
+  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
+}, (table) => ({
+  revisionStageUnique: unique('lp_workflow_rev_stage_unique').on(table.tenantId, table.revisionId, table.stageKey),
+  tenantFk: foreignKey({ name: 'lp_workflow_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
+  productFk: foreignKey({ name: 'lp_workflow_tenant_product_fk', columns: [table.tenantId, table.productId], foreignColumns: [loanProducts.tenantId, loanProducts.id] }).onDelete('cascade'),
+  revisionFk: foreignKey({ name: 'lp_workflow_tenant_revision_fk', columns: [table.tenantId, table.revisionId], foreignColumns: [loanProductPolicyRevisions.tenantId, loanProductPolicyRevisions.id] }).onDelete('cascade'),
+  revisionOrderIdx: index('idx_lp_workflow_revision').on(table.tenantId, table.revisionId, table.stageOrder),
+  stageTypeCheck: check('lp_workflow_stage_type_check', sql`${table.stageType} IN ('intake','profiling','document_collection','eligibility_check','login','sanction','disbursement','handover','custom')`),
+  ownerRoleCheck: check('lp_workflow_owner_role_check', sql`${table.ownerRole} IN ('telecaller','tl','tl_head','owner','cto','it')`),
+  slaCheck: check('lp_workflow_sla_check', sql`${table.slaHours} IS NULL OR (${table.slaHours} >= 1 AND ${table.slaHours} <= 8760)`),
 }));

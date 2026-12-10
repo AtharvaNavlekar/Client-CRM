@@ -245,3 +245,39 @@ export async function canEditTenantRolePolicy(context: SecurityContext): Promise
     ['COMPANY', 'SYSTEM'].includes(await getScope(context)) &&
     await can(context, 'MANAGE_POLICY'));
 }
+
+/**
+ * DP-CRM-002-A: Loan Product Management RBAC Boundaries
+ * - Platform staff: denied unauthorized access to tenant financial product records.
+ * - Tenant roles with VIEW: authorized to view loan products within their tenant.
+ * - Telecallers: restricted to active products only (unless explicitly delegated MANAGE_POLICY).
+ * - Product & policy mutations: strictly restricted to tenant roles holding MANAGE_POLICY
+ *   according to tenant role configuration (no automatic privilege grants).
+ */
+export async function canViewLoanProducts(context: SecurityContext): Promise<boolean> {
+  if (!context || context.isPlatformStaff || context.impersonating || !context.tenantId) {
+    return false;
+  }
+  return can(context, 'VIEW');
+}
+
+export async function canManageLoanProducts(context: SecurityContext): Promise<boolean> {
+  if (!context || context.isPlatformStaff || context.impersonating || !context.tenantId) {
+    return false;
+  }
+  return can(context, 'MANAGE_POLICY');
+}
+
+export async function canViewInactiveLoanProducts(context: SecurityContext): Promise<boolean> {
+  if (!context || context.isPlatformStaff || context.impersonating || !context.tenantId) {
+    return false;
+  }
+  if (await canManageLoanProducts(context)) {
+    return true;
+  }
+  const role = normalizeRoleName(context.actorRole);
+  if (role === 'telecaller') {
+    return false;
+  }
+  return can(context, 'VIEW');
+}

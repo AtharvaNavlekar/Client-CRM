@@ -354,11 +354,20 @@ export function validateLeadCustomFieldValues(
     throw new AppError('INVALID_CUSTOM_FIELD_VALUES', 400, 'customFields must be a key-value object.');
   }
 
+  const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
   const defById = new Map(definitions.map((d) => [d.id, d]));
-  const merged: Record<string, any> = { ...(existingValues || {}) };
+  const merged = new Map<string, any>();
+  for (const [k, v] of Object.entries(existingValues || {})) {
+    if (!FORBIDDEN_KEYS.has(k)) {
+      merged.set(k, v);
+    }
+  }
   const incoming = (incomingValues as Record<string, any>) || {};
 
   for (const [key, rawValue] of Object.entries(incoming)) {
+    if (FORBIDDEN_KEYS.has(key)) {
+      throw new AppError('INVALID_CUSTOM_FIELD', 400, `Custom field "${key}" is reserved and not permitted.`);
+    }
     const def = defById.get(key);
 
     // Allow clearing optional/historical fields via null or empty string
@@ -366,14 +375,14 @@ export function validateLeadCustomFieldValues(
       if (def?.required) {
         throw new AppError('VALIDATION_ERROR', 400, `Custom field "${def.name}" is required and cannot be cleared.`);
       }
-      delete merged[key];
+      merged.delete(key);
       continue;
     }
 
     if (!def) {
       // Preserve/accept historical keys only if already present on the record; reject unknown arbitrary keys
       if (Object.prototype.hasOwnProperty.call(existingValues, key)) {
-        merged[key] = rawValue;
+        merged.set(key, rawValue);
         continue;
       }
       throw new AppError('INVALID_CUSTOM_FIELD', 400, `Custom field "${key}" is not defined for this tenant.`);
@@ -389,11 +398,11 @@ export function validateLeadCustomFieldValues(
           if (def.required) {
             throw new AppError('VALIDATION_ERROR', 400, `Custom field "${def.name}" is required.`);
           }
-          delete merged[key];
+          merged.delete(key);
         } else if (trimmed.length > 500) {
           throw new AppError('VALIDATION_ERROR', 400, `Custom field "${def.name}" exceeds 500 characters.`);
         } else {
-          merged[key] = trimmed;
+          merged.set(key, trimmed);
         }
         break;
       }
@@ -402,7 +411,7 @@ export function validateLeadCustomFieldValues(
         if ((typeof rawValue !== 'number' && (typeof rawValue !== 'string' || rawValue.length > 32 || !/^-?\d+(?:\.\d+)?$/.test(rawValue))) || !Number.isFinite(num) || Math.abs(num) > 1e12) {
           throw new AppError('VALIDATION_ERROR', 400, `Custom field "${def.name}" must be a valid number.`);
         }
-        merged[key] = num;
+        merged.set(key, num);
         break;
       }
       case 'select': {
@@ -413,14 +422,14 @@ export function validateLeadCustomFieldValues(
             `Custom field "${def.name}" must be one of: ${(def.options || []).join(', ')}.`
           );
         }
-        merged[key] = rawValue;
+        merged.set(key, rawValue);
         break;
       }
       case 'date': {
         if (typeof rawValue !== 'string' || Number.isNaN(Date.parse(rawValue))) {
           throw new AppError('VALIDATION_ERROR', 400, `Custom field "${def.name}" must be a valid date string.`);
         }
-        merged[key] = rawValue;
+        merged.set(key, rawValue);
         break;
       }
     }
@@ -429,7 +438,7 @@ export function validateLeadCustomFieldValues(
   if (options.requireAllRequired) {
     for (const def of definitions) {
       if (def.required) {
-        const val = merged[def.id];
+        const val = merged.get(def.id);
         if (val === undefined || val === null || val === '') {
           throw new AppError('VALIDATION_ERROR', 400, `Required custom field "${def.name}" is missing.`);
         }
@@ -437,7 +446,7 @@ export function validateLeadCustomFieldValues(
     }
   }
 
-  return merged;
+  return Object.fromEntries(merged);
 }
 
 export const tenantConfigService = {

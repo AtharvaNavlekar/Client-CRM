@@ -21,6 +21,8 @@ const REDACTED_KEYS = new Set([
   'password', 'passwordHash', 'token', 'refreshToken', 'accessToken', 'authorization', 'secret'
 ]);
 
+const FORBIDDEN_METADATA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function sanitizeMetadata(data: any): any {
   if (!data) return undefined;
   if (typeof data !== 'object') return data;
@@ -29,15 +31,16 @@ function sanitizeMetadata(data: any): any {
     return data.map(sanitizeMetadata);
   }
 
-  const sanitized: Record<string, any> = {};
+  const sanitized = new Map<string, any>();
   for (const [key, value] of Object.entries(data)) {
+    if (FORBIDDEN_METADATA_KEYS.has(key)) continue;
     if (REDACTED_KEYS.has(key.toLowerCase()) || key.toLowerCase().includes('password') || key.toLowerCase().includes('token')) {
-      sanitized[key] = '[REDACTED]';
+      sanitized.set(key, '[REDACTED]');
     } else {
-      sanitized[key] = typeof value === 'object' ? sanitizeMetadata(value) : value;
+      sanitized.set(key, typeof value === 'object' ? sanitizeMetadata(value) : value);
     }
   }
-  return sanitized;
+  return Object.fromEntries(sanitized);
 }
 
 class AuditService {

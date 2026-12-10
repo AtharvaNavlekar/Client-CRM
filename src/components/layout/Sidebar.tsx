@@ -15,7 +15,8 @@ import {
   ChevronRight,
   Phone,
   X,
-  BarChart3
+  BarChart3,
+  CarFront
 } from 'lucide-react';
 import { useAuth, usePolicy } from '../../context/AuthContext';
 import { StatusBadge } from '../ui/Badge';
@@ -32,6 +33,7 @@ export type NavView =
   | 'support'
   | 'activity'
   | 'reports'
+  | 'loan-products'
   | 'settings';
 
 interface SidebarProps {
@@ -157,6 +159,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       title: 'Operate',
       items: [
+        {
+          id: 'loan-products',
+          label: 'Loan Products',
+          shortLabel: 'Loans',
+          icon: CarFront,
+          desc: 'Automotive finance product catalog & policies'
+        },
         {
           id: 'reports',
           label: 'Reports',

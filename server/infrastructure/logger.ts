@@ -46,21 +46,23 @@ export class Logger {
       return obj.map(item => this.redact(item));
     }
 
-    const redactedObj: any = {};
+    const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
+    const redactedEntries = new Map<string, any>();
     for (const [key, value] of Object.entries(obj)) {
+      if (forbiddenKeys.has(key)) continue;
       const lowerKey = key.toLowerCase();
       const isSensitive =
         SENSITIVE_EXACT_KEYS.has(lowerKey) ||
         SENSITIVE_SUBSTRINGS.some(sk => lowerKey.includes(sk));
       if (isSensitive) {
-        redactedObj[key] = '[REDACTED]';
+        redactedEntries.set(key, '[REDACTED]');
       } else if (typeof value === 'object' && value !== null) {
-        redactedObj[key] = this.redact(value);
+        redactedEntries.set(key, this.redact(value));
       } else {
-        redactedObj[key] = value;
+        redactedEntries.set(key, value);
       }
     }
-    return redactedObj;
+    return Object.fromEntries(redactedEntries);
   }
 
   private buildLog(

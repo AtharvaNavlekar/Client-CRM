@@ -97,11 +97,11 @@ export async function calculateReports(tenantId: string | undefined, scope: View
   const callsMadeToday = callsObj.filter((c: any) => new Date(c.timestamp).getTime() >= oneDayAgo).length;
 
   // Source breakdown
-  const sourceMap: Record<string, number> = Object.create(null);
+  const sourceMap = new Map<string, number>();
   leadsObj.forEach((l: Lead) => {
-    sourceMap[l.source] = (sourceMap[l.source] || 0) + 1;
+    sourceMap.set(l.source, (sourceMap.get(l.source) || 0) + 1);
   });
-  const leadsBySource = Object.entries(sourceMap).map(([source, count]) => ({
+  const leadsBySource = Array.from(sourceMap.entries()).map(([source, count]) => ({
     source,
     count,
     percentage: totalLeads > 0 ? Math.round((count / totalLeads) * 100) : 0
@@ -141,12 +141,15 @@ export async function calculateReports(tenantId: string | undefined, scope: View
       return t >= dayStart && t < dayEnd;
     });
 
-    const dayObj: { date: string; [stage: string]: number | string } = { date: dateStr };
+    const forbiddenStageKeys = new Set(['__proto__', 'constructor', 'prototype']);
+    const dayEntries = new Map<string, number | string>([['date', dateStr]]);
     stages.forEach(st => {
-      dayObj[st] = dayLeads.filter((l: Lead) => l.stage === st).length;
+      if (!forbiddenStageKeys.has(st)) {
+        dayEntries.set(st, dayLeads.filter((l: Lead) => l.stage === st).length);
+      }
     });
-    dayObj['Total'] = dayLeads.length;
-    days.push(dayObj);
+    dayEntries.set('Total', dayLeads.length);
+    days.push(Object.fromEntries(dayEntries) as { date: string; [stage: string]: number | string });
   }
 
   // WhatsApp delivery rate computation

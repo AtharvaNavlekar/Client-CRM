@@ -19,6 +19,7 @@ import { SupportView } from './components/support/SupportView';
 import { SettingsView } from './components/settings/SettingsView';
 import { TrustComplianceView } from './components/compliance/TrustComplianceView';
 import { ActivityLogsView } from './components/audit/ActivityLogsView';
+import { LoanProductsView } from './components/loanProducts/LoanProductsView';
 import { LoginModal } from './components/auth/LoginModal';
 import { Plus, AlertCircle, X } from 'lucide-react';
 import { Lead, Call, Message, LeadStage, CustomField, PipelineStageConfig } from './types';
@@ -527,6 +528,12 @@ const AppContent: React.FC<{ key?: string }> = () => {
           {currentView === 'reports' && (
             <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
               <ReportsView />
+            </div>
+          )}
+
+          {currentView === 'loan-products' && (
+            <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+              <LoanProductsView />
             </div>
           )}
             </>

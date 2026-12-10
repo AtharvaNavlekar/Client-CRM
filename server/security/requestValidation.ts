@@ -135,8 +135,8 @@ export function assertAllowedKeys(
     throw new AppError('VALIDATION_ERROR', 400, `Invalid ${label}`);
   }
   const record = value as Record<string, unknown>;
-  for (const key of Object.keys(record)) {
-    if (!allowed.has(key)) {
+  for (const key of Object.getOwnPropertyNames(record)) {
+    if (forbidden.has(key) || !allowed.has(key)) {
       throw new AppError('VALIDATION_ERROR', 400, `Unexpected ${label} field`);
     }
   }

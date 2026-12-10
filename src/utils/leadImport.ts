@@ -52,16 +52,16 @@ export function importContactRestrictions(row: Record<string, unknown>) {
 }
 
 export function csvContactRestrictions(headers: string[], values: string[]) {
-  const row: Record<string, string> = {};
+  const entries = new Map<string, string>();
   for (const [index, header] of headers.entries()) {
     const name = header.toLowerCase().replace(/[ _-]/g, '');
     const key = contactColumns.find(column => column.toLowerCase() === name);
     if (key) {
-      if (Object.hasOwn(row, key)) throw new Error('Duplicate contact restriction column: ' + header);
-      row[key] = values[index];
+      if (entries.has(key)) throw new Error('Duplicate contact restriction column: ' + header);
+      entries.set(key, values[index]);
     }
   }
-  return importContactRestrictions(row);
+  return importContactRestrictions(Object.fromEntries(entries));
 }
 
 // Preserve CSV column positions even when a quoted name or note contains commas or line breaks.
