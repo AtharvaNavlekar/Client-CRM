@@ -46,7 +46,7 @@ test('live production role separation and concurrent HTTP permission revocation'
       const summary = (child.stdout || '').split('\n').find(line => /^RUNTIME_TEST_PASS: ZAP passive DAST: high=0 medium=\d+ low=\d+ info=\d+$/.test(line));
       assert.ok(summary, 'Mandatory passive DAST evidence missing');
       console.log(summary);
-      const rules = (child.stdout || '').split('\n').find(line => /^RUNTIME_TEST_PASS: ZAP rule counts \{[\d\s":{},]*\}$/.test(line));
+      const rules = (child.stdout || '').split('\n').find(line => /^RUNTIME_TEST_PASS: ZAP rule counts \{[\d\s":{},\-]*\}$/.test(line));
       assert.ok(rules, 'Missing sanitized ZAP rule evidence');
       console.log(rules);
     }

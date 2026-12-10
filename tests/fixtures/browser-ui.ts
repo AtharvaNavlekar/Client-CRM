@@ -201,8 +201,8 @@ async function verifyPassiveDast(base: string) {
         const risk = Number(alert.riskcode);
         assert.ok(Number.isInteger(risk) && risk >= 0 && risk <= 3, 'Unknown passive alert severity');
         counts[risk]++;
-        const id = String(alert.pluginid ?? '');
-        assert.match(id, /^\d{1,10}$/, 'Missing passive scanner rule identifier');
+        const id = String(alert.alertRef ?? alert.pluginid ?? '');
+        assert.match(id, /^\d{1,10}(?:-\d{1,5})?$/, 'Missing passive scanner rule identifier');
         const key = risk + ':' + id;
         ruleCounts.set(key, (ruleCounts.get(key) ?? 0) + 1);
       }
