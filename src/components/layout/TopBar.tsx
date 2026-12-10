@@ -12,7 +12,7 @@ import {
   Building2,
   ShieldCheck
 } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth, usePolicy } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { UserRole } from '../../types';
 import { SearchInput } from '../ui/SearchInput';
@@ -30,6 +30,21 @@ interface TopBarProps {
   isRefreshing?: boolean;
 }
 
+function formatWorkspaceLabel(tenantId?: string | null, isPlatformStaff?: boolean, impersonating?: boolean): string {
+  if (isPlatformStaff && !impersonating) {
+    return 'Platform Operations';
+  }
+  if (!tenantId) {
+    return 'CRM Workspace';
+  }
+  return tenantId
+    .replace(/^tenant[-_]/i, '')
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ') || 'CRM Workspace';
+}
+
 export const TopBar: React.FC<TopBarProps> = ({
   onOpenMobileSidebar = () => {},
   onOpenAddLead,
@@ -40,10 +55,39 @@ export const TopBar: React.FC<TopBarProps> = ({
   onRefreshData = () => {},
   isRefreshing = false
 }) => {
-  const { currentUser, logout } = useAuth();
+  const { currentUser, securityContext, logout } = useAuth();
+  const { can } = usePolicy();
   const { theme, toggleTheme } = useTheme();
   const [showUserMenu, setShowUserMenu] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
+
+  const canCreateLead = can('leads:create') || can('EDIT');
+  const canImportLeads = can('leads:import') || can('REASSIGN');
+
+  // Global "/" shortcut focuses the TopBar search input when not typing in a form field
+  useEffect(() => {
+    const handleGlobalShortcut = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const searchEl = document.getElementById('topbar-search-input') as HTMLInputElement | null;
+      if (searchEl) {
+        e.preventDefault();
+        searchEl.focus();
+        searchEl.select();
+      }
+    };
+    window.addEventListener('keydown', handleGlobalShortcut);
+    return () => window.removeEventListener('keydown', handleGlobalShortcut);
+  }, []);
 
   useEffect(() => {
     if (!showUserMenu) return;
@@ -77,6 +121,12 @@ export const TopBar: React.FC<TopBarProps> = ({
         return 'Team Lead';
       case 'telecaller':
         return 'Telecaller';
+      case 'platform_admin':
+        return 'Platform Admin';
+      case 'platform_support':
+        return 'Platform Support';
+      case 'platform_security':
+        return 'Platform Security';
       default:
         return role || 'User';
     }
@@ -85,21 +135,31 @@ export const TopBar: React.FC<TopBarProps> = ({
   const getRoleScopeDescription = (role?: UserRole) => {
     switch (role) {
       case 'telecaller':
-        return 'SELF scope (Only assigned leads)';
+        return 'SELF scope (Assigned leads only)';
       case 'tl':
-        return 'TEAM scope (Team leads & quotas)';
+        return 'TEAM scope (Branch team leads & quotas)';
       case 'tl_head':
-        return 'ALL_TEAMS scope (Multi-city supervision)';
+        return 'ALL_TEAMS scope (Multi-team supervision)';
       case 'it':
         return 'SYSTEM scope (Security & user accounts)';
       case 'owner':
         return 'COMPANY scope (Full tenant visibility)';
       case 'cto':
-        return 'COMPANY scope (Tech governance & data)';
+        return 'COMPANY scope (Technical governance & data)';
+      case 'platform_admin':
+      case 'platform_support':
+      case 'platform_security':
+        return 'PLATFORM scope (Cross-tenant administration)';
       default:
         return 'Role-based access boundary';
     }
   };
+
+  const workspaceLabel = formatWorkspaceLabel(
+    securityContext?.tenantId,
+    securityContext?.isPlatformStaff,
+    securityContext?.impersonating
+  );
 
   return (
     <header className="h-14 sm:h-16 bg-[#FFFFFF]/95 dark:bg-[#111514]/95 backdrop-blur-md border-b border-[#E2E8F0] dark:border-[#334155] px-2.5 sm:px-6 flex items-center justify-between sticky top-0 z-30 shrink-0 transition-colors font-body select-none">
@@ -111,26 +171,29 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           onClick={onOpenMobileSidebar}
           aria-label="Open navigation sidebar"
-          className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl flex items-center justify-center text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] lg:hidden shrink-0 transition-colors"
+          className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl flex items-center justify-center text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] lg:hidden shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
         >
-          <Menu className="w-5 h-5" />
+          <Menu className="w-5 h-5" aria-hidden="true" />
         </button>
 
-        {/* Workspace / Tenant Indicator */}
+        {/* Authenticated Tenant / Workspace Context */}
         <div className="hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#F8FAF9] dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#334155] text-xs text-[#0F172A] dark:text-[#F1F5F9] shrink-0">
-          <Building2 className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" />
-          <span className="font-semibold font-heading">DialPulse Realty</span>
-          <span className="text-[#94A3B8] dark:text-[#64748B]">·</span>
-          <span className="text-[#64748B] dark:text-[#94A3B8] text-[11px]">Production</span>
+          <Building2 className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+          <span className="font-semibold font-heading truncate max-w-[160px]">{workspaceLabel}</span>
+          <span className="text-[#475569] dark:text-[#94A3B8]" aria-hidden="true">·</span>
+          <span className="text-[#475569] dark:text-[#94A3B8] text-[11px] font-medium">
+            {currentUser?.scope || (securityContext?.isPlatformStaff ? 'PLATFORM' : 'CRM')}
+          </span>
         </div>
 
         {/* Global Search Input */}
-        <div className="w-full max-w-md">
+        <div className="w-full max-w-md min-w-0 flex-1">
           <SearchInput
             id="topbar-search-input"
             value={searchQuery}
             onChange={onSearchChange}
-            placeholder="Search leads by name, phone, or project..."
+            placeholder="Search leads..."
+            aria-label="Search leads across workspace"
             shortcut="/"
             inputSize="md"
           />
@@ -140,53 +203,62 @@ export const TopBar: React.FC<TopBarProps> = ({
       {/* Right side: Actions, Theme, User Menu */}
       <div className="flex items-center gap-1 sm:gap-2.5 ml-1.5 sm:ml-3 shrink-0">
         {/* Quick Call */}
-        <Button
-          id="btn-quick-call"
-          variant="tonal"
-          size="md"
-          onClick={onQuickCall}
-          leftIcon={<PhoneCall className="w-4 h-4" />}
-          className="hidden xl:inline-flex"
-        >
-          Quick Call
-        </Button>
+        {canCreateLead && (
+          <div className="hidden xl:block">
+            <Button
+              id="btn-quick-call"
+              variant="tonal"
+              size="md"
+              onClick={onQuickCall}
+              leftIcon={<PhoneCall className="w-4 h-4" aria-hidden="true" />}
+            >
+              Quick Call
+            </Button>
+          </div>
+        )}
 
         {/* Import CSV */}
-        <Button
-          id="btn-bulk-import"
-          variant="secondary"
-          size="md"
-          onClick={onOpenBulkImport}
-          leftIcon={<Upload className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8]" />}
-          className="hidden lg:inline-flex"
-        >
-          Import CSV
-        </Button>
+        {canImportLeads && (
+          <div className="hidden lg:block">
+            <Button
+              id="btn-bulk-import"
+              variant="secondary"
+              size="md"
+              onClick={onOpenBulkImport}
+              leftIcon={<Upload className="w-4 h-4 text-[#475569] dark:text-[#94A3B8]" aria-hidden="true" />}
+            >
+              Import CSV
+            </Button>
+          </div>
+        )}
 
         {/* Add Lead Primary Button */}
-        <Button
-          id="btn-add-lead-topbar"
-          variant="primary"
-          size="md"
-          onClick={onOpenAddLead}
-          leftIcon={<Plus className="w-4 h-4" />}
-          className="min-h-[40px] sm:min-h-0 px-3 sm:px-4"
-        >
-          <span className="hidden sm:inline">Add Lead</span>
-          <span className="sm:hidden">Add</span>
-        </Button>
+        {canCreateLead && (
+          <Button
+            id="btn-add-lead-topbar"
+            variant="primary"
+            size="md"
+            onClick={onOpenAddLead}
+            leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
+            className="min-h-[40px] sm:min-h-0 px-2.5 sm:px-4"
+          >
+            <span className="hidden sm:inline">Add Lead</span>
+            <span className="sm:hidden">Add</span>
+          </Button>
+        )}
 
-        {/* Sync / Refresh Button */}
+        {/* Refresh Button */}
         <button
           type="button"
           onClick={onRefreshData}
           disabled={isRefreshing}
-          aria-label="Synchronize data"
-          title="Synchronize data"
-          className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+          aria-label="Refresh workspace data"
+          title="Refresh workspace data"
+          className="hidden sm:flex sm:w-9 sm:h-9 rounded-xl items-center justify-center text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
         >
           <RefreshCw
-            className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-[#00695C] dark:text-[#80D5C4]' : ''}`}
+            aria-hidden="true"
+            className={`w-4 h-4 ${isRefreshing ? 'motion-safe:animate-spin text-[#00695C] dark:text-[#80D5C4]' : ''}`}
           />
         </button>
 
@@ -200,9 +272,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
         >
           {theme === 'dark' ? (
-            <Sun className="w-4 h-4 text-amber-400" />
+            <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
           ) : (
-            <Moon className="w-4 h-4 text-[#475569]" />
+            <Moon className="w-4 h-4 text-[#475569]" aria-hidden="true" />
           )}
         </button>
 
@@ -214,14 +286,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={() => setShowUserMenu(!showUserMenu)}
             aria-haspopup="menu"
             aria-expanded={showUserMenu}
-            aria-label="User account and role menu"
             className="min-h-[44px] sm:min-h-0 flex items-center gap-2 p-1 sm:p-1.5 sm:pl-2 sm:pr-3 rounded-full hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] border border-[#E2E8F0] dark:border-[#334155] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
           >
-            <div className="w-7 h-7 rounded-full bg-[#00695C] dark:bg-[#80D5C4] text-white dark:text-[#003830] font-bold text-xs flex items-center justify-center shrink-0 overflow-hidden">
+            <span className="sr-only">User account and role menu</span>
+            <div aria-hidden="true" className="w-7 h-7 rounded-full bg-[#00695C] dark:bg-[#80D5C4] text-white dark:text-[#003830] font-bold text-xs flex items-center justify-center shrink-0 overflow-hidden">
               {currentUser?.avatar ? (
                 <img
                   src={currentUser.avatar}
-                  alt={currentUser.name}
+                  alt=""
                   className="w-full h-full object-cover rounded-full"
                   referrerPolicy="no-referrer"
                 />
@@ -234,17 +306,19 @@ export const TopBar: React.FC<TopBarProps> = ({
               <div className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] leading-tight">
                 {currentUser?.name}
               </div>
-              <div className="text-[10px] text-[#64748B] dark:text-[#94A3B8] leading-none mt-0.5">
+              <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] leading-none mt-0.5">
                 {getRoleDisplayName(currentUser?.role)}
               </div>
             </div>
 
-            <ChevronDown className="w-3.5 h-3.5 text-[#94A3B8] dark:text-[#64748B] hidden sm:block" />
+            <ChevronDown className="w-3.5 h-3.5 text-[#475569] dark:text-[#94A3B8] hidden sm:block" aria-hidden="true" />
           </button>
 
-          {/* User Account Dropdown Dialog */}
+          {/* User Account Dropdown Popover */}
           {showUserMenu && (
             <div
+              role="dialog"
+              aria-label="User account menu"
               className="absolute right-0 mt-2 w-[min(19rem,calc(100vw-1rem))] bg-[#FFFFFF] dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#334155] rounded-[24px] shadow-xl z-50 p-4 animate-in fade-in duration-150 font-body"
               onClick={(e) => e.stopPropagation()}
             >
@@ -256,7 +330,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <p className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate">
                     {currentUser?.name}
                   </p>
-                  <p className="text-xs text-[#64748B] dark:text-[#94A3B8] truncate">
+                  <p className="text-xs text-[#475569] dark:text-[#94A3B8] truncate">
                     {currentUser?.email}
                   </p>
                 </div>
@@ -270,12 +344,12 @@ export const TopBar: React.FC<TopBarProps> = ({
                     tone="primary"
                     size="sm"
                   />
-                  <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-[#E2E8F0] dark:bg-[#1E293B] text-[#475569] dark:text-[#94A3B8]">
-                    {currentUser?.scope || 'COMPANY'} Scope
+                  <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-[#E2E8F0] dark:bg-[#1E293B] text-[#334155] dark:text-[#CBD5E1]">
+                    {currentUser?.scope || 'WORKSPACE'} Scope
                   </span>
                 </div>
-                <p className="text-xs text-[#64748B] dark:text-[#94A3B8] flex items-center gap-1">
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4] shrink-0" />
+                <p className="text-xs text-[#475569] dark:text-[#94A3B8] flex items-center gap-1">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
                   <span>{getRoleScopeDescription(currentUser?.role)}</span>
                 </p>
               </div>
@@ -287,9 +361,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                   setShowUserMenu(false);
                   await logout();
                 }}
-                className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-full text-xs font-semibold text-[#BA1A1A] dark:text-[#FFB4AB] hover:bg-[#FFDAD6]/40 dark:hover:bg-[#410002]/30 transition-colors"
+                className="w-full min-h-[40px] flex items-center justify-center gap-2 py-2 px-3 rounded-full text-xs font-semibold text-[#BA1A1A] dark:text-[#FFB4AB] hover:bg-[#FFDAD6]/40 dark:hover:bg-[#410002]/30 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#BA1A1A]"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Sign Out</span>
               </button>
             </div>

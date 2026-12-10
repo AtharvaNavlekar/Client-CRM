@@ -177,13 +177,3 @@ export const DEFAULT_COMPLIANCE_WATCH: ComplianceWatchCategory[] = [
   }
 ];
 
-export const VERIFIED_CALL_STATS = {
-  verifiedTrunksCount: 3,
-  averageReputationScore: 96.3,
-  spamFlaggedRatePct: 0.03,
-  carrierHealth: 'Excellent (A+)',
-  verifiedAnswerRate: 62.4,
-  blockedAttemptsToday: 14,
-  leadsNearCapCount: 8,
-  leadsAtCapCount: 3
-};

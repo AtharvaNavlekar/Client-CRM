@@ -305,41 +305,42 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
             </span>
           )}
         </div>
-        <div className="flex items-center space-x-3 text-[#A2ADA9] text-xs">
+        <div className="flex items-center space-x-3 text-[#C4C7C5] text-xs">
           <span className="font-medium text-[#80D5C4] bg-[#004F46] px-2.5 py-0.5 rounded-full font-mono tabular-nums whitespace-nowrap">
-            {messageHealth.deliveryRate}% Health
+            {messageHealth.deliveryRate}% Delivery Rate
           </span>
-          <span className="hidden lg:inline text-[#A2ADA9] text-[11px]">
-            Zero Silent Drops · Queue + Auto-Retry Guaranteed
+          <span className="hidden lg:inline text-[#C4C7C5] text-[11px]">
+            Workspace Message Queue · Compliance Checked
           </span>
         </div>
       </div>
 
       <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
       {/* Left Column: Lead Conversations List */}
-      <div className={`${mobileShowChat && activeLead ? 'hidden md:flex' : 'flex'} w-full md:w-72 lg:w-80 flex-1 md:flex-none min-h-0 border-r border-[#E2E8F0]/30 dark:border-[#334155]/30 flex-col bg-[#F8FAF9] dark:bg-[#161A19]`}>
+      <div className={`${mobileShowChat && activeLead ? 'hidden md:flex' : 'flex'} w-full md:w-72 lg:w-80 flex-1 md:flex-none min-h-0 border-r border-[#CBD5E1]/60 dark:border-[#334155]/60 flex-col bg-[#F8FAF9] dark:bg-[#161A19]`}>
         {/* Header */}
-        <div className="p-3 sm:p-4 border-b border-[#E2E8F0]/30 dark:border-[#334155]/30 bg-[#F8FAF9] dark:bg-[#161A19] shrink-0">
+        <div className="p-3 sm:p-4 border-b border-[#CBD5E1]/60 dark:border-[#334155]/60 bg-[#F8FAF9] dark:bg-[#161A19] shrink-0">
           <div className="flex items-center justify-between mb-2.5">
             <div className="flex items-center space-x-2">
               <div className="w-8 h-8 rounded-full bg-[#00695C] flex items-center justify-center shrink-0">
-                <MessageSquare className="w-4 h-4 text-white" />
+                <MessageSquare className="w-4 h-4 text-white" aria-hidden="true" />
               </div>
-              <h2 className="text-sm font-semibold tracking-tight text-[#0F172A] dark:text-[#F1F5F9] m3-title-small">WhatsApp Chats</h2>
+              <h2 className="text-sm font-semibold tracking-tight text-[#0F172A] dark:text-[#F1F5F9] m3-title-small">Messages</h2>
             </div>
-            <span className="text-[10px] font-medium uppercase bg-[#CCE8E1] dark:bg-[#004F46] text-[#00201B] dark:text-[#80D5C4] px-2.5 py-0.5 rounded-full">
-              Cloud API
+            <span className="text-[10px] font-medium uppercase bg-[#CCE8E1] dark:bg-[#004F46] text-[#00201B] dark:text-[#A3F2E4] px-2.5 py-0.5 rounded-full">
+              Simulated Queue
             </span>
           </div>
 
           <div className="relative">
-            <Search className="w-4 h-4 text-[#475569] absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-[#475569] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
             <input
-              type="text"
-              placeholder="Search chat or phone..."
+              type="search"
+              aria-label="Search conversations by lead name or phone"
+              placeholder="Search lead or phone..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full min-h-[44px] sm:min-h-[38px] pl-9 pr-3.5 py-2 bg-[#F1F5F4] dark:bg-[#1E293B] border-none rounded-full text-base sm:text-xs text-[#0F172A] dark:text-[#F1F5F9] placeholder-[#475569] focus:outline-none focus:ring-2 focus:ring-[#00695C]"
+              className="w-full min-h-[44px] sm:min-h-[38px] pl-9 pr-3.5 py-2 bg-[#F1F5F4] dark:bg-[#1E293B] border border-[#CBD5E1] dark:border-[#334155] rounded-full text-base sm:text-xs text-[#0F172A] dark:text-[#F1F5F9] placeholder-[#64748B] dark:placeholder-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#00695C]"
             />
           </div>
         </div>
@@ -372,10 +373,10 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
                     <p className="text-xs font-semibold truncate">
                       {lead.name}
                     </p>
-                    <span className="text-[10px] opacity-70">{lead.source}</span>
+                    <span className="text-[10px] opacity-90">{lead.source}</span>
                   </div>
-                  <p className="text-[11px] font-mono opacity-80 truncate">{lead.phone}</p>
-                  <p className="text-[11px] opacity-60 truncate mt-0.5">{lead.notes || 'No notes'}</p>
+                  <p className="text-[11px] font-mono opacity-90 truncate">{lead.phone}</p>
+                  <p className="text-[11px] opacity-85 truncate mt-0.5">{lead.notes || 'No notes'}</p>
                 </div>
               </button>
             );
@@ -407,10 +408,10 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
                     {activeLead.stage}
                   </span>
                 </div>
-                <div className="flex items-center space-x-1.5 text-[11px] sm:text-xs text-[#A2ADA9] font-mono truncate">
+                <div className="flex items-center space-x-1.5 text-[11px] sm:text-xs text-[#C4C7C5] font-mono truncate">
                   <span className="truncate">{activeLead.phone}</span>
-                  <span className="hidden sm:inline">·</span>
-                  <span className="hidden sm:inline text-[11px] text-[#80D5C4]">WhatsApp Verified</span>
+                  <span className="hidden sm:inline" aria-hidden="true">·</span>
+                  <span className="hidden sm:inline text-[11px] text-[#80D5C4]">Compliance Checked</span>
                 </div>
               </div>
             </div>
@@ -449,8 +450,8 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
 
           {/* Quick Reply Canned Templates Bar */}
           <div className="bg-[#F8FAF9]/95 dark:bg-[#161A19]/95 border-b border-[#E2E8F0]/30 dark:border-[#334155]/30 px-3 sm:px-4 py-2 flex items-center space-x-2 overflow-x-auto no-scrollbar shrink-0">
-            <span className="text-[10px] font-medium uppercase tracking-wider text-[#475569] whitespace-nowrap flex items-center space-x-1 shrink-0">
-              <Zap className="w-3 h-3 text-amber-500" />
+            <span className="text-[10px] font-medium uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] whitespace-nowrap flex items-center space-x-1 shrink-0">
+              <Zap className="w-3 h-3 text-amber-500" aria-hidden="true" />
               <span>Quick Templates:</span>
             </span>
             {QUICK_TEMPLATES.map((tmpl, idx) => (
@@ -503,7 +504,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
             })}
 
             {messages.length === 0 && !isLoadingMessages && (
-              <div className="text-center py-12 text-[#475569] text-xs">
+              <div className="text-center py-12 text-[#475569] dark:text-[#94A3B8] text-xs">
                 No WhatsApp messages yet. Select a quick template or type below to initiate outreach!
               </div>
             )}
@@ -544,7 +545,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
 
           {/* Error Banner */}
           {sendError && (
-            <div className="px-3 sm:px-4 py-2 bg-rose-50 dark:bg-rose-950/60 border-t border-rose-200 dark:border-rose-900/50 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300 shrink-0">
+            <div role="alert" aria-live="assertive" className="px-3 sm:px-4 py-2 bg-rose-50 dark:bg-rose-950/60 border-t border-rose-200 dark:border-rose-900/50 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300 shrink-0">
               <div className="flex items-center space-x-2 min-w-0">
                 <AlertTriangle className="w-4 h-4 shrink-0 text-rose-500" />
                 <span className="break-words">{sendError}</span>
@@ -590,6 +591,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
             <input
               id="input-whatsapp-message"
               type="text"
+              aria-label={`Message to ${activeLead.name}`}
               disabled={isHardBlocked}
               placeholder={
                 isHardBlocked
@@ -600,7 +602,7 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
               }
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              className="flex-1 min-w-0 min-h-[44px] px-4 sm:px-5 py-2.5 bg-[#F1F5F4] dark:bg-[#1E293B] border-none rounded-full text-base sm:text-xs text-[#0F172A] dark:text-[#F1F5F9] focus:outline-none focus:ring-2 focus:ring-[#00695C] disabled:opacity-60 disabled:cursor-not-allowed"
+              className="flex-1 min-w-0 min-h-[44px] px-4 sm:px-5 py-2.5 bg-[#F1F5F4] dark:bg-[#1E293B] border border-[#CBD5E1] dark:border-[#334155] rounded-full text-base sm:text-xs text-[#0F172A] dark:text-[#F1F5F9] placeholder-[#64748B] dark:placeholder-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#00695C] disabled:opacity-60 disabled:cursor-not-allowed"
             />
             <button
               id="btn-send-whatsapp-message"

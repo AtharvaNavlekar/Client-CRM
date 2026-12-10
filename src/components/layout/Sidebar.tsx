@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   Compass,
   Table,
@@ -16,29 +16,19 @@ import {
   Phone,
   X,
   BarChart3,
-  CarFront
+  CarFront,
+  Building2
 } from 'lucide-react';
-import { useAuth, usePolicy } from '../../context/AuthContext';
+import { useAuth } from '../../context/AuthContext';
 import { StatusBadge } from '../ui/Badge';
+import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
+import type { AppViewId } from '../../utils/navigation';
 
-export type NavView =
-  | 'home'
-  | 'leads'
-  | 'dashboard'
-  | 'leaderboard'
-  | 'pipeline'
-  | 'compliance'
-  | 'calls'
-  | 'whatsapp'
-  | 'support'
-  | 'activity'
-  | 'reports'
-  | 'loan-products'
-  | 'settings';
+export type NavView = AppViewId;
 
 interface SidebarProps {
   currentView: string;
-  onViewChange: (view: any) => void;
+  onViewChange: (view: AppViewId) => void;
   isOpenMobile?: boolean;
   onCloseMobile?: () => void;
   callbacksDueCount?: number;
@@ -58,7 +48,6 @@ interface NavItemConfig {
 
 interface NavSection {
   title: string;
-  pillar?: string;
   items: NavItemConfig[];
 }
 
@@ -74,25 +63,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [isCollapsed, setIsCollapsed] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 && window.innerWidth < 1280 : false
   );
-  const { currentUser } = useAuth();
-  const { can } = usePolicy();
-
-  useEffect(() => {
-    if (!isOpenMobile) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCloseMobile();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpenMobile, onCloseMobile]);
+  const { securityContext } = useAuth();
+  const mobileDrawerRef = useModalFocusTrap(isOpenMobile, onCloseMobile);
 
   const handleSelect = (viewId: NavView) => {
     onViewChange(viewId);
     onCloseMobile();
   };
 
-  // Structured for the primary Client-Facing CRM experience
+  // Structured for the Client-Facing CRM experience without hardcoded fake status pills
   const sections: NavSection[] = [
+    ...(securityContext?.isPlatformStaff
+      ? [
+          {
+            title: 'Platform',
+            items: [
+              {
+                id: 'platform' as NavView,
+                label: 'Platform Operations',
+                shortLabel: 'Platform',
+                icon: Building2,
+                desc: 'Tenant directory, billing & impersonation'
+              }
+            ]
+          }
+        ]
+      : []),
     {
       title: 'Workspace',
       items: [
@@ -101,14 +97,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           label: 'Dashboard',
           shortLabel: 'Dash',
           icon: LayoutDashboard,
-          desc: 'Operational KPI telemetry & funnels'
+          desc: 'Operational metrics & conversion funnels'
         },
         {
           id: 'home',
           label: 'Getting Started',
           shortLabel: 'Start',
           icon: Compass,
-          desc: 'Onboarding & quick setups'
+          desc: 'Workspace setup checklist & shortcuts'
         }
       ]
     },
@@ -143,16 +139,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           icon: PhoneCall,
           badgeText: callbacksDueCount > 0 ? `${callbacksDueCount} due` : null,
           badgeTone: callbacksDueCount > 0 ? 'warning' : undefined,
-          desc: 'Dialer & callback reminders'
+          desc: 'Call logs & callback reminders'
         },
         {
           id: 'whatsapp',
           label: 'Messages',
           shortLabel: 'Messages',
           icon: MessageSquare,
-          badgeText: 'Official API',
-          badgeTone: 'primary',
-          desc: 'WhatsApp WACA Cloud inbox'
+          desc: '1-to-1 messaging inbox & templates'
         }
       ]
     },
@@ -171,14 +165,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           label: 'Reports',
           shortLabel: 'Reports',
           icon: BarChart3,
-          desc: 'Team telecalling & conversion reports'
+          desc: 'Team calling & conversion reports'
         },
         {
           id: 'leaderboard',
           label: 'Leaderboard',
           shortLabel: 'Ranks',
           icon: Trophy,
-          desc: 'Rep rankings & quotas'
+          desc: 'Live rep rankings from CRM activity'
         },
         {
           id: 'support',
@@ -187,7 +181,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           icon: LifeBuoy,
           badgeText: openTicketsCount > 0 ? `${openTicketsCount}` : null,
           badgeTone: openTicketsCount > 0 ? 'error' : undefined,
-          desc: 'Help & ticket escalations'
+          desc: 'Help & support tickets'
         }
       ]
     },
@@ -199,9 +193,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           label: 'Compliance',
           shortLabel: 'Trust',
           icon: ShieldCheck,
-          badgeText: 'Active',
-          badgeTone: 'success',
-          desc: 'Fatigue guard & DND quiet hours'
+          desc: 'Frequency caps & quiet hours rules'
         },
         {
           id: 'activity',
@@ -213,7 +205,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ]
     },
     {
-      title: 'Workspace Settings',
+      title: 'Administration',
       items: [
         {
           id: 'settings',
@@ -240,9 +232,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Main Material 3 Application Navigation Sidebar */}
       <aside
         id="app-sidebar"
-        role="navigation"
+        ref={mobileDrawerRef}
+        role={isOpenMobile ? 'dialog' : 'complementary'}
+        aria-modal={isOpenMobile ? 'true' : undefined}
         aria-label="Main CRM Navigation"
-        className={`fixed lg:static top-0 bottom-0 left-0 z-50 shrink-0 bg-[#FFFFFF] dark:bg-[#111514] text-[#0F172A] dark:text-[#F1F5F9] flex flex-col transition-all duration-200 ease-out ${
+        tabIndex={isOpenMobile ? -1 : undefined}
+        className={`fixed lg:static top-0 bottom-0 left-0 z-50 shrink-0 bg-[#FFFFFF] dark:bg-[#111514] text-[#0F172A] dark:text-[#F1F5F9] flex flex-col transition-all duration-200 ease-out outline-none ${
           isOpenMobile ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         } ${
           isCollapsed ? 'w-20' : 'w-64'
@@ -253,7 +248,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-center gap-3 min-w-0">
             {/* Primary DialPulse Emblem */}
             <div className="w-9 h-9 rounded-full bg-[#00695C] dark:bg-[#80D5C4] flex items-center justify-center text-white dark:text-[#003830] shadow-xs shrink-0">
-              <Phone className="w-4 h-4 text-current" />
+              <Phone className="w-4 h-4 text-current" aria-hidden="true" />
             </div>
 
             {!isCollapsed && (
@@ -267,7 +262,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </span>
                 </div>
                 <p className="text-[11px] text-[#475569] dark:text-[#94A3B8] truncate leading-tight">
-                  Telecalling &amp; WhatsApp
+                  Client Operations
                 </p>
               </div>
             )}
@@ -278,14 +273,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={onCloseMobile}
             aria-label="Close navigation sidebar"
-            className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full flex items-center justify-center text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F1F5F9] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] lg:hidden"
+            className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full flex items-center justify-center text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F1F5F9] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] lg:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
         {/* Collapsible Pillar Navigation Modules */}
-        <div className="flex-1 px-3 py-3 overflow-y-auto space-y-4">
+        <nav aria-label="Primary CRM Sections" className="flex-1 px-3 py-3 overflow-y-auto space-y-4">
           {sections.map((sec, secIdx) => (
             <div key={sec.title} className="space-y-1">
               {!isCollapsed ? (
@@ -293,11 +288,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span className="text-[10px] font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8]">
                     {sec.title}
                   </span>
-                  {sec.pillar && (
-                    <span className="text-[9px] font-mono text-[#94A3B8] dark:text-[#64748B]">
-                      {sec.pillar}
-                    </span>
-                  )}
                 </div>
               ) : (
                 secIdx > 0 && (
@@ -333,6 +323,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       )}
 
                       <Icon
+                        aria-hidden="true"
                         className={`w-4 h-4 shrink-0 transition-colors ${
                           isActive
                             ? 'text-[#00695C] dark:text-[#80D5C4]'
@@ -360,21 +351,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             </div>
           ))}
-        </div>
+        </nav>
 
         {/* Sidebar Footer with Collapse Rail Toggle (Desktop only) */}
         <div className="hidden lg:block p-3 border-t border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAF9] dark:bg-[#111514] shrink-0">
           <button
             type="button"
             onClick={() => setIsCollapsed(!isCollapsed)}
-            aria-label={isCollapsed ? 'Expand navigation sidebar' : 'Collapse navigation sidebar'}
-            className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-full text-xs font-medium text-[#475569] dark:text-[#94A3B8] hover:bg-[#E2E8F0] dark:hover:bg-[#1E293B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+            aria-label={isCollapsed ? 'Expand navigation sidebar' : undefined}
+            className="w-full min-h-[40px] flex items-center justify-center gap-2 py-2 px-3 rounded-full text-xs font-medium text-[#475569] dark:text-[#94A3B8] hover:bg-[#E2E8F0] dark:hover:bg-[#1E293B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
           >
             {isCollapsed ? (
-              <ChevronRight className="w-4 h-4" />
+              <ChevronRight className="w-4 h-4" aria-hidden="true" />
             ) : (
               <>
-                <ChevronLeft className="w-4 h-4" />
+                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
                 <span>Collapse Sidebar</span>
               </>
             )}

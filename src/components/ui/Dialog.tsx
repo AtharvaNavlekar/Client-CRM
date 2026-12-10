@@ -1,15 +1,17 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useId } from 'react';
 import { X } from 'lucide-react';
 import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
 
 export interface DialogProps {
   isOpen: boolean;
   onClose: () => void;
-  title: string;
+  title?: string;
   description?: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
   maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
+  closeOnBackdrop?: boolean;
+  initialFocusSelector?: string;
   className?: string;
 }
 
@@ -21,79 +23,80 @@ export const Dialog: React.FC<DialogProps> = ({
   children,
   footer,
   maxWidth = 'md',
+  closeOnBackdrop = true,
+  initialFocusSelector,
   className = ''
 }) => {
-  const modalRef = useRef<HTMLDivElement>(null);
-  useModalFocusTrap(modalRef, isOpen);
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) {
-        onClose();
-      }
-    };
-    if (isOpen) {
-      window.addEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = 'hidden';
-    }
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = 'unset';
-    };
-  }, [isOpen, onClose]);
+  const modalRef = useModalFocusTrap(isOpen, onClose, initialFocusSelector);
+  const titleId = useId();
+  const descriptionId = useId();
 
   if (!isOpen) return null;
 
-  const maxWidthClass = {
+  const widthClasses: Record<NonNullable<DialogProps['maxWidth']>, string> = {
     sm: 'max-w-sm',
     md: 'max-w-md',
     lg: 'max-w-lg',
     xl: 'max-w-xl',
     '2xl': 'max-w-2xl'
-  }[maxWidth];
+  };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-200"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="dialog-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 backdrop-blur-xs motion-safe:animate-in motion-safe:fade-in duration-150"
+      onMouseDown={(e) => {
+        if (closeOnBackdrop && e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
     >
       <div
         ref={modalRef}
-        className={`w-full ${maxWidthClass} bg-[#FFFFFF] dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#334155] rounded-[28px] shadow-2xl flex flex-col max-h-[90vh] overflow-hidden font-body ${className}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={title ? titleId : undefined}
+        aria-describedby={description ? descriptionId : undefined}
+        tabIndex={-1}
+        className={`relative w-full ${widthClasses[maxWidth]} bg-[#FFFFFF] dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#334155] rounded-[28px] shadow-2xl flex flex-col max-h-[90dvh] overflow-hidden font-body outline-none ${className}`}
       >
-        {/* Dialog Header */}
-        <div className="flex items-start justify-between px-6 py-4 border-b border-[#F1F5F4] dark:border-[#202726] shrink-0">
-          <div>
-            <h2
-              id="dialog-title"
-              className="text-lg font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9] tracking-tight"
+        {(title || description) && (
+          <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[#E2E8F0] dark:border-[#242C29] shrink-0">
+            <div className="space-y-1 min-w-0">
+              {title && (
+                <h2
+                  id={titleId}
+                  className="text-lg font-semibold font-heading text-[#0F172A] dark:text-[#F1F5F9] tracking-tight"
+                >
+                  {title}
+                </h2>
+              )}
+              {description && (
+                <p
+                  id={descriptionId}
+                  className="text-xs sm:text-sm text-[#475569] dark:text-[#94A3B8]"
+                >
+                  {description}
+                </p>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-w-[44px] min-h-[44px] -mr-2 -mt-1.5 rounded-full text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F4] dark:text-[#94A3B8] dark:hover:text-[#F1F5F9] dark:hover:bg-[#1F2423] flex items-center justify-center transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] dark:focus-visible:ring-[#80D5C4]"
+              aria-label="Close dialog"
             >
-              {title}
-            </h2>
-            {description && (
-              <p className="text-xs text-[#475569] dark:text-[#94A3B8] mt-0.5">
-                {description}
-              </p>
-            )}
+              <X className="w-5 h-5" aria-hidden="true" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close dialog"
-            className="w-8 h-8 rounded-full flex items-center justify-center text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F1F5F9] hover:bg-[#F1F5F4] dark:hover:bg-[#1F2423] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
-          >
-            <X className="w-4 h-4" />
-          </button>
+        )}
+
+        <div className="p-6 overflow-y-auto flex-1 text-sm text-[#0F172A] dark:text-[#F1F5F9]">
+          {children}
         </div>
 
-        {/* Dialog Body */}
-        <div className="px-6 py-4 overflow-y-auto flex-1">{children}</div>
-
-        {/* Dialog Footer */}
         {footer && (
-          <div className="px-6 py-3.5 border-t border-[#F1F5F4] dark:border-[#202726] bg-[#F8FAF9]/80 dark:bg-[#111514]/80 flex items-center justify-end gap-2.5 shrink-0">
+          <div className="px-6 py-4 bg-[#F8FAF9] dark:bg-[#111514] border-t border-[#E2E8F0] dark:border-[#242C29] flex flex-wrap items-center justify-end gap-2.5 shrink-0">
             {footer}
           </div>
         )}

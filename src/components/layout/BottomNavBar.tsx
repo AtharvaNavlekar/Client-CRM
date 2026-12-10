@@ -6,12 +6,13 @@ import {
   PhoneCall,
   MessageSquare
 } from 'lucide-react';
+import type { AppViewId } from '../../utils/navigation';
 
 export type BottomNavView = 'leads' | 'dashboard' | 'add' | 'calls' | 'whatsapp';
 
 interface BottomNavBarProps {
   currentView: string;
-  onViewChange: (view: string) => void;
+  onViewChange: (view: AppViewId) => void;
   onAddLead: () => void;
 }
 
@@ -25,7 +26,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'add', label: 'Add', icon: Plus, action: onAddLead },
     { id: 'calls', label: 'Calls', icon: PhoneCall },
-    { id: 'whatsapp', label: 'Chat', icon: MessageSquare }
+    { id: 'whatsapp', label: 'Messages', icon: MessageSquare }
   ];
 
   return (
@@ -48,10 +49,10 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
                 type="button"
                 onClick={item.action}
                 aria-label="Add new lead"
-                className="flex flex-col items-center justify-center min-w-[48px] min-h-[44px]"
+                className="flex flex-col items-center justify-center min-w-[48px] min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] rounded-xl"
               >
                 <div className="w-10 h-10 rounded-xl bg-[#00695C] dark:bg-[#80D5C4] text-white dark:text-[#003830] flex items-center justify-center shadow-sm hover:bg-[#005449] active:scale-95 transition-all">
-                  <Icon className="w-5 h-5 stroke-[2.5]" />
+                  <Icon className="w-5 h-5 stroke-[2.5]" aria-hidden="true" />
                 </div>
               </button>
             );
@@ -61,10 +62,10 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
             <button
               key={item.id}
               type="button"
-              onClick={() => (item.action ? item.action() : onViewChange(item.id))}
+              onClick={() => onViewChange(item.id as AppViewId)}
               aria-label={item.label}
               aria-current={isActive ? 'page' : undefined}
-              className="flex flex-col items-center justify-center min-w-[56px] min-h-[44px] px-2 py-1 group"
+              className="flex flex-col items-center justify-center min-w-[56px] min-h-[44px] px-2 py-1 group rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
             >
               <div
                 className={`w-11 h-6 rounded-lg flex items-center justify-center transition-all duration-150 ${
@@ -74,10 +75,11 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
                 }`}
               >
                 <Icon
+                  aria-hidden="true"
                   className={`w-4 h-4 transition-colors ${
                     isActive
                       ? 'text-[#00695C] dark:text-[#80D5C4]'
-                      : 'text-[#64748B] dark:text-[#94A3B8] group-hover:text-[#0F172A] dark:group-hover:text-[#F1F5F9]'
+                      : 'text-[#475569] dark:text-[#94A3B8] group-hover:text-[#0F172A] dark:group-hover:text-[#F1F5F9]'
                   }`}
                 />
               </div>
@@ -85,7 +87,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
                 className={`text-[10px] mt-0.5 leading-none transition-colors ${
                   isActive
                     ? 'font-semibold text-[#00695C] dark:text-[#80D5C4]'
-                    : 'font-medium text-[#64748B] dark:text-[#94A3B8]'
+                    : 'font-medium text-[#475569] dark:text-[#94A3B8]'
                 }`}
               >
                 {item.label}

@@ -164,7 +164,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
         {/* Modal Form */}
         <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1">
           {error && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 font-medium">
+            <div role="alert" aria-live="assertive" className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 font-medium">
               {error}
             </div>
           )}
@@ -172,7 +172,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             {/* Lead Name */}
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              <label htmlFor="input-lead-name" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                 Full Name *
               </label>
               <div className="relative">
@@ -191,11 +191,11 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
 
             {/* Phone Number */}
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              <label htmlFor="input-lead-phone" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                 Mobile Number *
               </label>
               <div className="relative">
-                <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
                 <input
                   id="input-lead-phone"
                   type="text"
@@ -212,7 +212,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             {/* Email Address */}
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              <label htmlFor="input-lead-email" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                 Email Address
               </label>
               <div className="relative">
@@ -301,7 +301,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             {/* Estimated Deal Value */}
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              <label htmlFor="input-lead-value" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                 Estimated Deal Value (₹)
               </label>
               <div className="relative">
@@ -348,7 +348,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 {customFields.map((field) => (
                   <div key={field.id}>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    <label htmlFor={`custom-field-${field.id}`} className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                       {field.name} {field.required ? '*' : ''}
                     </label>
                     {field.type === 'select' ? (
@@ -381,7 +381,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
 
           {/* Requirement Notes */}
           <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+            <label htmlFor="textarea-lead-notes" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
               Customer Notes / Requirement Summary
             </label>
             <div className="relative">

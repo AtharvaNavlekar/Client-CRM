@@ -1,29 +1,14 @@
 import { AccountSecurity } from './components/auth/AccountSecurity';
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { BottomNavBar } from './components/layout/BottomNavBar';
 import { LeadsListView } from './components/leads/LeadsListView';
-import { DashboardView } from './components/dashboard/DashboardView';
-import { LeaderboardView } from './components/leaderboard/LeaderboardView';
-import { GettingStartedView } from './components/home/GettingStartedView';
-import { ReportsView } from './components/reports/ReportsView';
-import { KanbanBoard } from './components/pipeline/KanbanBoard';
-import { AddLeadModal } from './components/pipeline/AddLeadModal';
-import { BulkImportModal } from './components/pipeline/BulkImportModal';
-import { LeadProfileView } from './components/leads/LeadProfileView';
-import { CallConsoleModal } from './components/calling/CallConsoleModal';
-import { CallsView } from './components/calling/CallsView';
-import { WhatsAppView } from './components/whatsapp/WhatsAppView';
-import { SupportView } from './components/support/SupportView';
-import { SettingsView } from './components/settings/SettingsView';
-import { TrustComplianceView } from './components/compliance/TrustComplianceView';
-import { ActivityLogsView } from './components/audit/ActivityLogsView';
-import { LoanProductsView } from './components/loanProducts/LoanProductsView';
 import { LoginModal } from './components/auth/LoginModal';
-import { Plus, AlertCircle, X } from 'lucide-react';
-import { Lead, Call, Message, LeadStage, CustomField, PipelineStageConfig } from './types';
-import { useAuth, AuthProvider, AuthContext } from './context/AuthContext';
+import { LoadingState } from './components/ui/LoadingState';
+import { AlertCircle, X, ShieldAlert, Compass } from 'lucide-react';
+import { Lead, Call, Message, CustomField, PipelineStageConfig } from './types';
+import { useAuth, usePolicy, AuthProvider, AuthContext } from './context/AuthContext';
 import { ThemeProvider, ThemeContext } from './context/ThemeContext';
 import { api, setAppSecurityLocked } from './services/api';
 import { useIsDesktop } from './utils/useBreakpoint';
@@ -34,6 +19,66 @@ import {
   AutomationWarningBanner
 } from './components/common/SecurityDeterrenceComponents';
 import { ImpersonationBanner } from './components/common/ImpersonationBanner';
+import {
+  AppViewId,
+  resolveRouteFromPath,
+  pushRoutePath,
+  getDocumentTitleForView,
+  canAccessView
+} from './utils/navigation';
+
+// Route-level code splitting for secondary CRM modules (DP-UX-008)
+const DashboardView = lazy(() =>
+  import('./components/dashboard/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const LeaderboardView = lazy(() =>
+  import('./components/leaderboard/LeaderboardView').then((m) => ({ default: m.LeaderboardView }))
+);
+const GettingStartedView = lazy(() =>
+  import('./components/home/GettingStartedView').then((m) => ({ default: m.GettingStartedView }))
+);
+const ReportsView = lazy(() =>
+  import('./components/reports/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const KanbanBoard = lazy(() =>
+  import('./components/pipeline/KanbanBoard').then((m) => ({ default: m.KanbanBoard }))
+);
+const CallsView = lazy(() =>
+  import('./components/calling/CallsView').then((m) => ({ default: m.CallsView }))
+);
+const WhatsAppView = lazy(() =>
+  import('./components/whatsapp/WhatsAppView').then((m) => ({ default: m.WhatsAppView }))
+);
+const SupportView = lazy(() =>
+  import('./components/support/SupportView').then((m) => ({ default: m.SupportView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const TrustComplianceView = lazy(() =>
+  import('./components/compliance/TrustComplianceView').then((m) => ({ default: m.TrustComplianceView }))
+);
+const ActivityLogsView = lazy(() =>
+  import('./components/audit/ActivityLogsView').then((m) => ({ default: m.ActivityLogsView }))
+);
+const LoanProductsView = lazy(() =>
+  import('./components/loanProducts/LoanProductsView').then((m) => ({ default: m.LoanProductsView }))
+);
+const PlatformDashboardView = lazy(() =>
+  import('./components/platform/PlatformDashboardView').then((m) => ({ default: m.PlatformDashboardView }))
+);
+const LeadProfileView = lazy(() =>
+  import('./components/leads/LeadProfileView').then((m) => ({ default: m.LeadProfileView }))
+);
+const AddLeadModal = lazy(() =>
+  import('./components/pipeline/AddLeadModal').then((m) => ({ default: m.AddLeadModal }))
+);
+const BulkImportModal = lazy(() =>
+  import('./components/pipeline/BulkImportModal').then((m) => ({ default: m.BulkImportModal }))
+);
+const CallConsoleModal = lazy(() =>
+  import('./components/calling/CallConsoleModal').then((m) => ({ default: m.CallConsoleModal }))
+);
 
 // ============================================================================
 // SECURITY & UX DETERRENCE FEATURE FLAGS
@@ -43,9 +88,13 @@ export const ENABLE_AUTOMATION_DETECTION = true;
 
 const AppContent: React.FC<{ key?: string }> = () => {
   const { currentUser, users, isLoading, logout, securityContext } = useAuth();
+  const { can } = usePolicy();
+
+  const defaultView: AppViewId =
+    securityContext?.isPlatformStaff && !securityContext?.impersonating ? 'platform' : 'leads';
 
   // Feature 1 & 2 Security Deterrence Hooks
-  const { isSecurityLocked, lockState } = useDevToolsDeterrence(ENABLE_DEVTOOLS_DETERRENCE, {
+  const { isSecurityLocked } = useDevToolsDeterrence(ENABLE_DEVTOOLS_DETERRENCE, {
     consecutiveSamplesRequired: 3,
     consecutiveClearRequired: 3,
     sampleIntervalMs: 450,
@@ -87,8 +136,69 @@ const AppContent: React.FC<{ key?: string }> = () => {
     }
   }, [isSecurityLocked]);
 
-  // Navigation state: defaults to 'leads'
-  const [currentView, setCurrentView] = useState<string>('leads');
+  // URL-synchronized navigation state (History API)
+  const initialRoute = resolveRouteFromPath(
+    typeof window !== 'undefined' ? window.location.pathname : '/',
+    defaultView
+  );
+  const [currentView, setCurrentView] = useState<AppViewId>(initialRoute.view ?? defaultView);
+  const [isNotFoundRoute, setIsNotFoundRoute] = useState<boolean>(initialRoute.isNotFound);
+  const [unknownPath, setUnknownPath] = useState<string>(initialRoute.isNotFound ? initialRoute.path : '');
+  const [routeAnnouncement, setRouteAnnouncement] = useState<string>('');
+
+  // Navigation helper syncing React state + browser History API
+  const navigateToView = useCallback(
+    (view: AppViewId, options?: { replace?: boolean }) => {
+      if (isSecurityLocked) return;
+      setSelectedLeadForDetail(null);
+      setIsNotFoundRoute(false);
+      setUnknownPath('');
+      setCurrentView(view);
+      pushRoutePath(view, Boolean(options?.replace));
+    },
+    [isSecurityLocked]
+  );
+
+  // Synchronize root URL & browser Back/Forward (popstate)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const resolved = resolveRouteFromPath(window.location.pathname, defaultView);
+    if (resolved.isRoot && currentUser) {
+      pushRoutePath(defaultView, true);
+      setCurrentView(defaultView);
+      setIsNotFoundRoute(false);
+    } else if (resolved.isNotFound) {
+      setIsNotFoundRoute(true);
+      setUnknownPath(resolved.path);
+    } else if (resolved.view) {
+      setCurrentView(resolved.view);
+      setIsNotFoundRoute(false);
+    }
+
+    const handlePopState = () => {
+      const next = resolveRouteFromPath(window.location.pathname, defaultView);
+      setSelectedLeadForDetail(null);
+      if (next.isNotFound) {
+        setIsNotFoundRoute(true);
+        setUnknownPath(next.path);
+      } else if (next.view) {
+        setIsNotFoundRoute(false);
+        setUnknownPath('');
+        setCurrentView(next.view);
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [defaultView, currentUser]);
+
+  // Update document <title> & polite screen-reader route announcement
+  useEffect(() => {
+    if (!currentUser) return;
+    const nextTitle = getDocumentTitleForView(isNotFoundRoute ? null : currentView, isNotFoundRoute);
+    document.title = nextTitle;
+    setRouteAnnouncement(`Navigated to ${nextTitle.replace(' · DialPulse Client CRM', '')}`);
+  }, [currentView, isNotFoundRoute, currentUser]);
 
   // Real CRM State from backend APIs
   const [leads, setLeads] = useState<Lead[]>([]);
@@ -96,13 +206,33 @@ const AppContent: React.FC<{ key?: string }> = () => {
   const [messages, setMessages] = useState<Message[]>([]);
   const [pipelineStages, setPipelineStages] = useState<PipelineStageConfig[]>([]);
   const [customFields, setCustomFields] = useState<CustomField[]>([]);
+  const [openTicketsCount, setOpenTicketsCount] = useState<number>(0);
   const [isLoadingData, setIsLoadingData] = useState<boolean>(true);
   const [dataError, setDataError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Global Search state
+  // Global Search & Lead Filter state (debounced for smooth rendering)
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState<string>('');
+  const [leadStageFilter, setLeadStageFilter] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  const handleGlobalSearchChange = useCallback(
+    (query: string) => {
+      setSearchQuery(query);
+      if (query.trim().length > 0 && currentView !== 'leads') {
+        navigateToView('leads');
+      }
+    },
+    [currentView, navigateToView]
+  );
 
   // Modals state
   const [isAddLeadOpen, setIsAddLeadOpen] = useState(false);
@@ -140,11 +270,12 @@ const AppContent: React.FC<{ key?: string }> = () => {
     setIsLoadingData(true);
     setDataError(null);
     try {
-      const [fetchedLeads, fetchedCalls, fetchedMessages, fetchedSettings] = await Promise.all([
+      const [fetchedLeads, fetchedCalls, fetchedMessages, fetchedSettings, fetchedTickets] = await Promise.all([
         api.getLeads().catch(() => []),
         api.getCalls().catch(() => []),
         api.getMessages().catch(() => []),
-        api.getSettings().catch(() => null)
+        api.getSettings().catch(() => null),
+        api.getTickets().catch(() => [])
       ]);
       if (!mounted.current) return;
       setLeads(fetchedLeads);
@@ -152,9 +283,15 @@ const AppContent: React.FC<{ key?: string }> = () => {
       setMessages(fetchedMessages || []);
       if (fetchedSettings?.pipelineStages) setPipelineStages(fetchedSettings.pipelineStages);
       if (fetchedSettings?.customFields) setCustomFields(fetchedSettings.customFields);
+      if (Array.isArray(fetchedTickets)) {
+        const activeTickets = fetchedTickets.filter(
+          (t: any) => t.status !== 'Resolved' && t.status !== 'Closed'
+        ).length;
+        setOpenTicketsCount(activeTickets);
+      }
     } catch (err: any) {
       console.error('Failed to load CRM data:', err);
-      setDataError(err?.message || 'Failed to fetch CRM records from database');
+      setDataError(err?.message || 'Unable to load workspace records. Please try again.');
     } finally {
       setIsLoadingData(false);
       setIsRefreshing(false);
@@ -214,15 +351,15 @@ const AppContent: React.FC<{ key?: string }> = () => {
         syncLeadState(previous);
       }
       if (err?.status === 409 || err?.code === 'CONCURRENCY_CONFLICT') {
-        setActionError('Lead was modified in another session. Refreshing latest record...');
+        setActionError('This lead was updated in another session. Refreshing the latest record.');
         loadCrmData();
       } else {
-        setActionError(err?.message || 'Failed to persist lead update.');
+        setActionError(err?.message || 'Could not save lead changes. Please try again.');
       }
     }
   };
 
-  // Handler: Bulk update leads (truthful server-side execution — no silent optimistic lie)
+  // Handler: Bulk update leads (truthful server-side execution)
   const handleBulkUpdate = async (leadIds: string[], updates: Partial<Lead>) => {
     if (isSecurityLocked) return;
     setActionError(null);
@@ -232,32 +369,31 @@ const AppContent: React.FC<{ key?: string }> = () => {
         assignedRepId: updates.assignedRepId
       });
       if (result?.jobId) {
-        // Refresh once background worker settles if available
         setTimeout(() => loadCrmData(), 1500);
       } else {
         await loadCrmData();
       }
     } catch (err: any) {
       console.error('Failed to persist bulk update:', err);
-      setActionError(err?.message || 'Bulk update could not be queued.');
+      setActionError(err?.message || 'Bulk update could not be completed. Please try again.');
       throw err;
     }
   };
 
-  // Handler: Start Call simulation
+  // Handler: Start Call Logger
   const handleStartCall = (lead: Lead) => {
     if (isSecurityLocked) return;
     setActiveCallingLead(lead);
   };
 
-  // Handler: Open WhatsApp Chat
+  // Handler: Open Messages
   const handleOpenWhatsApp = (lead: Lead) => {
     if (isSecurityLocked) return;
     setActiveChatLeadId(lead.id);
-    setCurrentView('whatsapp');
+    navigateToView('whatsapp');
   };
 
-  // Handler: Select Lead for Detail Inspection Modal
+  // Handler: Select Lead for Detail Inspection
   const handleSelectLeadForDetail = (lead: Lead) => {
     if (isSecurityLocked) return;
     setSelectedLeadForDetail(lead);
@@ -271,10 +407,10 @@ const AppContent: React.FC<{ key?: string }> = () => {
   if (isLoading) {
     return (
       <div className="flex h-[100dvh] w-full items-center justify-center bg-slate-50 dark:bg-slate-950 font-sans text-slate-900 dark:text-slate-100 px-4">
-        <div className="flex flex-col items-center space-y-4">
-          <div className="w-10 h-10 border-4 border-[#2E6E5C] border-t-transparent rounded-full animate-spin" />
-          <p className="text-xs font-semibold tracking-wide uppercase text-slate-500 dark:text-slate-400">
-            Initializing DialPulse Security Context...
+        <div role="status" aria-live="polite" className="flex flex-col items-center space-y-4">
+          <div className="w-10 h-10 border-4 border-[#00695C] border-t-transparent rounded-full motion-safe:animate-spin" aria-hidden="true" />
+          <p className="text-xs font-semibold tracking-wide uppercase text-[#475569] dark:text-[#94A3B8]">
+            Loading your workspace...
           </p>
         </div>
       </div>
@@ -297,16 +433,37 @@ const AppContent: React.FC<{ key?: string }> = () => {
     );
   }
 
-  if (securityContext?.mfaSetupOnly) return <div className="min-h-[100dvh] p-6 bg-slate-50 dark:bg-slate-950"><DevToolsWarningOverlay isOpen={isSecurityLocked} /><h1 className="text-xl font-semibold mb-4">Authenticator setup required</h1><AccountSecurity key={currentUser.id} setupOnly /><button className="mt-4 underline" onClick={() => void logout()}>Sign out</button></div>;
+  if (securityContext?.mfaSetupOnly) {
+    return (
+      <div className="min-h-[100dvh] p-6 bg-slate-50 dark:bg-slate-950">
+        <DevToolsWarningOverlay isOpen={isSecurityLocked} />
+        <h1 className="text-xl font-semibold mb-4">Authenticator setup required</h1>
+        <AccountSecurity key={currentUser.id} setupOnly />
+        <button type="button" className="mt-4 underline" onClick={() => void logout()}>
+          Sign out
+        </button>
+      </div>
+    );
+  }
+
+  const hasAccessToCurrentView = canAccessView(currentView, securityContext, can);
 
   return (
     <div
       className="flex h-[100dvh] w-full overflow-hidden bg-[#F8FAF9] dark:bg-[#111514] font-body text-[#0F172A] dark:text-[#F1F5F9] antialiased selection:bg-[#00695C] selection:text-white relative"
     >
+      {/* WCAG 2.4.1 Skip Navigation Link */}
+      <a href="#main-content" className="skip-to-main">
+        Skip to main content
+      </a>
+
+      {/* Polite Screen-Reader Route Announcement */}
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {routeAnnouncement}
+      </div>
+
       {/* DevTools Deterrence Full-Screen Opaque Security Lock Screen */}
-      <DevToolsWarningOverlay
-        isOpen={isSecurityLocked}
-      />
+      <DevToolsWarningOverlay isOpen={isSecurityLocked} />
 
       {/* Main CRM Application Content: Inert and obscured when SECURITY_LOCKED */}
       <div
@@ -314,300 +471,412 @@ const AppContent: React.FC<{ key?: string }> = () => {
         inert={isSecurityLocked ? true : undefined}
         aria-hidden={isSecurityLocked ? true : undefined}
       >
-        {/* Icon-only Collapsible Left Sidebar */}
+        {/* Collapsible Left Sidebar */}
         <Sidebar
-          currentView={currentView}
-          onViewChange={(view) => {
-            if (!isSecurityLocked) {
-              setSelectedLeadForDetail(null);
-              setCurrentView(view);
-            }
-          }}
+          currentView={isNotFoundRoute ? '' : currentView}
+          onViewChange={(view) => navigateToView(view)}
           isOpenMobile={isMobileSidebarOpen}
           onCloseMobile={() => setIsMobileSidebarOpen(false)}
           callbacksDueCount={callbacksDueCount}
-          openTicketsCount={1}
+          openTicketsCount={openTicketsCount}
           leadsCount={leads.length}
         />
 
-      {/* Main Content Viewport */}
-      <div className="flex flex-col flex-1 h-full min-w-0 overflow-hidden">
-        {/* Client-Side Automation Heuristic Warning Banner */}
-        <AutomationWarningBanner
-          isVisible={isAutomatedBrowser}
-          onDismiss={dismissAutomationWarning}
-          reasons={detectionReasons}
-        />
+        {/* Main Content Viewport */}
+        <div className="flex flex-col flex-1 h-full min-w-0 overflow-hidden">
+          {/* Client-Side Automation Heuristic Warning Banner */}
+          <AutomationWarningBanner
+            isVisible={isAutomatedBrowser}
+            onDismiss={dismissAutomationWarning}
+            reasons={detectionReasons}
+          />
 
-        {/* Fixed Top Bar */}
-        <TopBar
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-          onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
-          onOpenAddLead={() => setIsAddLeadOpen(true)}
-          onOpenBulkImport={() => setIsBulkImportOpen(true)}
-          onQuickCall={() => {
-            if (leads.length > 0) handleStartCall(leads[0]);
-          }}
-          onRefreshData={handleRefreshAll}
-          isRefreshing={isRefreshing}
-        />
+          {/* Fixed Top Bar */}
+          <TopBar
+            searchQuery={searchQuery}
+            onSearchChange={handleGlobalSearchChange}
+            onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
+            onOpenAddLead={() => setIsAddLeadOpen(true)}
+            onOpenBulkImport={() => setIsBulkImportOpen(true)}
+            onQuickCall={() => {
+              if (leads.length > 0) handleStartCall(leads[0]);
+            }}
+            onRefreshData={handleRefreshAll}
+            isRefreshing={isRefreshing}
+          />
 
-        <AccountSecurity key={currentUser.id} />
-        <ImpersonationBanner />
+          <AccountSecurity key={currentUser.id} />
+          <ImpersonationBanner />
 
-        {actionError && (
-          <div className="mx-3 sm:mx-6 mt-2 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span className="truncate font-medium">{actionError}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActionError(null)}
-              aria-label="Dismiss error"
-              className="p-1 rounded hover:bg-rose-100 dark:hover:bg-rose-900 shrink-0"
+          {actionError && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              className="mx-3 sm:mx-6 mt-2 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-2 shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 text-rose-700 dark:text-rose-300 shrink-0" aria-hidden="true" />
+                <span className="truncate font-medium">{actionError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActionError(null)}
+                aria-label="Dismiss error message"
+                className="p-1.5 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-900 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
 
-        {/* View Router */}
-        <main className="flex-1 min-h-0 overflow-hidden relative flex flex-col">
-          {selectedLeadForDetail ? (
-            <LeadProfileView
-              leadId={selectedLeadForDetail.id}
-              initialLead={selectedLeadForDetail}
+          {/* View Router */}
+          <main
+            id="main-content"
+            tabIndex={-1}
+            className="flex-1 min-h-0 overflow-hidden relative flex flex-col focus:outline-none"
+          >
+            {selectedLeadForDetail ? (
+              <Suspense
+                fallback={
+                  <div className="flex-1 flex items-center justify-center p-6">
+                    <LoadingState label="Loading lead details..." />
+                  </div>
+                }
+              >
+                <LeadProfileView
+                  leadId={selectedLeadForDetail.id}
+                  initialLead={selectedLeadForDetail}
+                  users={users}
+                  pipelineStages={pipelineStages}
+                  customFields={customFields}
+                  onBack={() => setSelectedLeadForDetail(null)}
+                  onStartCall={handleStartCall}
+                  onOpenWhatsApp={handleOpenWhatsApp}
+                  onUpdateLead={syncLeadState}
+                />
+              </Suspense>
+            ) : isNotFoundRoute ? (
+              <div className="flex-1 flex items-center justify-center p-6">
+                <div className="max-w-md w-full bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#334155] rounded-2xl p-6 text-center space-y-4">
+                  <div className="w-12 h-12 rounded-2xl bg-[#CCE8E1] dark:bg-[#004F46] text-[#00695C] dark:text-[#80D5C4] flex items-center justify-center mx-auto">
+                    <Compass className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <h1 className="text-lg font-bold text-[#0F172A] dark:text-[#F1F5F9]">
+                    Page not found
+                  </h1>
+                  <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
+                    The requested path <code className="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">{unknownPath}</code> does not match an active workspace view.
+                  </p>
+                  <div className="flex items-center justify-center gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => navigateToView(defaultView)}
+                      className="min-h-[44px] px-5 py-2 rounded-full bg-[#00695C] hover:bg-[#005449] text-white text-xs font-semibold transition-colors"
+                    >
+                      Go to Workspace Home
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : !hasAccessToCurrentView ? (
+              <div className="flex-1 flex items-center justify-center p-6">
+                <div className="max-w-md w-full bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#334155] rounded-2xl p-6 text-center space-y-4">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 flex items-center justify-center mx-auto">
+                    <ShieldAlert className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <h1 className="text-lg font-bold text-[#0F172A] dark:text-[#F1F5F9]">
+                    Access restricted
+                  </h1>
+                  <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
+                    Your current role does not have permission to open this workspace section. Contact your administrator if you need access.
+                  </p>
+                  <div className="flex items-center justify-center gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => navigateToView(defaultView)}
+                      className="min-h-[44px] px-5 py-2 rounded-full bg-[#00695C] hover:bg-[#005449] text-white text-xs font-semibold transition-colors"
+                    >
+                      Return to Leads
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <Suspense
+                fallback={
+                  <div className="flex-1 flex items-center justify-center p-6">
+                    <LoadingState label="Loading workspace view..." />
+                  </div>
+                }
+              >
+                {/* SCREEN 1: Leads List View (eager primary view) */}
+                {currentView === 'leads' && (
+                  <LeadsListView
+                    leads={leads}
+                    users={users}
+                    pipelineStages={pipelineStages}
+                    initialStageFilter={leadStageFilter}
+                    externalSearchQuery={debouncedSearchQuery}
+                    isLoading={isLoadingData}
+                    isRefreshing={isRefreshing}
+                    error={dataError}
+                    onRefresh={handleRefreshAll}
+                    onUpdateLead={handleUpdateLead}
+                    onBulkUpdate={handleBulkUpdate}
+                    onInitiateCall={handleStartCall}
+                    onOpenChat={handleOpenWhatsApp}
+                    onSelectLead={handleSelectLeadForDetail}
+                    onOpenAddLead={() => setIsAddLeadOpen(true)}
+                    onOpenImport={() => setIsBulkImportOpen(true)}
+                  />
+                )}
+
+                {/* SCREEN 2: Dashboard */}
+                {currentView === 'dashboard' && (
+                  <DashboardView
+                    leads={leads}
+                    calls={calls}
+                    messages={messages}
+                    isLoading={isLoadingData}
+                    isRefreshing={isRefreshing}
+                    error={dataError}
+                    onRefresh={handleRefreshAll}
+                    onNavigateToLeadsFilter={(filterName) => {
+                      setLeadStageFilter(filterName === 'All' ? 'all' : filterName);
+                      navigateToView('leads');
+                    }}
+                    onNavigateToStage={(stage) => {
+                      setLeadStageFilter(stage);
+                      navigateToView('leads');
+                    }}
+                    onNavigateToCalls={() => navigateToView('calls')}
+                    onNavigateToMessages={() => navigateToView('whatsapp')}
+                    onNavigateToCompliance={() => navigateToView('compliance')}
+                    onOpenAddLead={() => setIsAddLeadOpen(true)}
+                    onSelectLead={handleSelectLeadForDetail}
+                    onStartCall={handleStartCall}
+                  />
+                )}
+
+                {/* SCREEN 3: Leaderboard (Live Data) */}
+                {currentView === 'leaderboard' && (
+                  <LeaderboardView
+                    users={users}
+                    leads={leads}
+                    calls={calls}
+                    messages={messages}
+                  />
+                )}
+
+                {/* SCREEN 4: Getting Started */}
+                {currentView === 'home' && (
+                  <GettingStartedView
+                    onNavigateToLeads={() => navigateToView('leads')}
+                    onNavigateToDashboard={() => navigateToView('dashboard')}
+                    onNavigateToLeaderboard={() => navigateToView('leaderboard')}
+                    onNavigateToSettings={() => navigateToView('settings')}
+                    onNavigateToSupport={() => navigateToView('support')}
+                    onNavigateToLoanProducts={() => navigateToView('loan-products')}
+                    onNavigateToCompliance={() => navigateToView('compliance')}
+                    onOpenBulkImport={() => setIsBulkImportOpen(true)}
+                    leadsCount={leads.length}
+                    callsCount={calls.length}
+                    customFields={customFields}
+                    pipelineStages={pipelineStages}
+                    canImportLeads={can('leads:import') || can('REASSIGN')}
+                    canManageSettings={can('MANAGE_POLICY') || can('MANAGE_USERS')}
+                    canViewLoanProducts={true}
+                  />
+                )}
+
+                {/* Supplementary CRM Views */}
+                {currentView === 'pipeline' && (
+                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                    <KanbanBoard
+                      leads={leads}
+                      users={users}
+                      pipelineStages={pipelineStages}
+                      onUpdateStage={(leadId, stage) => {
+                        const target = leads.find((l) => l.id === leadId);
+                        if (!target) return;
+                        handleUpdateLead({ ...target, stage });
+                      }}
+                      onSelectLead={(lead) => setSelectedLeadForDetail(lead)}
+                      onOpenDetail={(lead) => setSelectedLeadForDetail(lead)}
+                      onStartCall={handleStartCall}
+                      onOpenWhatsApp={handleOpenWhatsApp}
+                      onAssignRep={(leadId, repId) => {
+                        const target = leads.find((l) => l.id === leadId);
+                        const rep = users.find((u) => u.id === repId);
+                        if (target && rep) {
+                          handleUpdateLead({ ...target, assignedRepId: rep.id, assignedRepName: rep.name });
+                        }
+                      }}
+                      onOpenAddLead={() => setIsAddLeadOpen(true)}
+                      onOpenBulkImport={() => setIsBulkImportOpen(true)}
+                      onBulkUpdate={(ids, updates) => handleBulkUpdate(ids, updates)}
+                    />
+                  </div>
+                )}
+
+                {currentView === 'calls' && (
+                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                    <CallsView
+                      calls={calls}
+                      leads={leads}
+                      users={users}
+                      onStartCall={handleStartCall}
+                      onOpenWhatsApp={handleOpenWhatsApp}
+                      onOpenDetail={(lead) => setSelectedLeadForDetail(lead)}
+                    />
+                  </div>
+                )}
+
+                {currentView === 'whatsapp' && (
+                  <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                    <WhatsAppView
+                      leads={leads}
+                      selectedLeadId={activeChatLeadId}
+                      onSelectLead={setActiveChatLeadId}
+                      onStartCall={handleStartCall}
+                      onOpenDetail={(lead) => setSelectedLeadForDetail(lead)}
+                    />
+                  </div>
+                )}
+
+                {currentView === 'support' && (
+                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                    <SupportView
+                      leads={leads}
+                      users={users}
+                      onOpenTicketsCountChange={setOpenTicketsCount}
+                    />
+                  </div>
+                )}
+
+                {currentView === 'compliance' && (
+                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                    <TrustComplianceView
+                      leads={leads}
+                      calls={calls}
+                      canManageRules={can('compliance:manage') || can('MANAGE_COMPLIANCE_RULES')}
+                    />
+                  </div>
+                )}
+
+                {currentView === 'activity' && (
+                  <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                    <ActivityLogsView />
+                  </div>
+                )}
+
+                {currentView === 'settings' && (
+                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                    <SettingsView onDataReset={handleRefreshAll} onSettingsUpdated={loadSettings} />
+                  </div>
+                )}
+
+                {currentView === 'reports' && (
+                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                    <ReportsView />
+                  </div>
+                )}
+
+                {currentView === 'loan-products' && (
+                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                    <LoanProductsView />
+                  </div>
+                )}
+
+                {currentView === 'platform' && (
+                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                    <PlatformDashboardView />
+                  </div>
+                )}
+              </Suspense>
+            )}
+          </main>
+
+          {/* Mobile & Tablet Bottom Navigation Bar */}
+          {!isDesktop && (
+            <BottomNavBar
+              currentView={isNotFoundRoute ? '' : currentView}
+              onViewChange={(view) => navigateToView(view)}
+              onAddLead={() => setIsAddLeadOpen(true)}
+            />
+          )}
+        </div>
+
+        {/* Modals (lazy-loaded on first open) */}
+        <Suspense fallback={null}>
+          {isAddLeadOpen && (
+            <AddLeadModal
+              isOpen={isAddLeadOpen}
+              onClose={() => setIsAddLeadOpen(false)}
+              onSubmit={async (leadPayload) => {
+                const created = await api.createLead(leadPayload);
+                setLeads((prev) => [created, ...prev]);
+              }}
               users={users}
               pipelineStages={pipelineStages}
               customFields={customFields}
-              onBack={() => setSelectedLeadForDetail(null)}
-              onStartCall={handleStartCall}
-              onOpenWhatsApp={handleOpenWhatsApp}
-              onUpdateLead={syncLeadState}
             />
-          ) : (
-            <>
-              {/* SCREEN 1: Leads List View */}
-          {currentView === 'leads' && (
-            <LeadsListView
-              leads={leads}
+          )}
+
+          {isBulkImportOpen && (
+            <BulkImportModal
+              isOpen={isBulkImportOpen}
+              onClose={() => setIsBulkImportOpen(false)}
+              onImportComplete={() => {
+                loadCrmData();
+              }}
               users={users}
-              pipelineStages={pipelineStages}
-              isLoading={isLoadingData}
-              isRefreshing={isRefreshing}
-              error={dataError}
-              onRefresh={handleRefreshAll}
-              onUpdateLead={handleUpdateLead}
-              onBulkUpdate={handleBulkUpdate}
-              onInitiateCall={handleStartCall}
-              onOpenChat={handleOpenWhatsApp}
-              onSelectLead={handleSelectLeadForDetail}
-              onOpenAddLead={() => setIsAddLeadOpen(true)}
-              onOpenImport={() => setIsBulkImportOpen(true)}
             />
           )}
 
-          {/* SCREEN 2: Dashboard (Home/Reporting View) */}
-          {currentView === 'dashboard' && (
-            <DashboardView
-              leads={leads}
-              calls={calls}
-              messages={messages}
-              isLoading={isLoadingData}
-              isRefreshing={isRefreshing}
-              error={dataError}
-              onRefresh={handleRefreshAll}
-              onNavigateToLeadsFilter={(filterName) => {
-                setCurrentView('leads');
+          {activeCallingLead && (
+            <CallConsoleModal
+              isOpen={Boolean(activeCallingLead)}
+              lead={activeCallingLead}
+              currentUser={currentUser}
+              onClose={() => setActiveCallingLead(null)}
+              onCallLogged={async (callData) => {
+                const saved = await api.logCall({
+                  leadId: callData.leadId,
+                  duration: callData.duration,
+                  outcome: callData.outcome,
+                  notes: callData.notes,
+                  callbackReminder: callData.callbackReminder
+                });
+                const persistedCall = saved.call || (saved as unknown as Call);
+                if (persistedCall && persistedCall.id) {
+                  setCalls((prev) => [persistedCall, ...prev]);
+                }
+                if (saved.lead) {
+                  syncLeadState(saved.lead);
+                }
               }}
-              onNavigateToStage={(stage) => {
-                setCurrentView('leads');
-              }}
-              onNavigateToCalls={() => {
-                setCurrentView('calls');
-              }}
-              onOpenAddLead={() => setIsAddLeadOpen(true)}
-              onSelectLead={handleSelectLeadForDetail}
-              onStartCall={handleStartCall}
             />
           )}
-
-          {/* SCREEN 3: Leaderboard */}
-          {currentView === 'leaderboard' && <LeaderboardView />}
-
-          {/* SCREEN 4: Home / Getting Started */}
-          {currentView === 'home' && (
-            <GettingStartedView
-              onNavigateToLeads={() => setCurrentView('leads')}
-              onNavigateToDashboard={() => setCurrentView('dashboard')}
-              onNavigateToLeaderboard={() => setCurrentView('leaderboard')}
-            />
-          )}
-
-          {/* Supplementary CRM Views */}
-          {currentView === 'pipeline' && (
-            <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
-              <KanbanBoard
-                leads={leads}
-                users={users}
-                pipelineStages={pipelineStages}
-                onUpdateStage={(leadId, stage) => {
-                  const target = leads.find((l) => l.id === leadId);
-                  if (!target) return;
-                  handleUpdateLead({ ...target, stage });
-                }}
-                onSelectLead={(lead) => setSelectedLeadForDetail(lead)}
-                onOpenDetail={(lead) => setSelectedLeadForDetail(lead)}
-                onStartCall={handleStartCall}
-                onOpenWhatsApp={handleOpenWhatsApp}
-                onAssignRep={(leadId, repId) => {
-                  const target = leads.find((l) => l.id === leadId);
-                  const rep = users.find((u) => u.id === repId);
-                  if (target && rep) {
-                    handleUpdateLead({ ...target, assignedRepId: rep.id, assignedRepName: rep.name });
-                  }
-                }}
-                onOpenAddLead={() => setIsAddLeadOpen(true)}
-                onOpenBulkImport={() => setIsBulkImportOpen(true)}
-                onBulkUpdate={(ids, updates) => handleBulkUpdate(ids, updates)}
-              />
-            </div>
-          )}
-
-          {currentView === 'calls' && (
-            <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
-              <CallsView
-                calls={calls}
-                leads={leads}
-                users={users}
-                onStartCall={handleStartCall}
-                onOpenWhatsApp={handleOpenWhatsApp}
-                onOpenDetail={(lead) => setSelectedLeadForDetail(lead)}
-              />
-            </div>
-          )}
-
-          {currentView === 'whatsapp' && (
-            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-              <WhatsAppView
-                leads={leads}
-                selectedLeadId={activeChatLeadId}
-                onSelectLead={setActiveChatLeadId}
-                onStartCall={handleStartCall}
-                onOpenDetail={(lead) => setSelectedLeadForDetail(lead)}
-              />
-            </div>
-          )}
-
-          {currentView === 'support' && (
-            <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
-              <SupportView leads={leads} users={users} />
-            </div>
-          )}
-
-          {currentView === 'compliance' && (
-            <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
-              <TrustComplianceView />
-            </div>
-          )}
-
-          {currentView === 'activity' && (
-            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-              <ActivityLogsView />
-            </div>
-          )}
-
-          {currentView === 'settings' && (
-            <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
-              <SettingsView onDataReset={handleRefreshAll} onSettingsUpdated={loadSettings} />
-            </div>
-          )}
-
-          {currentView === 'reports' && (
-            <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
-              <ReportsView />
-            </div>
-          )}
-
-          {currentView === 'loan-products' && (
-            <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
-              <LoanProductsView />
-            </div>
-          )}
-            </>
-          )}
-        </main>
-
-        {/* Mobile & Tablet Bottom Navigation Bar */}
-        {!isDesktop && (
-          <BottomNavBar
-            currentView={currentView}
-            onViewChange={(view) => {
-              setSelectedLeadForDetail(null);
-              setCurrentView(view);
-            }}
-            onAddLead={() => setIsAddLeadOpen(true)}
-          />
-        )}
-      </div>
-
-      {/* Modals */}
-      <AddLeadModal
-        isOpen={isAddLeadOpen}
-        onClose={() => setIsAddLeadOpen(false)}
-        onSubmit={async (leadPayload) => {
-          const created = await api.createLead(leadPayload);
-          setLeads((prev) => [created, ...prev]);
-        }}
-        users={users}
-        pipelineStages={pipelineStages}
-        customFields={customFields}
-      />
-
-      <BulkImportModal
-        isOpen={isBulkImportOpen}
-        onClose={() => setIsBulkImportOpen(false)}
-        onImportComplete={() => {
-          loadCrmData();
-        }}
-        users={users}
-      />
-
-      <CallConsoleModal
-        isOpen={Boolean(activeCallingLead)}
-        lead={activeCallingLead}
-        currentUser={currentUser}
-        onClose={() => setActiveCallingLead(null)}
-        onCallLogged={async (callData) => {
-          const saved = await api.logCall({
-            leadId: callData.leadId,
-            duration: callData.duration,
-            outcome: callData.outcome,
-            notes: callData.notes,
-            callbackReminder: callData.callbackReminder
-          });
-          const persistedCall = saved.call || (saved as unknown as Call);
-          if (persistedCall && persistedCall.id) {
-            setCalls((prev) => [persistedCall, ...prev]);
-          }
-          if (saved.lead) {
-            syncLeadState(saved.lead);
-          }
-        }}
-      />
-
+        </Suspense>
       </div>
     </div>
   );
 };
 
-// Remount every workspace on authenticated identity/session changes. Old
-// tenant data and pending component state cannot render in the new workspace.
+// Remount every workspace on authenticated identity, tenant, or impersonation changes.
+// Old tenant data and pending component state cannot render in the new workspace.
 const SessionWorkspace: React.FC = () => {
   const { currentUser, securityContext } = useAuth();
-  const key = currentUser ? JSON.stringify([currentUser.id, securityContext?.sessionId ?? '', !!securityContext?.mfaSetupOnly]) : 'anonymous';
+  const key = currentUser
+    ? JSON.stringify([
+        currentUser.id,
+        securityContext?.sessionId ?? '',
+        securityContext?.tenantId ?? '',
+        !!securityContext?.impersonating,
+        !!securityContext?.mfaSetupOnly
+      ])
+    : 'anonymous';
   return <AppContent key={key} />;
 };
 

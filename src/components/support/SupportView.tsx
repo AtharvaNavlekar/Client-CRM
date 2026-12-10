@@ -18,13 +18,19 @@ import {
 import { Ticket, TicketStatus, TicketPriority, Lead, User as UserType } from '../../types';
 import { api } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { Dialog } from '../ui/Dialog';
 
 interface SupportViewProps {
   leads: Lead[];
   users: UserType[];
+  onOpenTicketsCountChange?: (count: number) => void;
 }
 
-export const SupportView: React.FC<SupportViewProps> = ({ leads, users }) => {
+export const SupportView: React.FC<SupportViewProps> = ({
+  leads,
+  users,
+  onOpenTicketsCountChange
+}) => {
   const { currentUser } = useAuth();
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
@@ -63,6 +69,13 @@ export const SupportView: React.FC<SupportViewProps> = ({ leads, users }) => {
   useEffect(() => {
     fetchTickets();
   }, []);
+
+  useEffect(() => {
+    if (onOpenTicketsCountChange) {
+      const openCount = tickets.filter((t) => t.status !== 'Resolved').length;
+      onOpenTicketsCountChange(openCount);
+    }
+  }, [tickets, onOpenTicketsCountChange]);
 
   // Format SLA countdown
   const getSlaInfo = (slaDueTime: string, status: TicketStatus) => {
@@ -181,10 +194,10 @@ export const SupportView: React.FC<SupportViewProps> = ({ leads, users }) => {
         {/* Ticket List (Left 5 cols) */}
         <div className={`${mobileShowDetail ? 'hidden lg:flex' : 'flex'} lg:col-span-5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex-col overflow-hidden min-h-0`}>
           <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/70 dark:bg-slate-800/60 shrink-0">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               Tickets ({tickets.length})
             </span>
-            <span className="text-[11px] text-teal-600 dark:text-teal-400 font-semibold">
+            <span className="text-[11px] text-[#00695C] dark:text-[#80D5C4] font-semibold">
               4h SLA Target
             </span>
           </div>
@@ -217,8 +230,8 @@ export const SupportView: React.FC<SupportViewProps> = ({ leads, users }) => {
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
-                    <span className="font-mono text-slate-400">#{t.id}</span>
+                  <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                    <span className="font-mono text-slate-600 dark:text-slate-300">#{t.id}</span>
                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border flex items-center space-x-1 ${sla.badgeClass}`}>
                       <Clock className="w-3 h-3 inline" />
                       <span>{sla.text}</span>
@@ -258,7 +271,7 @@ export const SupportView: React.FC<SupportViewProps> = ({ leads, users }) => {
                     <ChevronLeft className="w-4 h-4" />
                   </button>
                   <div className="min-w-0">
-                    <span className="text-[11px] font-mono text-slate-400 uppercase">#{selectedTicket.id}</span>
+                    <span className="text-[11px] font-mono text-slate-600 dark:text-slate-300 uppercase">#{selectedTicket.id}</span>
                     <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5 break-words">
                       {selectedTicket.subject}
                     </h3>
@@ -278,7 +291,7 @@ export const SupportView: React.FC<SupportViewProps> = ({ leads, users }) => {
                 />
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
                 <span className={`px-2 py-0.5 rounded-md border font-semibold ${getSlaInfo(selectedTicket.slaDueTime, selectedTicket.status).badgeClass}`}>
                   SLA Target: {new Date(selectedTicket.slaDueTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} ({getSlaInfo(selectedTicket.slaDueTime, selectedTicket.status).text})
                 </span>
@@ -287,7 +300,7 @@ export const SupportView: React.FC<SupportViewProps> = ({ leads, users }) => {
                 {selectedTicket.leadName && (
                   <>
                     <span>•</span>
-                    <span>Linked: <strong className="text-teal-600">{selectedTicket.leadName}</strong></span>
+                    <span>Linked: <strong className="text-[#00695C] dark:text-[#80D5C4]">{selectedTicket.leadName}</strong></span>
                   </>
                 )}
               </div>
@@ -300,9 +313,9 @@ export const SupportView: React.FC<SupportViewProps> = ({ leads, users }) => {
                   key={r.id}
                   className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 text-xs"
                 >
-                  <div className="flex items-center justify-between text-slate-500 mb-1">
+                  <div className="flex items-center justify-between text-slate-600 dark:text-slate-300 mb-1">
                     <span className="font-bold text-slate-900 dark:text-slate-100">
-                      {r.sender} <span className="font-normal text-[11px] text-slate-400">({r.senderRole})</span>
+                      {r.sender} <span className="font-normal text-[11px] text-slate-600 dark:text-slate-300">({r.senderRole})</span>
                     </span>
                     <span className="text-[10px]">
                       {new Date(r.timestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
@@ -349,103 +362,101 @@ export const SupportView: React.FC<SupportViewProps> = ({ leads, users }) => {
         )}
       </div>
 
-      {/* New Ticket Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white dark:bg-slate-900 w-full max-w-md max-h-[90dvh] rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden">
-            <div className="px-4 sm:px-5 py-3.5 bg-[#1E293B] text-white flex items-center justify-between shrink-0">
-              <h3 className="text-sm font-bold">Create Escalation / Support Ticket</h3>
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(false)}
-                aria-label="Close modal"
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
-              >
-                <X className="w-4 h-4" />
-              </button>
+      {/* New Ticket Dialog */}
+      <Dialog
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title="Create support ticket"
+        description="Log a support issue or deal escalation for your tenant team."
+        size="md"
+      >
+        <form onSubmit={handleCreateTicket} className="space-y-3.5">
+          <div>
+            <label
+              htmlFor="ticket-subject-input"
+              className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+            >
+              Ticket Subject *
+            </label>
+            <input
+              id="ticket-subject-input"
+              type="text"
+              required
+              placeholder="e.g. Document sanction letter delay for client"
+              value={newSubject}
+              onChange={(e) => setNewSubject(e.target.value)}
+              className="w-full min-h-[44px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-[#64748B] dark:border-slate-600 rounded-xl text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C]"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Priority
+              </label>
+              <MaterialDropdown
+                value={newPriority}
+                onChange={(val) => setNewPriority(val as TicketPriority)}
+                variant="form"
+                options={[
+                  { value: 'High', label: 'High (Urgent Deals)' },
+                  { value: 'Medium', label: 'Medium' },
+                  { value: 'Low', label: 'Low' }
+                ]}
+              />
             </div>
 
-            <form onSubmit={handleCreateTicket} className="p-4 sm:p-5 space-y-3.5 overflow-y-auto flex-1">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Ticket Subject *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Document sanction letter delay for client"
-                  value={newSubject}
-                  onChange={(e) => setNewSubject(e.target.value)}
-                  className="w-full min-h-[44px] px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C]"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Priority
-                  </label>
-                  <MaterialDropdown
-                    value={newPriority}
-                    onChange={(val) => setNewPriority(val as TicketPriority)}
-                    variant="form"
-                    options={[
-                      { value: 'High', label: 'High (Urgent Deals)' },
-                      { value: 'Medium', label: 'Medium' },
-                      { value: 'Low', label: 'Low' },
-                    ]}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Link to Lead (Optional)
-                  </label>
-                  <MaterialDropdown
-                    value={newLeadId}
-                    onChange={(val) => setNewLeadId(val)}
-                    variant="form"
-                    options={[
-                      { value: '', label: 'None (General Issue)' },
-                      ...leads.map((l) => ({ value: l.id, label: l.name })),
-                    ]}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Initial Message / Incident Description
-                </label>
-                <textarea
-                  rows={3}
-                  placeholder="Describe the issue or client query that requires attention..."
-                  value={newInitialMsg}
-                  onChange={(e) => setNewInitialMsg(e.target.value)}
-                  className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C]"
-                />
-              </div>
-
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end space-x-2">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="min-h-[44px] px-4 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold bg-[#00695C] text-white hover:bg-[#255b4c]"
-                >
-                  {isSubmitting ? 'Opening Ticket...' : 'Create Ticket (4h SLA)'}
-                </button>
-              </div>
-            </form>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Link to Lead (Optional)
+              </label>
+              <MaterialDropdown
+                value={newLeadId}
+                onChange={(val) => setNewLeadId(val)}
+                variant="form"
+                options={[
+                  { value: '', label: 'None (General Issue)' },
+                  ...leads.map((l) => ({ value: l.id, label: l.name }))
+                ]}
+              />
+            </div>
           </div>
-        </div>
-      )}
+
+          <div>
+            <label
+              htmlFor="ticket-message-input"
+              className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+            >
+              Initial Message / Incident Description
+            </label>
+            <textarea
+              id="ticket-message-input"
+              rows={3}
+              placeholder="Describe the issue or client query that requires attention..."
+              value={newInitialMsg}
+              onChange={(e) => setNewInitialMsg(e.target.value)}
+              className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-[#64748B] dark:border-slate-600 rounded-xl text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C]"
+            />
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end space-x-2">
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(false)}
+              className="min-h-[44px] px-4 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold bg-[#00695C] text-white hover:bg-[#005248] disabled:opacity-50"
+            >
+              {isSubmitting ? 'Creating ticket...' : 'Create ticket'}
+            </button>
+          </div>
+        </form>
+      </Dialog>
     </div>
   );
 };

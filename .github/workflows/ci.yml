@@ -171,6 +171,12 @@ jobs:
           APP_PID="$(cat /tmp/ci-core-app.pid)"
           kill -0 "$APP_PID"
 
+      - name: Run browser UX, axe-core WCAG 2.2 AA and 10-viewport responsive acceptance suite
+        run: |
+          bun run test:browser:ux
+          APP_PID="$(cat /tmp/ci-core-app.pid)"
+          kill -0 "$APP_PID"
+
       - name: Verify BullMQ worker fails closed when Redis is unavailable
         run: |
           set +e

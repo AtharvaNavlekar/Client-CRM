@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { MaterialDropdown } from '../common/MaterialDropdown';
+import { api } from '../../services/api';
 import {
   ShieldCheck,
   PhoneCall,
@@ -8,22 +9,14 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  ExternalLink,
   Plus,
-  Trash2,
-  Upload,
   ArrowRight,
   TrendingUp,
   Download,
-  Info,
-  Building2,
   Phone,
   MessageSquare,
   Mail,
-  FileSpreadsheet,
   Check,
-  XCircle,
-  HelpCircle,
   Eye,
   Lock
 } from 'lucide-react';
@@ -33,38 +26,47 @@ import {
   ContactFrequencyRules,
   ChannelRoutingRule,
   ComplianceWatchCategory,
-  CallingNumberVerification
+  Lead,
+  Call
 } from '../../types';
 import {
   DEFAULT_CALLER_IDENTITY,
   DEFAULT_CALL_REASONS,
   DEFAULT_FREQUENCY_RULES,
   DEFAULT_CHANNEL_ROUTING_RULES,
-  DEFAULT_COMPLIANCE_WATCH,
-  VERIFIED_CALL_STATS
+  DEFAULT_COMPLIANCE_WATCH
 } from '../../constants/compliance';
 import { LeadPreferencePortalModal } from './LeadPreferencePortalModal';
 
 interface TrustComplianceViewProps {
+  leads?: Lead[];
+  calls?: Call[];
+  canManageRules?: boolean;
   onOpenPortalForSampleLead?: () => void;
 }
 
-export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
-  const [activeTab, setActiveTab] = useState<'verified_id' | 'frequency_rules' | 'preferences' | 'orchestration' | 'compliance_watch'>('verified_id');
+export const TrustComplianceView: React.FC<TrustComplianceViewProps> = ({
+  leads = [],
+  calls = [],
+  canManageRules = true
+}) => {
+  const [activeTab, setActiveTab] = useState<'verified_id' | 'frequency_rules' | 'preferences' | 'orchestration' | 'compliance_watch'>('frequency_rules');
 
-  // Module 1 State: Identity & Calling Numbers
+  // Module 1 State: Identity & Calling Numbers (reference configuration; external carrier attestation not connected)
   const [callerIdentity, setCallerIdentity] = useState<CallerIdentityConfig>(DEFAULT_CALLER_IDENTITY);
   const [callReasons, setCallReasons] = useState<CallReasonTag[]>(DEFAULT_CALL_REASONS);
   const [isAddingReason, setIsAddingReason] = useState(false);
   const [newReasonName, setNewReasonName] = useState('');
   const [newReasonCategory, setNewReasonCategory] = useState<CallReasonTag['category']>('Loan Follow-up');
   const [newReasonStage, setNewReasonStage] = useState('Follow-up');
-  const [newReasonCampaign, setNewReasonCampaign] = useState('General Campaign');
+  const [newReasonCampaign] = useState('General Campaign');
   const [newReasonIsHighScrutiny, setNewReasonIsHighScrutiny] = useState(false);
 
-  // Module 2 State: Frequency Rules
+  // Module 2 State: Live Backend Frequency Rules
   const [frequencyRules, setFrequencyRules] = useState<ContactFrequencyRules>(DEFAULT_FREQUENCY_RULES);
-  const [rulesFeedback, setRulesFeedback] = useState('');
+  const [rulesLoading, setRulesLoading] = useState(true);
+  const [rulesSaving, setRulesSaving] = useState(false);
+  const [rulesFeedback, setRulesFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
 
   // Module 4 State: Channel Routing
   const [routingRules, setRoutingRules] = useState<ChannelRoutingRule[]>(DEFAULT_CHANNEL_ROUTING_RULES);
@@ -73,22 +75,77 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
   const [newRoutePrimary, setNewRoutePrimary] = useState<'WhatsApp' | 'Call' | 'SMS'>('WhatsApp');
   const [newRouteWaitHours, setNewRouteWaitHours] = useState(24);
   const [newRouteFallback, setNewRouteFallback] = useState<'Call' | 'WhatsApp' | 'SMS' | 'None'>('Call');
-  const [newRouteCondition, setNewRouteCondition] = useState<ChannelRoutingRule['triggerCondition']>('No response');
+  const [newRouteCondition] = useState<ChannelRoutingRule['triggerCondition']>('No response');
 
   // Module 5 State: Compliance Watch
-  const [complianceWatchList, setComplianceWatchList] = useState<ComplianceWatchCategory[]>(DEFAULT_COMPLIANCE_WATCH);
-  const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
-  const [auditExportStatus, setAuditExportStatus] = useState<'idle' | 'generating' | 'ready'>('idle');
+  const [complianceWatchList] = useState<ComplianceWatchCategory[]>(DEFAULT_COMPLIANCE_WATCH);
+  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
 
-  // Lead Portal Tester Modal
+  // Lead Portal Preview Modal
   const [isPortalModalOpen, setIsPortalModalOpen] = useState(false);
   const [portalFeedback, setPortalFeedback] = useState('');
 
-  // Calculate current quiet hours active/inactive
+  useEffect(() => {
+    let cancelled = false;
+    setRulesLoading(true);
+    api
+      .getComplianceRules()
+      .then((rules) => {
+        if (!cancelled && rules) setFrequencyRules(rules);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRulesFeedback({
+            tone: 'error',
+            message: 'Unable to load saved workspace compliance rules. Showing defaults.'
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRulesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Compute live metrics from workspace leads and calls
+  const liveComplianceStats = useMemo(() => {
+    const capped = leads.filter((l) => l.fatigueStatus === 'capped').length;
+    const nearCap = leads.filter((l) => l.fatigueStatus === 'near_cap').length;
+    const whatsappOnly = leads.filter((l) => l.preferences?.preferredChannel === 'WhatsApp').length;
+    const paused30Days = leads.filter((l) => l.preferences?.isPaused30Days).length;
+    const optedOut = leads.filter((l) => l.preferences?.isOptedOut).length;
+    const connectedCalls = calls.filter(
+      (c) => ['Connected', 'Interested', 'Converted', 'Follow-up'].includes(c.outcome) || (c.duration || 0) >= 30
+    ).length;
+    const answerRatePct = calls.length > 0 ? Math.round((connectedCalls / calls.length) * 100) : null;
+    return {
+      capped,
+      nearCap,
+      whatsappOnly,
+      paused30Days,
+      optedOut,
+      totalCalls: calls.length,
+      answerRatePct
+    };
+  }, [leads, calls]);
+
+  // Calculate quiet hours based on configured rules
   const now = new Date();
-  const currentHour = now.getHours();
-  // Quiet hours: 19:00 (7 PM) to 09:00 (9 AM)
-  const isCurrentlyQuietHours = currentHour >= 19 || currentHour < 9;
+  const currentMinutes = now.getHours() * 60 + now.getMinutes();
+  const parseTimeMinutes = (hhmm: string, fallback: number) => {
+    const parts = (hhmm || '').split(':').map(Number);
+    if (parts.length !== 2 || Number.isNaN(parts[0]) || Number.isNaN(parts[1])) return fallback;
+    return parts[0] * 60 + parts[1];
+  };
+  const quietStartMins = parseTimeMinutes(frequencyRules.quietHoursStart, 19 * 60);
+  const quietEndMins = parseTimeMinutes(frequencyRules.quietHoursEnd, 9 * 60);
+  const isCurrentlyQuietHours =
+    frequencyRules.quietHoursEnabled &&
+    (quietStartMins > quietEndMins
+      ? currentMinutes >= quietStartMins || currentMinutes < quietEndMins
+      : currentMinutes >= quietStartMins && currentMinutes < quietEndMins);
 
   const handleAddCallReason = (e: React.FormEvent) => {
     e.preventDefault();
@@ -111,10 +168,27 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
     setIsAddingReason(false);
   };
 
-  const handleSaveFrequencyRules = (e: React.FormEvent) => {
+  const handleSaveFrequencyRules = async (e: React.FormEvent) => {
     e.preventDefault();
-    setRulesFeedback('Contact frequency rules & fatigue caps saved successfully!');
-    setTimeout(() => setRulesFeedback(''), 3000);
+    setRulesSaving(true);
+    setRulesFeedback(null);
+    try {
+      const res = await api.updateComplianceRules(frequencyRules);
+      if (res?.rules) {
+        setFrequencyRules(res.rules);
+      }
+      setRulesFeedback({
+        tone: 'success',
+        message: 'Contact frequency rules and quiet-hours settings saved to workspace policy.'
+      });
+    } catch (err: any) {
+      setRulesFeedback({
+        tone: 'error',
+        message: err?.message || 'Unable to save compliance rules. Administrator permission may be required.'
+      });
+    } finally {
+      setRulesSaving(false);
+    }
   };
 
   const handleAddRoutingRule = (e: React.FormEvent) => {
@@ -135,15 +209,36 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
   };
 
   const handleToggleRoute = (id: string) => {
-    setRoutingRules(routingRules.map(r => r.id === id ? { ...r, active: !r.active } : r));
+    setRoutingRules(routingRules.map((r) => (r.id === id ? { ...r, active: !r.active } : r)));
   };
 
   const handleTriggerAuditExport = () => {
-    setIsAuditModalOpen(true);
-    setAuditExportStatus('generating');
-    setTimeout(() => {
-      setAuditExportStatus('ready');
-    }, 1400);
+    const snapshot = {
+      exportedAt: new Date().toISOString(),
+      workspacePolicy: frequencyRules,
+      leadComplianceSummary: {
+        totalLeads: leads.length,
+        cappedLeads: liveComplianceStats.capped,
+        nearCapLeads: liveComplianceStats.nearCap,
+        whatsappOnlyLeads: liveComplianceStats.whatsappOnly,
+        paused30DayLeads: liveComplianceStats.paused30Days,
+        optedOutLeads: liveComplianceStats.optedOut
+      },
+      callSummary: {
+        totalLoggedCalls: liveComplianceStats.totalCalls,
+        connectedRatePercent: liveComplianceStats.answerRatePct
+      },
+      carrierIntegrationStatus: 'not_connected'
+    };
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dialpulse-compliance-snapshot-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setExportFeedback('Exported live workspace compliance policy snapshot (JSON).');
+    window.setTimeout(() => setExportFeedback(null), 4000);
   };
 
   return (
@@ -187,96 +282,140 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
         </div>
       </div>
 
-      {/* Lift Highlight Callout Banner (Twilio research: 62% vs 20% answer rate) */}
+      {exportFeedback && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="px-4 py-2.5 rounded-xl bg-[#D1FAE5] dark:bg-[#065F46] text-[#064E3B] dark:text-[#D1FAE5] text-xs font-medium"
+        >
+          {exportFeedback}
+        </div>
+      )}
+
+      {portalFeedback && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="px-4 py-2.5 rounded-xl bg-[#E0F2FE] dark:bg-[#082F49] text-[#0C4A6E] dark:text-[#E0F2FE] text-xs font-medium"
+        >
+          {portalFeedback}
+        </div>
+      )}
+
+      {/* Live Compliance Summary Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4 tabular-nums">
-        <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-700 text-white shadow-xs">
-          <div className="flex items-center justify-between text-xs font-medium text-emerald-100">
-            <span>Verified Caller ID Answer Rate</span>
-            <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded-full font-bold">Research Proven</span>
+        <div className="p-4 rounded-2xl bg-gradient-to-br from-[#00695C] to-[#004D40] text-white shadow-xs">
+          <div className="flex items-center justify-between text-xs font-medium text-[#CCE8E1]">
+            <span>Workspace Call Connect Rate</span>
+            <span className="text-[10px] bg-white/15 px-2 py-0.5 rounded-full font-semibold">Live CRM</span>
           </div>
           <div className="mt-2 flex items-baseline space-x-2">
-            <span className="text-3xl font-extrabold">{VERIFIED_CALL_STATS.verifiedAnswerRate}%</span>
-            <span className="text-xs text-emerald-200 font-semibold">vs 20.8% unverified</span>
-          </div>
-          <p className="text-[11px] text-emerald-100 mt-1">
-            Triples pick-up rates when registered company name and logo display before answer.
-          </p>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
-            <span>Fatigue Blocks Today</span>
-            <AlertTriangle className="w-4 h-4 text-amber-500" />
-          </div>
-          <div className="mt-2 flex items-baseline space-x-2">
-            <span className="text-3xl font-extrabold text-slate-900 dark:text-white">
-              {VERIFIED_CALL_STATS.blockedAttemptsToday}
+            <span className="text-3xl font-extrabold">
+              {liveComplianceStats.answerRatePct !== null ? `${liveComplianceStats.answerRatePct}%` : '—'}
             </span>
-            <span className="text-xs text-amber-600 dark:text-amber-400 font-semibold">auto-blocked</span>
+            <span className="text-xs text-[#CCE8E1] font-medium">
+              {liveComplianceStats.totalCalls} logged call{liveComplianceStats.totalCalls === 1 ? '' : 's'}
+            </span>
           </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            Prevented rep calls to leads at or exceeding the 3-attempt/7-day cap.
+          <p className="text-[11px] text-[#CCE8E1] mt-1">
+            Calculated directly from workspace call records. External carrier CNAM attestation is not connected.
           </p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
-            <span>Leads at Fatigue Risk</span>
-            <Clock className="w-4 h-4 text-rose-500" />
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#CBD5E1] dark:border-slate-800 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-600 dark:text-slate-300">
+            <span>Leads Capped (Fatigue Guard)</span>
+            <AlertTriangle className="w-4 h-4 text-[#B45309] dark:text-[#FCD34D]" aria-hidden="true" />
           </div>
           <div className="mt-2 flex items-baseline space-x-2">
             <span className="text-3xl font-extrabold text-slate-900 dark:text-white">
-              {VERIFIED_CALL_STATS.leadsNearCapCount + VERIFIED_CALL_STATS.leadsAtCapCount}
+              {liveComplianceStats.capped}
             </span>
-            <span className="text-xs text-rose-600 dark:text-rose-400 font-semibold">
-              ({VERIFIED_CALL_STATS.leadsAtCapCount} capped)
-            </span>
+            <span className="text-xs text-[#B45309] dark:text-[#FCD34D] font-semibold">at contact limit</span>
           </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            Warning pills surfaced at point of dial to protect relationship health.
+          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1">
+            Enforced against workspace rule: max {frequencyRules.callCapMaxAttempts} calls per {frequencyRules.callCapDays} days.
           </p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
-            <span>Quiet Hours Dialing</span>
-            <span className={`w-2.5 h-2.5 rounded-full ${isCurrentlyQuietHours ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}`} />
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#CBD5E1] dark:border-slate-800 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-600 dark:text-slate-300">
+            <span>Leads Near Cap / Opted Out</span>
+            <Clock className="w-4 h-4 text-[#BA1A1A] dark:text-[#FFB4AB]" aria-hidden="true" />
+          </div>
+          <div className="mt-2 flex items-baseline space-x-2">
+            <span className="text-3xl font-extrabold text-slate-900 dark:text-white">
+              {liveComplianceStats.nearCap}
+            </span>
+            <span className="text-xs text-[#BA1A1A] dark:text-[#FFB4AB] font-semibold">
+              ({liveComplianceStats.optedOut} opted out)
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1">
+            Computed from active leads and preference statuses in this workspace.
+          </p>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#CBD5E1] dark:border-slate-800 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-600 dark:text-slate-300">
+            <span>Quiet Hours Status</span>
+            <span
+              className={`w-2.5 h-2.5 rounded-full ${
+                !frequencyRules.quietHoursEnabled
+                  ? 'bg-slate-400'
+                  : isCurrentlyQuietHours
+                  ? 'bg-[#B45309]'
+                  : 'bg-[#047857]'
+              }`}
+              aria-hidden="true"
+            />
           </div>
           <div className="mt-2 flex items-baseline space-x-2">
             <span className="text-xl font-extrabold text-slate-900 dark:text-white">
-              {isCurrentlyQuietHours ? 'Quiet Hours Active' : 'Day Window Active'}
+              {!frequencyRules.quietHoursEnabled
+                ? 'Disabled'
+                : isCurrentlyQuietHours
+                ? 'Quiet Hours Active'
+                : 'Calling Window Open'}
             </span>
           </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            {isCurrentlyQuietHours
-              ? 'Calls restricted until 09:00 AM IST (local comfort window).'
-              : 'Outbound calling allowed (09:00 AM – 07:00 PM IST).'}
+          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1">
+            {frequencyRules.quietHoursEnabled
+              ? `Configured quiet window: ${frequencyRules.quietHoursStart} – ${frequencyRules.quietHoursEnd} (${frequencyRules.enforceTimezone}).`
+              : 'Enable quiet hours in Contact Rules to enforce time-window blocks.'}
           </p>
         </div>
       </div>
 
       {/* Tabs Navigation Bar */}
-      <div className="flex border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar gap-2">
+      <div
+        role="tablist"
+        aria-label="Trust and Compliance modules"
+        className="flex border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar gap-2"
+      >
         {[
-          { id: 'verified_id', label: '1. Verified Caller ID & Setup', icon: PhoneCall },
-          { id: 'frequency_rules', label: '2. Contact Rules & Fatigue Caps', icon: Sliders },
-          { id: 'preferences', label: '3. Consumer Preference Center', icon: ShieldCheck },
-          { id: 'orchestration', label: '4. Channel Orchestration', icon: GitFork },
-          { id: 'compliance_watch', label: '5. Compliance Watch & Risk', icon: AlertTriangle }
+          { id: 'frequency_rules', label: '1. Contact Rules & Quiet Hours', icon: Sliders },
+          { id: 'preferences', label: '2. Preference Center Summary', icon: ShieldCheck },
+          { id: 'verified_id', label: '3. Caller Identity (Reference)', icon: PhoneCall },
+          { id: 'orchestration', label: '4. Channel Playbooks', icon: GitFork },
+          { id: 'compliance_watch', label: '5. Risk Reference', icon: AlertTriangle }
         ].map((t) => {
           const Icon = t.icon;
           const isActive = activeTab === t.id;
           return (
             <button
               key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
               onClick={() => setActiveTab(t.id as any)}
               className={`min-h-[44px] pb-3 px-3.5 sm:px-4 text-xs font-bold flex items-center space-x-2 border-b-2 whitespace-nowrap shrink-0 transition-colors ${
                 isActive
-                  ? 'border-[#00695C] text-[#00695C] dark:text-emerald-400'
-                  : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  ? 'border-[#00695C] text-[#00695C] dark:text-[#80D5C4]'
+                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              <Icon className="w-4 h-4 shrink-0" />
+              <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>{t.label}</span>
             </button>
           );
@@ -304,10 +443,11 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                <label htmlFor="compliance-legal-name" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
                   Legal Business Name (from MCA / GSTIN)
                 </label>
                 <input
+                  id="compliance-legal-name"
                   type="text"
                   value={callerIdentity.legalBusinessName}
                   onChange={(e) => setCallerIdentity({ ...callerIdentity, legalBusinessName: e.target.value })}
@@ -316,10 +456,11 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                <label htmlFor="compliance-display-name" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
                   Caller ID Display Name (shown on consumer phones)
                 </label>
                 <input
+                  id="compliance-display-name"
                   type="text"
                   value={callerIdentity.displayName}
                   onChange={(e) => setCallerIdentity({ ...callerIdentity, displayName: e.target.value })}
@@ -328,10 +469,11 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                <label htmlFor="compliance-reg-number" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
                   Corporate CIN / Registration Number
                 </label>
                 <input
+                  id="compliance-reg-number"
                   type="text"
                   value={callerIdentity.registrationNumber}
                   onChange={(e) => setCallerIdentity({ ...callerIdentity, registrationNumber: e.target.value })}
@@ -340,10 +482,11 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                <label htmlFor="compliance-website" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
                   Corporate Website Domain
                 </label>
                 <input
+                  id="compliance-website"
                   type="text"
                   value={callerIdentity.businessWebsite}
                   onChange={(e) => setCallerIdentity({ ...callerIdentity, businessWebsite: e.target.value })}
@@ -371,15 +514,8 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
               </div>
 
               <div className="flex items-center space-x-2">
-                <button
-                  type="button"
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100"
-                >
-                  Replace Logo
-                </button>
-                <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center space-x-1">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>CNAM Registered</span>
+                <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-[#FEF3C7] text-[#78350F] dark:bg-[#451A03] dark:text-[#FEF3C7]">
+                  Carrier CNAM not connected
                 </span>
               </div>
             </div>
@@ -622,8 +758,16 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
               </div>
 
               {rulesFeedback && (
-                <div className="text-xs font-semibold px-3 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300">
-                  {rulesFeedback}
+                <div
+                  role={rulesFeedback.tone === 'error' ? 'alert' : 'status'}
+                  aria-live="polite"
+                  className={`text-xs font-semibold px-3 py-1.5 rounded-lg ${
+                    rulesFeedback.tone === 'error'
+                      ? 'bg-[#FFDAD6] text-[#410002]'
+                      : 'bg-[#D1FAE5] dark:bg-[#065F46] text-[#064E3B] dark:text-[#D1FAE5]'
+                  }`}
+                >
+                  {rulesFeedback.message}
                 </div>
               )}
             </div>
@@ -645,6 +789,7 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
                       type="number"
                       min="1"
                       max="10"
+                      aria-label="Maximum outbound voice call attempts per lead"
                       value={frequencyRules.callCapMaxAttempts}
                       onChange={(e) => setFrequencyRules({ ...frequencyRules, callCapMaxAttempts: Number(e.target.value) })}
                       className="w-16 text-xs p-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-center"
@@ -657,6 +802,7 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
                       type="number"
                       min="1"
                       max="60"
+                      aria-label="Rolling window in days for voice call cap"
                       value={frequencyRules.callCapDays}
                       onChange={(e) => setFrequencyRules({ ...frequencyRules, callCapDays: Number(e.target.value) })}
                       className="w-16 text-xs p-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-center"
@@ -684,6 +830,7 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
                       type="number"
                       min="1"
                       max="10"
+                      aria-label="Maximum WhatsApp outreach attempts per lead"
                       value={frequencyRules.whatsAppCapMaxAttempts}
                       onChange={(e) => setFrequencyRules({ ...frequencyRules, whatsAppCapMaxAttempts: Number(e.target.value) })}
                       className="w-16 text-xs p-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-center"
@@ -696,6 +843,7 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
                       type="number"
                       min="1"
                       max="60"
+                      aria-label="Rolling window in days for WhatsApp cap"
                       value={frequencyRules.whatsAppCapDays}
                       onChange={(e) => setFrequencyRules({ ...frequencyRules, whatsAppCapDays: Number(e.target.value) })}
                       className="w-16 text-xs p-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-center"
@@ -723,6 +871,7 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
                       type="number"
                       min="1"
                       max="10"
+                      aria-label="Maximum SMS nudge attempts per lead"
                       value={frequencyRules.smsCapMaxAttempts}
                       onChange={(e) => setFrequencyRules({ ...frequencyRules, smsCapMaxAttempts: Number(e.target.value) })}
                       className="w-16 text-xs p-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-center"
@@ -735,6 +884,7 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
                       type="number"
                       min="1"
                       max="60"
+                      aria-label="Rolling window in days for SMS cap"
                       value={frequencyRules.smsCapDays}
                       onChange={(e) => setFrequencyRules({ ...frequencyRules, smsCapDays: Number(e.target.value) })}
                       className="w-16 text-xs p-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-center"
@@ -760,6 +910,7 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
                 <label className="relative inline-flex items-center cursor-pointer">
                   <input
                     type="checkbox"
+                    aria-label="Enable quiet hours enforcement"
                     checked={frequencyRules.quietHoursEnabled}
                     onChange={(e) => setFrequencyRules({ ...frequencyRules, quietHoursEnabled: e.target.checked })}
                     className="sr-only peer"
@@ -772,6 +923,7 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
                 <span>Block all automated and manual outbound contact before</span>
                 <input
                   type="time"
+                  aria-label="Quiet hours morning end time"
                   value={frequencyRules.quietHoursEnd}
                   onChange={(e) => setFrequencyRules({ ...frequencyRules, quietHoursEnd: e.target.value })}
                   className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
@@ -779,6 +931,7 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
                 <span>and after</span>
                 <input
                   type="time"
+                  aria-label="Quiet hours evening start time"
                   value={frequencyRules.quietHoursStart}
                   onChange={(e) => setFrequencyRules({ ...frequencyRules, quietHoursStart: e.target.value })}
                   className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
@@ -790,10 +943,17 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
             <div className="flex justify-end">
               <button
                 type="submit"
-                className="px-5 py-2 rounded-xl text-xs font-bold bg-[#1E293B] hover:bg-[#182f4d] text-white flex items-center space-x-2 shadow-xs transition-all"
+                disabled={rulesSaving || rulesLoading || !canManageRules}
+                className="min-h-[42px] px-5 py-2 rounded-xl text-xs font-bold bg-[#1E293B] hover:bg-[#0F172A] text-white flex items-center space-x-2 shadow-xs transition-all disabled:opacity-50"
               >
-                <span>Save Fatigue Guardrail Rules</span>
-                <Check className="w-4 h-4" />
+                <span>
+                  {rulesSaving
+                    ? 'Saving rules...'
+                    : !canManageRules
+                    ? 'Read-only (admin required)'
+                    : 'Save Fatigue Guardrail Rules'}
+                </span>
+                <Check className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -823,28 +983,34 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 tabular-nums">
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/30">
                 <div className="text-xs font-bold text-slate-700 dark:text-slate-300">WhatsApp-Only Preference</div>
-                <div className="text-2xl font-extrabold text-teal-600 dark:text-teal-400 mt-1">18 Leads</div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  Calls disabled on record; reps prompted with direct WhatsApp template button instead.
+                <div className="text-2xl font-extrabold text-[#00695C] dark:text-[#80D5C4] mt-1">
+                  {liveComplianceStats.whatsappOnly} Lead{liveComplianceStats.whatsappOnly === 1 ? '' : 's'}
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1">
+                  Voice outreach blocked on record; reps directed to messaging instead.
                 </p>
               </div>
 
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/30">
                 <div className="text-xs font-bold text-slate-700 dark:text-slate-300">30-Day Pause Active</div>
-                <div className="text-2xl font-extrabold text-amber-600 dark:text-amber-400 mt-1">8 Leads</div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  Both voice and messaging channels locked with automatic resumption countdown timer.
+                <div className="text-2xl font-extrabold text-[#B45309] dark:text-[#FCD34D] mt-1">
+                  {liveComplianceStats.paused30Days} Lead{liveComplianceStats.paused30Days === 1 ? '' : 's'}
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1">
+                  Both voice and messaging channels locked until pause window expires.
                 </p>
               </div>
 
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/30">
                 <div className="text-xs font-bold text-slate-700 dark:text-slate-300">Permanent DND Opt-Out</div>
-                <div className="text-2xl font-extrabold text-rose-600 dark:text-rose-400 mt-1">6 Leads</div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  1-tap opt-out honored across all campaigns and team members permanently.
+                <div className="text-2xl font-extrabold text-[#BA1A1A] dark:text-[#FFB4AB] mt-1">
+                  {liveComplianceStats.optedOut} Lead{liveComplianceStats.optedOut === 1 ? '' : 's'}
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1">
+                  Opt-out honored across campaigns and team members.
                 </p>
               </div>
             </div>
@@ -1154,60 +1320,7 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = () => {
         </div>
       )}
 
-      {/* Export for Audit Modal Dialog */}
-      {isAuditModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white dark:bg-slate-900 w-full max-w-md max-h-[90dvh] flex flex-col overflow-hidden rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between shrink-0">
-              <div className="flex items-center space-x-2">
-                <FileSpreadsheet className="w-5 h-5 text-teal-600" />
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Compliance Audit Package</h3>
-              </div>
-              <button
-                onClick={() => setIsAuditModalOpen(false)}
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600"
-                aria-label="Close audit export dialog"
-              >
-                <XCircle className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="overflow-y-auto flex-1">
-            {auditExportStatus === 'generating' ? (
-              <div className="py-8 flex flex-col items-center justify-center space-y-3">
-                <div className="w-8 h-8 border-3 border-teal-600 border-t-transparent rounded-full animate-spin" />
-                <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 text-center">
-                  Compiling verified call logs, STIR/SHAKEN certificates &amp; opt-out records...
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-3 text-xs text-slate-600 dark:text-slate-300">
-                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 font-medium">
-                  Audit package generated: <strong>compliance_audit_log_20260906.zip</strong> (includes call metadata, declared reasons, DND registry matches, and carrier CNAM attestations).
-                </div>
-                <div className="space-y-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                  <div>• SHA-256 Signature: 8f9b...a120c</div>
-                  <div>• Scope: 124 leads, 494 attempted calls</div>
-                  <div>• Quiet Hours Violations: 0 (100% compliant)</div>
-                  <div>• Frequency Cap Violations: 0 (100% compliant)</div>
-                </div>
-
-                <div className="pt-3 flex justify-end space-x-2">
-                  <button
-                    onClick={() => setIsAuditModalOpen(false)}
-                    className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold bg-[#1E293B] text-white hover:bg-[#182f4d]"
-                  >
-                    Download Archive (Simulated)
-                  </button>
-                </div>
-              </div>
-            )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Lead Preference Portal Tester Modal */}
+      {/* Lead Preference Portal Preview Modal */}
       <LeadPreferencePortalModal
         isOpen={isPortalModalOpen}
         onClose={() => setIsPortalModalOpen(false)}

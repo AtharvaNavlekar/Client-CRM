@@ -77,7 +77,7 @@ export const CallsView: React.FC<CallsViewProps> = ({
               <h2 className="text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9] tracking-tight m3-title-medium">
                 Telecalling Console &amp; Logs
               </h2>
-              <p className="text-xs text-[#475569] m3-body-small">
+              <p className="text-xs text-[#475569] dark:text-[#94A3B8] m3-body-small">
                 Outbound shifts, talktime analytics, and scheduled customer callbacks
               </p>
             </div>
@@ -86,12 +86,12 @@ export const CallsView: React.FC<CallsViewProps> = ({
 
         <div className="flex items-center justify-between sm:justify-end space-x-4 w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-[#E2E8F0]/40 dark:border-[#334155]/40">
           <div className="text-left sm:text-right">
-            <p className="text-[10px] font-medium text-[#475569] uppercase tracking-wider">Total Calls</p>
+            <p className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8] uppercase tracking-wider">Total Calls</p>
             <p className="text-lg font-bold text-[#0F172A] dark:text-[#F1F5F9] font-mono tabular-nums">{calls.length}</p>
           </div>
           <div className="h-8 w-px bg-[#E2E8F0]/40 dark:bg-[#475569]/40" />
           <div className="text-right">
-            <p className="text-[10px] font-medium text-[#475569] uppercase tracking-wider">Total Talktime</p>
+            <p className="text-[10px] font-medium text-[#475569] dark:text-[#94A3B8] uppercase tracking-wider">Total Talktime</p>
             <p className="text-lg font-bold text-[#00695C] dark:text-[#80D5C4] font-mono tabular-nums">{totalMinutes} mins</p>
           </div>
         </div>
@@ -112,7 +112,7 @@ export const CallsView: React.FC<CallsViewProps> = ({
         </div>
 
         {leadsWithCallback.length === 0 ? (
-          <div className="p-4 bg-[#F8FAF9]/90 dark:bg-[#161A19]/90 rounded-[18px] border border-amber-500/20 text-xs text-[#475569] text-center">
+          <div className="p-4 bg-[#F8FAF9]/90 dark:bg-[#161A19]/90 rounded-[18px] border border-amber-500/20 text-xs text-[#475569] dark:text-[#94A3B8] text-center">
             No pending callbacks scheduled. When you log a call with a callback reminder, it will appear here.
           </div>
         ) : (
@@ -152,14 +152,14 @@ export const CallsView: React.FC<CallsViewProps> = ({
                       </span>
                     </div>
 
-                    <p className="text-xs font-mono text-[#475569] mb-1.5">{l.phone}</p>
+                    <p className="text-xs font-mono text-[#475569] dark:text-[#94A3B8] mb-1.5">{l.phone}</p>
                     <p className="text-[11px] text-[#475569] dark:text-[#94A3B8] line-clamp-2 italic mb-2">
                       "{l.notes || 'Scheduled callback'}"
                     </p>
                   </div>
 
                   <div className="pt-2.5 border-t border-[#E2E8F0]/30 dark:border-[#334155]/30 flex items-center justify-between gap-2">
-                    <span className="text-[10px] text-[#475569] truncate">Rep: {l.assignedRepName}</span>
+                    <span className="text-[10px] text-[#475569] dark:text-[#94A3B8] truncate">Rep: {l.assignedRepName}</span>
                     <button
                       onClick={() => onStartCall(l)}
                       className="px-3.5 py-1.5 rounded-full text-xs font-medium bg-[#00695C] hover:bg-[#005449] text-white flex items-center space-x-1.5 shadow-xs transition-colors min-h-[40px] sm:min-h-[36px] shrink-0 whitespace-nowrap"
@@ -218,7 +218,7 @@ export const CallsView: React.FC<CallsViewProps> = ({
             </div>
           </div>
 
-          <span className="text-xs text-[#475569] font-normal tabular-nums">
+          <span className="text-xs text-[#475569] dark:text-[#94A3B8] font-normal tabular-nums">
             Showing {filteredCalls.length} of {calls.length} calls
           </span>
         </div>
@@ -226,7 +226,7 @@ export const CallsView: React.FC<CallsViewProps> = ({
         {/* Table */}
         <div className="overflow-x-auto">
           <table className="w-full min-w-[700px] text-left text-xs tabular-nums">
-            <thead className="bg-[#F1F5F4]/60 dark:bg-[#1E293B]/60 text-[#475569] font-medium border-b border-[#E2E8F0]/30 dark:border-[#334155]/30">
+            <thead className="bg-[#F1F5F4]/60 dark:bg-[#1E293B]/60 text-[#475569] dark:text-[#CBD5E1] font-medium border-b border-[#E2E8F0]/30 dark:border-[#334155]/30">
               <tr>
                 <th className="p-3.5">Lead / Phone</th>
                 <th className="p-3.5">Date &amp; Time</th>
@@ -249,9 +249,9 @@ export const CallsView: React.FC<CallsViewProps> = ({
                       >
                         {call.leadName}
                       </button>
-                      <span className="font-mono text-[11px] text-[#475569]">{call.leadPhone}</span>
+                      <span className="font-mono text-[11px] text-[#475569] dark:text-[#94A3B8]">{call.leadPhone}</span>
                     </td>
-                    <td className="p-3.5 text-[#475569] whitespace-nowrap">
+                    <td className="p-3.5 text-[#475569] dark:text-[#94A3B8] whitespace-nowrap">
                       {new Date(call.timestamp).toLocaleString('en-IN', {
                         month: 'short',
                         day: 'numeric',
@@ -270,7 +270,7 @@ export const CallsView: React.FC<CallsViewProps> = ({
                     <td className="p-3.5 font-medium text-[#0F172A] dark:text-[#F1F5F9] whitespace-nowrap">
                       {call.repName}
                     </td>
-                    <td className="p-3.5 text-[#475569] max-w-xs truncate">
+                    <td className="p-3.5 text-[#475569] dark:text-[#94A3B8] max-w-xs truncate">
                       {call.notes}
                     </td>
                     <td className="p-3.5 text-right whitespace-nowrap">
@@ -301,7 +301,7 @@ export const CallsView: React.FC<CallsViewProps> = ({
 
               {filteredCalls.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="p-8 text-center text-[#475569]">
+                  <td colSpan={7} className="p-8 text-center text-[#475569] dark:text-[#94A3B8]">
                     No call logs matching the current filter.
                   </td>
                 </tr>

@@ -4,6 +4,7 @@ import { MaterialDropdown } from '../common/MaterialDropdown';
 import { Lead, User } from '../../types';
 import { csvContactRestrictions, parseLeadCsv } from '../../utils/leadImport';
 import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
+import { api } from '../../services/api';
 
 interface BulkImportModalProps {
   isOpen: boolean;
@@ -166,7 +167,6 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
     setJobSummary(null);
     clearPoll();
     try {
-      const { api } = await import('../../services/api');
       const res = await api.importLeads(leadsToImport);
 
       if (!res || !res.jobId) {

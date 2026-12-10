@@ -1,280 +1,318 @@
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useId } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, Check } from 'lucide-react';
-
-// ─── Types ───────────────────────────────────────────────────────────────────
 
 export interface DropdownOption {
   value: string;
   label: string;
-  /** Optional leading icon/emoji node rendered before the label */
   icon?: React.ReactNode;
+  badgeColor?: string;
 }
 
 export interface MaterialDropdownProps {
-  /** HTML id forwarded to the trigger button for label association */
   id?: string;
-  /** List of selectable options */
-  options: DropdownOption[];
-  /** Currently selected value */
   value: string;
-  /** Callback fired when an option is selected */
   onChange: (value: string) => void;
-  /**
-   * Visual variant:
-   * - `"chip"` — compact, transparent trigger for use inside filter chip rows
-   * - `"form"` — full-width bordered trigger for modals / forms
-   */
-  variant?: 'chip' | 'form';
-  /** Optional visible label prefix rendered before the selected value text */
-  label?: string;
-  /** Fallback text when no option matches the current value */
+  options: DropdownOption[];
   placeholder?: string;
-  /** Extra classes on the outermost wrapper `<div>` */
-  className?: string;
-  /** Override / extend classes on the trigger button */
-  triggerClassName?: string;
-  /** Override / extend classes on the floating menu panel */
-  menuClassName?: string;
-  /** Accessible label for the trigger button */
   ariaLabel?: string;
-  /** Disable interaction */
   disabled?: boolean;
+  /** Visual style preset */
+  variant?: 'pill' | 'form' | 'chip' | 'bare';
+  /** Extra classes on the trigger button */
+  triggerClassName?: string;
+  /** Extra classes on the outer wrapper */
+  className?: string;
+  /** Icon shown on the left side of the trigger */
+  leadingIcon?: React.ReactNode;
 }
-
-// ─── Component ───────────────────────────────────────────────────────────────
 
 export const MaterialDropdown: React.FC<MaterialDropdownProps> = ({
   id,
-  options,
   value,
   onChange,
-  variant = 'chip',
-  label,
-  placeholder = 'Select…',
-  className = '',
-  triggerClassName = '',
-  menuClassName = '',
+  options,
+  placeholder = 'Select...',
   ariaLabel,
   disabled = false,
+  variant = 'pill',
+  triggerClassName = '',
+  className = '',
+  leadingIcon,
 }) => {
+  const generatedId = useId();
+  const baseId = id || `md-${generatedId}`;
+  const listboxId = `${baseId}-listbox`;
+
   const [isOpen, setIsOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLUListElement>(null);
+  const [menuPos, setMenuPos] = useState<{
+    top: number;
+    left: number;
+    minWidth: number;
+    maxHeight: number;
+    openUpward: boolean;
+  }>({ top: 0, left: 0, minWidth: 160, maxHeight: 280, openUpward: false });
+
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLUListElement>(null);
 
-  // Derived: find the selected option object
-  const selectedOption = useMemo(
-    () => options.find((o) => o.value === value),
-    [options, value],
-  );
+  const selectedOption = options.find((o) => o.value === value);
 
-  // ── Click-outside ─────────────────────────────────────────────────────────
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isOpen]);
+  const updateMenuPosition = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const viewportH = window.innerHeight;
+    const viewportW = window.innerWidth;
+    const estimatedMenuH = Math.min(options.length * 42 + 12, 288);
+    const spaceBelow = viewportH - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const openUpward = spaceBelow < estimatedMenuH && spaceAbove > spaceBelow;
 
-  // ── Reset highlight when menu opens ───────────────────────────────────────
-  useEffect(() => {
-    if (isOpen) {
-      const idx = options.findIndex((o) => o.value === value);
-      setHighlightedIndex(idx >= 0 ? idx : 0);
+    const minWidth = Math.max(rect.width, 168);
+    let left = rect.left;
+    if (left + minWidth > viewportW - 12) {
+      left = Math.max(12, viewportW - minWidth - 12);
     }
-  }, [isOpen, options, value]);
 
-  // ── Scroll highlighted item into view ─────────────────────────────────────
-  useEffect(() => {
-    if (!isOpen || highlightedIndex < 0) return;
-    const menu = menuRef.current;
-    if (!menu) return;
-    const item = menu.children[highlightedIndex] as HTMLElement | undefined;
-    item?.scrollIntoView({ block: 'nearest' });
-  }, [highlightedIndex, isOpen]);
+    const maxHeight = Math.min(288, Math.max(140, openUpward ? spaceAbove : spaceBelow));
+    const top = openUpward ? rect.top - Math.min(estimatedMenuH, maxHeight) - 4 : rect.bottom + 4;
 
-  // ── Select handler ────────────────────────────────────────────────────────
-  const handleSelect = useCallback(
-    (optionValue: string) => {
-      onChange(optionValue);
-      setIsOpen(false);
+    setMenuPos({ top, left, minWidth, maxHeight, openUpward });
+  }, [options.length]);
+
+  const openMenu = useCallback(() => {
+    if (disabled) return;
+    updateMenuPosition();
+    const curIdx = options.findIndex((o) => o.value === value);
+    setHighlightedIndex(curIdx >= 0 ? curIdx : 0);
+    setIsOpen(true);
+  }, [disabled, options, updateMenuPosition, value]);
+
+  const closeMenu = useCallback(() => {
+    setIsOpen(false);
+    setHighlightedIndex(-1);
+  }, []);
+
+  const selectOption = useCallback(
+    (optValue: string) => {
+      onChange(optValue);
+      closeMenu();
       triggerRef.current?.focus();
     },
-    [onChange],
+    [onChange, closeMenu]
   );
 
-  // ── Keyboard navigation ───────────────────────────────────────────────────
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      if (disabled) return;
+  // Close on outside click / scroll / resize
+  useEffect(() => {
+    if (!isOpen) return;
 
-      switch (e.key) {
-        case 'Escape':
-          e.preventDefault();
-          setIsOpen(false);
-          triggerRef.current?.focus();
-          break;
-
-        case 'Enter':
-        case ' ':
-          e.preventDefault();
-          if (!isOpen) {
-            setIsOpen(true);
-          } else if (highlightedIndex >= 0 && highlightedIndex < options.length) {
-            handleSelect(options[highlightedIndex].value);
-          }
-          break;
-
-        case 'ArrowDown':
-          e.preventDefault();
-          if (!isOpen) {
-            setIsOpen(true);
-          } else {
-            setHighlightedIndex((prev) =>
-              prev < options.length - 1 ? prev + 1 : 0,
-            );
-          }
-          break;
-
-        case 'ArrowUp':
-          e.preventDefault();
-          if (!isOpen) {
-            setIsOpen(true);
-          } else {
-            setHighlightedIndex((prev) =>
-              prev > 0 ? prev - 1 : options.length - 1,
-            );
-          }
-          break;
-
-        case 'Tab':
-          if (isOpen) {
-            setIsOpen(false);
-          }
-          break;
-
-        default:
-          break;
+    const handleOutsideClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        triggerRef.current &&
+        !triggerRef.current.contains(target) &&
+        menuRef.current &&
+        !menuRef.current.contains(target)
+      ) {
+        closeMenu();
       }
-    },
-    [disabled, isOpen, highlightedIndex, options, handleSelect],
-  );
+    };
 
-  // ── Style tokens ──────────────────────────────────────────────────────────
+    const handleScrollOrResize = (e: Event) => {
+      if (menuRef.current && menuRef.current.contains(e.target as Node)) return;
+      updateMenuPosition();
+    };
 
-  const isChip = variant === 'chip';
+    document.addEventListener('mousedown', handleOutsideClick);
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    window.addEventListener('resize', handleScrollOrResize);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+      window.removeEventListener('resize', handleScrollOrResize);
+    };
+  }, [isOpen, closeMenu, updateMenuPosition]);
 
-  const triggerBase = isChip
-    ? // Chip variant: bare inline trigger, no bg/border — parent chip provides those
-      'inline-flex items-center gap-1.5 bg-transparent text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9] cursor-pointer outline-none transition-colors'
-    : // Form variant: full-width bordered container
-      'w-full flex items-center justify-between gap-2 min-h-[44px] px-4 py-2.5 text-xs font-medium bg-[#FFFFFF] dark:bg-[#161A19] text-[#0F172A] dark:text-[#F1F5F9] border border-[#E2E8F0] dark:border-[#334155] rounded-full hover:border-[#94A3B8] focus-visible:ring-2 focus-visible:ring-[#00695C] cursor-pointer outline-none transition-all';
+  // Scroll highlighted option into view
+  useEffect(() => {
+    if (!isOpen || highlightedIndex < 0 || !menuRef.current) return;
+    const item = menuRef.current.children[highlightedIndex] as HTMLElement | undefined;
+    item?.scrollIntoView({ block: 'nearest' });
+  }, [isOpen, highlightedIndex]);
 
-  const menuBase =
-    'absolute z-50 mt-1.5 min-w-[180px] max-w-[calc(100vw-1.5rem)] max-h-[240px] overflow-y-auto rounded-[20px] bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#334155] shadow-xl py-1.5 focus:outline-none';
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (disabled) return;
 
-  const menuPosition = isChip ? 'left-0' : 'left-0 right-0';
+    if (!isOpen) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openMenu();
+      }
+      return;
+    }
+
+    switch (e.key) {
+      case 'ArrowDown':
+        e.preventDefault();
+        setHighlightedIndex((prev) => (prev + 1) % Math.max(1, options.length));
+        break;
+      case 'ArrowUp':
+        e.preventDefault();
+        setHighlightedIndex((prev) => (prev - 1 + options.length) % Math.max(1, options.length));
+        break;
+      case 'Home':
+        e.preventDefault();
+        setHighlightedIndex(0);
+        break;
+      case 'End':
+        e.preventDefault();
+        setHighlightedIndex(Math.max(0, options.length - 1));
+        break;
+      case 'Enter':
+      case ' ':
+        e.preventDefault();
+        if (highlightedIndex >= 0 && options[highlightedIndex]) {
+          selectOption(options[highlightedIndex].value);
+        }
+        break;
+      case 'Escape':
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu();
+        triggerRef.current?.focus();
+        break;
+      case 'Tab':
+        closeMenu();
+        break;
+    }
+  };
+
+  // Trigger styling per variant (WCAG AA borders & text contrast)
+  const variantClasses: Record<string, string> = {
+    pill: `inline-flex items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium rounded-full
+      bg-[#FFFFFF] dark:bg-[#161A19] text-[#0F172A] dark:text-[#F1F5F9]
+      border border-[#64748B]/45 dark:border-[#7E8FA6]/55
+      hover:border-[#00695C] dark:hover:border-[#80D5C4] hover:bg-[#F8FAF9] dark:hover:bg-[#1A201E]
+      min-h-[38px]`,
+    form: `w-full flex items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium rounded-xl
+      bg-[#FFFFFF] dark:bg-[#161A19] text-[#0F172A] dark:text-[#F1F5F9]
+      border border-[#64748B]/45 dark:border-[#7E8FA6]/55
+      hover:border-[#00695C] dark:hover:border-[#80D5C4]
+      min-h-[40px]`,
+    chip: `inline-flex items-center justify-between gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg
+      bg-[#F1F5F4] dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F1F5F9]
+      border border-[#64748B]/35 dark:border-[#7E8FA6]/45
+      hover:border-[#00695C] dark:hover:border-[#80D5C4]
+      min-h-[32px]`,
+    bare: `inline-flex items-center justify-between gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-full
+      bg-transparent text-[#0F172A] dark:text-[#F1F5F9]
+      hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B]
+      min-h-[34px]`,
+  };
+
+  const activeDescendantId =
+    isOpen && highlightedIndex >= 0 ? `${baseId}-opt-${highlightedIndex}` : undefined;
 
   return (
-    <div
-      ref={containerRef}
-      className={`relative ${isChip ? 'inline-flex' : 'w-full'} ${className}`}
-      onKeyDown={handleKeyDown}
-    >
-      {/* ── Trigger Button ─────────────────────────────────────────────── */}
+    <div className={`relative ${variant === 'form' ? 'w-full' : 'inline-block'} ${className}`}>
       <button
         ref={triggerRef}
-        id={id}
+        id={baseId}
         type="button"
         role="combobox"
         aria-expanded={isOpen}
         aria-haspopup="listbox"
-        aria-label={ariaLabel}
+        aria-controls={listboxId}
+        aria-activedescendant={activeDescendantId}
+        aria-label={ariaLabel || placeholder}
         disabled={disabled}
-        onClick={() => !disabled && setIsOpen((o) => !o)}
-        className={`${triggerBase} ${triggerClassName} ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (isOpen) closeMenu();
+          else openMenu();
+        }}
+        onKeyDown={handleKeyDown}
+        className={`transition-colors duration-150 select-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] dark:focus-visible:ring-[#80D5C4] focus-visible:ring-offset-1 ${
+          isOpen
+            ? 'border-[#00695C] dark:border-[#80D5C4] ring-2 ring-[#00695C]/25 dark:ring-[#80D5C4]/25'
+            : ''
+        } ${disabled ? 'opacity-50 cursor-not-allowed' : ''} ${variantClasses[variant]} ${triggerClassName}`}
       >
-        {/* Label prefix */}
-        {label && (
-          <span className="text-[11px] text-[#475569] dark:text-[#94A3B8] font-medium shrink-0">
-            {label}
+        <span className="flex items-center gap-2 truncate">
+          {leadingIcon && <span className="shrink-0 opacity-80" aria-hidden="true">{leadingIcon}</span>}
+          <span className={`truncate ${!selectedOption ? 'text-[#475569] dark:text-[#94A3B8]' : ''}`}>
+            {selectedOption ? selectedOption.label : placeholder}
           </span>
-        )}
-
-        {/* Selected value display */}
-        <span className="truncate">
-          {selectedOption ? (
-            <span className="inline-flex items-center gap-1.5">
-              {selectedOption.icon && <span className="shrink-0">{selectedOption.icon}</span>}
-              {selectedOption.label}
-            </span>
-          ) : (
-            <span className="text-[#94A3B8]">{placeholder}</span>
-          )}
         </span>
-
-        {/* Chevron */}
         <ChevronDown
-          className={`w-3.5 h-3.5 shrink-0 text-[#94A3B8] transition-transform duration-200 ${
-            isOpen ? 'rotate-180' : ''
+          aria-hidden="true"
+          className={`w-3.5 h-3.5 shrink-0 text-[#475569] dark:text-[#94A3B8] transition-transform duration-150 ${
+            isOpen ? 'rotate-180 text-[#00695C] dark:text-[#80D5C4]' : ''
           }`}
         />
       </button>
 
-      {/* ── Dropdown Menu ──────────────────────────────────────────────── */}
-      {isOpen && (
-        <ul
-          ref={menuRef}
-          role="listbox"
-          aria-activedescendant={
-            highlightedIndex >= 0 ? `${id || 'md'}-opt-${highlightedIndex}` : undefined
-          }
-          className={`${menuBase} ${menuPosition} ${menuClassName}`}
-        >
-          {options.map((option, idx) => {
-            const isSelected = option.value === value;
-            const isHighlighted = idx === highlightedIndex;
-
-            return (
-              <li
-                key={option.value}
-                id={`${id || 'md'}-opt-${idx}`}
-                role="option"
-                aria-selected={isSelected}
-                onClick={() => handleSelect(option.value)}
-                onMouseEnter={() => setHighlightedIndex(idx)}
-                className={`
-                  flex items-center gap-2.5 px-3 py-2 mx-1.5 rounded-xl cursor-pointer text-xs font-medium
-                  transition-colors duration-100 select-none
-                  ${
+      {isOpen &&
+        createPortal(
+          <ul
+            ref={menuRef}
+            id={listboxId}
+            role="listbox"
+            aria-label={ariaLabel || placeholder}
+            style={{
+              position: 'fixed',
+              top: `${menuPos.top}px`,
+              left: `${menuPos.left}px`,
+              minWidth: `${menuPos.minWidth}px`,
+              maxHeight: `${menuPos.maxHeight}px`,
+              zIndex: 9999,
+            }}
+            className="m3-dropdown-menu overflow-y-auto py-1.5 rounded-2xl bg-[#FFFFFF] dark:bg-[#161A19] border border-[#CBD5E1] dark:border-[#334155] shadow-[0_8px_28px_rgba(0,0,0,0.14)] dark:shadow-[0_8px_28px_rgba(0,0,0,0.5)] focus:outline-none"
+          >
+            {options.map((opt, idx) => {
+              const isSelected = opt.value === value;
+              const isHighlighted = idx === highlightedIndex;
+              return (
+                <li
+                  key={opt.value}
+                  id={`${baseId}-opt-${idx}`}
+                  role="option"
+                  aria-selected={isSelected}
+                  onMouseEnter={() => setHighlightedIndex(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    selectOption(opt.value);
+                  }}
+                  className={`flex items-center justify-between gap-2.5 px-3.5 py-2.5 text-xs cursor-pointer transition-colors duration-100 select-none ${
                     isSelected
                       ? 'bg-[#CCE8E1] dark:bg-[#004F46] text-[#00201B] dark:text-[#A3F2E4] font-semibold'
                       : isHighlighted
-                        ? 'bg-[#F1F5F4] dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F1F5F9]'
-                        : 'text-[#0F172A] dark:text-[#F1F5F9] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B]'
-                  }
-                `}
-              >
-                {/* Option icon */}
-                {option.icon && <span className="shrink-0 w-4 flex items-center justify-center">{option.icon}</span>}
-
-                {/* Option label */}
-                <span className="flex-1 truncate">{option.label}</span>
-
-                {/* Selected checkmark */}
-                {isSelected && (
-                  <Check className="w-3.5 h-3.5 shrink-0 text-[#00695C] dark:text-[#80D5C4]" />
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                      ? 'bg-[#F1F5F4] dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F1F5F9]'
+                      : 'text-[#0F172A] dark:text-[#F1F5F9]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    {opt.icon && <span className="shrink-0" aria-hidden="true">{opt.icon}</span>}
+                    {opt.badgeColor && (
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${opt.badgeColor}`} aria-hidden="true" />
+                    )}
+                    <span className="truncate">{opt.label}</span>
+                  </span>
+                  {isSelected && (
+                    <Check
+                      aria-hidden="true"
+                      className="w-3.5 h-3.5 shrink-0 text-[#00695C] dark:text-[#80D5C4]"
+                    />
+                  )}
+                </li>
+              );
+            })}
+          </ul>,
+          document.body
+        )}
     </div>
   );
 };

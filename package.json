@@ -13,7 +13,7 @@
     "clean": "node scripts/clean-build.mjs",
     "lint": "tsc --noEmit",
     "worker": "tsx server/jobs/worker.ts",
-    "test": "tsx tests/lead-import.test.ts && tsx tests/auth-security-config.test.ts && tsx tests/mfa.test.ts && tsx tests/tenant-integrity.test.ts && tsx tests/tenant-rls.test.ts && tsx tests/tenant-runtime.test.ts && tsx tests/browser-session.test.ts && tsx tests/api-security.test.ts && tsx tests/communications-security.test.ts && tsx tests/hardening-security.test.ts && tsx tests/production-ui.test.ts && tsx tests/request-receipts.test.ts && tsx tests/auth-and-compliance.test.ts && tsx tests/lead-profile.test.ts && tsx tests/regression-fixes.test.ts && tsx tests/dp-crm-001.test.ts && tsx tests/loan-products.test.ts",
+    "test": "tsx tests/lead-import.test.ts && tsx tests/auth-security-config.test.ts && tsx tests/mfa.test.ts && tsx tests/tenant-integrity.test.ts && tsx tests/tenant-rls.test.ts && tsx tests/tenant-runtime.test.ts && tsx tests/browser-session.test.ts && tsx tests/api-security.test.ts && tsx tests/communications-security.test.ts && tsx tests/hardening-security.test.ts && tsx tests/production-ui.test.ts && tsx tests/request-receipts.test.ts && tsx tests/auth-and-compliance.test.ts && tsx tests/lead-profile.test.ts && tsx tests/regression-fixes.test.ts && tsx tests/dp-crm-001.test.ts && tsx tests/loan-products.test.ts && tsx tests/frontend-ux-hardening.test.ts",
     "test:security": "tsx security-tests/run-all.ts",
     "test:integration:redis": "tsx tests/redis-jobs-integration.test.ts",
     "test:rate-limit": "tsx tests/rate-limiting-comprehensive.test.ts",
@@ -30,7 +30,8 @@
     "db:backup": "tsx scripts/backup.ts",
     "db:restore": "tsx scripts/restore.ts",
     "test:recovery": "tsx security-tests/backup-restore.test.ts",
-    "test:browser-install": "playwright install chromium"
+    "test:browser-install": "playwright install chromium",
+    "test:browser:ux": "tsx tests/browser-ux-acceptance.test.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.16",
@@ -65,15 +66,16 @@
     "@types/node": "^22.14.0",
     "@types/supertest": "^7.2.1",
     "autoprefixer": "^10.4.21",
+    "axe-core": "^4.14.1",
     "concurrently": "^10.0.5",
     "drizzle-kit": "^0.31.10",
     "esbuild": "^0.25.0",
+    "playwright": "1.65.2",
     "supertest": "^7.2.2",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",
-    "vite": "6.4.5",
-    "playwright": "1.65.2"
+    "vite": "6.4.5"
   },
   "overrides": {
     "body-parser": "1.20.9",

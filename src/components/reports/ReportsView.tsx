@@ -31,7 +31,7 @@ import { api } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 
 export const ReportsView: React.FC = () => {
-  const { currentUser, updateCurrentRole } = useAuth();
+  const { currentUser } = useAuth();
   const [stats, setStats] = useState<ReportStats | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -46,60 +46,23 @@ export const ReportsView: React.FC = () => {
       .finally(() => setIsLoading(false));
   }, [isLeaderOrAdmin]);
 
-  const [switchError, setSwitchError] = useState<string | null>(null);
-  const [isSwitching, setIsSwitching] = useState(false);
-
-  const handleRoleSwitch = async (role: 'tl' | 'owner') => {
-    setSwitchError(null);
-    setIsSwitching(true);
-    try {
-      await updateCurrentRole(role);
-    } catch (err: any) {
-      setSwitchError(err?.message || 'Role promotion blocked: Admin authorization required.');
-    } finally {
-      setIsSwitching(false);
-    }
-  };
-
   // Role Gate Restriction
   if (!isLeaderOrAdmin) {
     return (
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-8 border border-slate-200 dark:border-slate-800 shadow-sm text-center max-w-xl mx-auto my-12">
-        <div className="w-14 h-14 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto mb-4 border border-amber-300 dark:border-amber-800">
-          <Lock className="w-7 h-7" />
+        <div className="w-14 h-14 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 flex items-center justify-center mx-auto mb-4 border border-amber-300 dark:border-amber-800">
+          <Lock className="w-7 h-7" aria-hidden="true" />
         </div>
         <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 mb-2">
           Executive Reports Restricted
         </h2>
-        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed mb-6">
-          Access to team telecalling analytics, per-rep conversion rates, and company performance reports
+        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mb-4">
+          Access to team calling analytics, per-rep conversion rates, and company performance reports
           is reserved for <strong>Team Leads</strong>, <strong>TL Heads</strong>, <strong>IT Admins</strong>, and <strong>Executive</strong> roles.
         </p>
-
-        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 mb-6">
-          <p className="font-semibold mb-2">Want to evaluate the Reports module?</p>
-          <div className="flex flex-wrap justify-center gap-2">
-            <button
-              onClick={() => handleRoleSwitch('tl')}
-              disabled={isSwitching}
-              className="min-h-[44px] px-4 py-2 rounded-lg text-xs font-bold bg-[#1E293B] text-white hover:bg-[#162A45] disabled:opacity-50"
-            >
-              {isSwitching ? 'Switching...' : 'Switch to Team Lead'}
-            </button>
-            <button
-              onClick={() => handleRoleSwitch('owner')}
-              disabled={isSwitching}
-              className="min-h-[44px] px-4 py-2 rounded-lg text-xs font-bold bg-[#00695C] text-white hover:bg-[#235b4c] disabled:opacity-50"
-            >
-              {isSwitching ? 'Switching...' : 'Switch to Owner'}
-            </button>
-          </div>
-          {switchError && (
-            <p className="mt-3 text-xs text-rose-600 dark:text-rose-400 font-medium">
-              {switchError}
-            </p>
-          )}
-        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Contact your workspace administrator if your role requires reporting access.
+        </p>
       </div>
     );
   }
@@ -142,48 +105,48 @@ export const ReportsView: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4 tabular-nums">
         {/* KPI 1: Total Leads */}
         <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
+          <div className="flex items-center justify-between text-slate-600 dark:text-slate-300 text-xs mb-1">
             <span className="font-semibold uppercase tracking-wider">Total Leads</span>
-            <Users className="w-4 h-4 text-teal-600" />
+            <Users className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
           </div>
           <div className="text-2xl font-black text-slate-900 dark:text-slate-100">{stats.totalLeads}</div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+          <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
             Active pipeline prospects
           </div>
         </div>
 
         {/* KPI 2: Calls Made Today */}
         <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
+          <div className="flex items-center justify-between text-slate-600 dark:text-slate-300 text-xs mb-1">
             <span className="font-semibold uppercase tracking-wider">Calls Made Today</span>
-            <PhoneCall className="w-4 h-4 text-sky-600" />
+            <PhoneCall className="w-4 h-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
           </div>
           <div className="text-2xl font-black text-sky-700 dark:text-sky-300">{stats.callsMadeToday}</div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            Across field & inside reps
+          <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+            Across field &amp; inside reps
           </div>
         </div>
 
         {/* KPI 3: Conversion Rate */}
         <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
+          <div className="flex items-center justify-between text-slate-600 dark:text-slate-300 text-xs mb-1">
             <span className="font-semibold uppercase tracking-wider">Conversion Rate</span>
-            <TrendingUp className="w-4 h-4 text-emerald-600" />
+            <TrendingUp className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
           </div>
           <div className="text-2xl font-black text-emerald-700 dark:text-emerald-300">{stats.conversionRate}%</div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+          <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
             {stats.leadsWon} Won / {stats.totalLeads} Total
           </div>
         </div>
 
         {/* KPI 4: Deals Closed */}
         <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
+          <div className="flex items-center justify-between text-slate-600 dark:text-slate-300 text-xs mb-1">
             <span className="font-semibold uppercase tracking-wider">Won Deals</span>
-            <Award className="w-4 h-4 text-purple-600" />
+            <Award className="w-4 h-4 text-purple-600 dark:text-purple-400" aria-hidden="true" />
           </div>
           <div className="text-2xl font-black text-purple-700 dark:text-purple-300">{stats.leadsWon}</div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+          <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
             {stats.leadsLost} dropped
           </div>
         </div>

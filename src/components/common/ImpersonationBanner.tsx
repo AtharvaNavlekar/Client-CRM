@@ -1,52 +1,49 @@
-import React, { useState } from 'react';
-import { useAuth } from '../../context/AuthContext';
+import React from 'react';
 import { ShieldAlert, LogOut } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { authFetch } from '../../services/api';
 
 export const ImpersonationBanner: React.FC = () => {
   const { securityContext, currentUser } = useAuth();
-  const [isEnding, setIsEnding] = useState(false);
 
-  if (!securityContext || !securityContext.impersonating) {
+  if (!securityContext?.impersonating || !currentUser?.isPlatformStaff) {
     return null;
   }
 
   const handleEndImpersonation = async () => {
-    setIsEnding(true);
     try {
-      await authFetch('/api/platform/impersonate/end', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        }
+      const res = await authFetch('/api/platform/impersonate/end', {
+        method: 'POST'
       });
-      // Force reload to clear all state and get fresh context
-      window.location.reload();
+      if (res.ok) {
+        window.location.reload();
+      }
     } catch (e) {
-      console.error('Failed to end impersonation', e);
-      setIsEnding(false);
+      console.error('Failed to end impersonation:', e);
     }
   };
 
   return (
-    <div className="bg-amber-500 text-amber-950 px-4 py-2 flex items-center justify-between sticky top-0 z-[100] shadow-md">
-      <div className="flex items-center space-x-3">
-        <ShieldAlert className="w-5 h-5 animate-pulse" />
-        <div>
-          <span className="font-bold mr-2">SECURITY WARNING:</span>
-          <span className="text-sm font-medium">
-            You are actively impersonating tenant <strong>{securityContext.tenantId}</strong>.
-            All actions are being audited under your original identity.
-          </span>
-        </div>
+    <div
+      role="alert"
+      aria-live="assertive"
+      className="bg-[#B45309] text-white px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-medium shadow-sm z-50 relative"
+    >
+      <div className="flex items-center gap-2">
+        <ShieldAlert className="w-4 h-4 shrink-0" aria-hidden="true" />
+        <span>
+          <strong>Active impersonation session:</strong> Acting as platform staff inside tenant{' '}
+          <span className="font-mono bg-black/20 px-1.5 py-0.5 rounded">{securityContext.tenantId}</span>.
+          All actions are recorded in the immutable audit log.
+        </span>
       </div>
       <button
+        type="button"
         onClick={handleEndImpersonation}
-        disabled={isEnding}
-        className="flex items-center space-x-2 bg-amber-950 text-amber-100 hover:bg-amber-900 px-3 py-1.5 rounded-md text-sm font-semibold transition-colors disabled:opacity-50"
+        className="min-h-[36px] flex items-center gap-1.5 bg-white text-[#78350F] hover:bg-amber-50 px-3 py-1 rounded-full text-xs font-semibold transition-colors shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#B45309]"
       >
-        <LogOut className="w-4 h-4" />
-        <span>{isEnding ? 'Ending...' : 'End Impersonation'}</span>
+        <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+        <span>End impersonation</span>
       </button>
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { MaterialDropdown } from '../common/MaterialDropdown';
 import {
   Search,
@@ -20,7 +20,6 @@ import {
   Square,
   X,
   Send,
-  Sparkles,
   CheckCircle2,
   SlidersHorizontal,
   Eye,
@@ -41,6 +40,8 @@ interface LeadsListViewProps {
   leads: Lead[];
   users?: User[];
   pipelineStages?: PipelineStageConfig[];
+  initialStageFilter?: string;
+  externalSearchQuery?: string;
   isLoading?: boolean;
   isRefreshing?: boolean;
   error?: string | null;
@@ -61,6 +62,8 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   leads,
   users = [],
   pipelineStages = [],
+  initialStageFilter,
+  externalSearchQuery,
   isLoading = false,
   isRefreshing = false,
   error = null,
@@ -83,14 +86,28 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   }, [pipelineStages]);
   // Search & Field Picker
   const [searchField, setSearchField] = useState<'name' | 'phone' | 'email' | 'company'>('name');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(externalSearchQuery || '');
 
   // Filter Chips: Stage, Assignee, Source, Date, Compliance
-  const [stageFilter, setStageFilter] = useState<string>('all');
+  const [stageFilter, setStageFilter] = useState<string>(initialStageFilter || 'all');
   const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
   const [sourceFilter, setSourceFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('all');
   const [complianceFilter, setComplianceFilter] = useState<'all' | 'capped' | 'at_risk' | 'whatsapp_only' | 'paused_opted_out'>('all');
+
+  useEffect(() => {
+    if (initialStageFilter !== undefined) {
+      setStageFilter(initialStageFilter === 'All' ? 'all' : initialStageFilter);
+      setCurrentPage(1);
+    }
+  }, [initialStageFilter]);
+
+  useEffect(() => {
+    if (externalSearchQuery !== undefined) {
+      setSearchQuery(externalSearchQuery);
+      setCurrentPage(1);
+    }
+  }, [externalSearchQuery]);
 
   // Sorting
   const [sortField, setSortField] = useState<SortField>('createdDate');
@@ -128,9 +145,6 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   const bulkEditTrapRef = useModalFocusTrap(isBulkEditOpen, () => setIsBulkEditOpen(false));
 
   const [isBulkWacaOpen, setIsBulkWacaOpen] = useState(false);
-  const [wacaTemplate, setWacaTemplate] = useState('welcome_intro');
-  const [wacaSending, setWacaSending] = useState(false);
-  const [wacaSuccessMessage, setWacaSuccessMessage] = useState('');
   const bulkWacaTrapRef = useModalFocusTrap(isBulkWacaOpen, () => setIsBulkWacaOpen(false));
 
   // Responsive: detect mobile breakpoint
@@ -345,17 +359,13 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
     }
   };
 
-  // Bulk WACA Message Execution
-  const handleSendBulkWaca = () => {
-    setWacaSending(true);
-    setTimeout(() => {
-      setWacaSending(false);
-      setWacaSuccessMessage(`Broadcast queued for ${selectedIds.size} recipient(s) via WhatsApp Cloud API!`);
-      setTimeout(() => {
-        setWacaSuccessMessage('');
-        setIsBulkWacaOpen(false);
-      }, 1600);
-    }, 1000);
+  // Open individual message thread for the first selected lead
+  const handleOpenSelectedChat = () => {
+    const firstSelected = leads.find((l) => selectedIds.has(l.id));
+    setIsBulkWacaOpen(false);
+    if (firstSelected && onOpenChat) {
+      onOpenChat(firstSelected);
+    }
   };
 
   const isAllCurrentSelected =
@@ -884,97 +894,121 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
 
                   {visibleColumns.name && (
                     <th
-                      onClick={() => handleSort('name')}
-                      className="px-4 py-3.5 cursor-pointer hover:text-[#0F172A] dark:hover:text-white transition-colors min-w-[200px]"
+                      aria-sort={sortField === 'name' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      className="px-4 py-3.5 min-w-[200px]"
                     >
-                      <div className="flex items-center space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('name')}
+                        className="flex items-center space-x-1.5 uppercase tracking-wider font-semibold hover:text-[#0F172A] dark:hover:text-white transition-colors"
+                      >
                         <span className="m3-label-medium">Lead Name</span>
                         {sortField === 'name' ? (
-                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" />
+                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
                         ) : (
-                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" />
+                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" aria-hidden="true" />
                         )}
-                      </div>
+                      </button>
                     </th>
                   )}
 
                   {visibleColumns.status && (
                     <th
-                      onClick={() => handleSort('stage')}
-                      className="px-4 py-3.5 cursor-pointer hover:text-[#0F172A] dark:hover:text-white transition-colors min-w-[170px]"
+                      aria-sort={sortField === 'stage' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      className="px-4 py-3.5 min-w-[170px]"
                     >
-                      <div className="flex items-center space-x-1.5">
-                        <span className="m3-label-medium">Stage & Status</span>
+                      <button
+                        type="button"
+                        onClick={() => handleSort('stage')}
+                        className="flex items-center space-x-1.5 uppercase tracking-wider font-semibold hover:text-[#0F172A] dark:hover:text-white transition-colors"
+                      >
+                        <span className="m3-label-medium">Stage &amp; Status</span>
                         {sortField === 'stage' ? (
-                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" />
+                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
                         ) : (
-                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" />
+                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" aria-hidden="true" />
                         )}
-                      </div>
+                      </button>
                     </th>
                   )}
 
                   {visibleColumns.rating && (
                     <th
-                      onClick={() => handleSort('rating')}
-                      className="px-4 py-3.5 cursor-pointer hover:text-[#0F172A] dark:hover:text-white transition-colors min-w-[130px]"
+                      aria-sort={sortField === 'rating' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      className="px-4 py-3.5 min-w-[130px]"
                     >
-                      <div className="flex items-center space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('rating')}
+                        className="flex items-center space-x-1.5 uppercase tracking-wider font-semibold hover:text-[#0F172A] dark:hover:text-white transition-colors"
+                      >
                         <span className="m3-label-medium">Priority</span>
                         {sortField === 'rating' ? (
-                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" />
+                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
                         ) : (
-                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" />
+                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" aria-hidden="true" />
                         )}
-                      </div>
+                      </button>
                     </th>
                   )}
 
                   {visibleColumns.assignee && (
                     <th
-                      onClick={() => handleSort('assignee')}
-                      className="px-4 py-3.5 cursor-pointer hover:text-[#0F172A] dark:hover:text-white transition-colors min-w-[160px]"
+                      aria-sort={sortField === 'assignee' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      className="px-4 py-3.5 min-w-[160px]"
                     >
-                      <div className="flex items-center space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('assignee')}
+                        className="flex items-center space-x-1.5 uppercase tracking-wider font-semibold hover:text-[#0F172A] dark:hover:text-white transition-colors"
+                      >
                         <span className="m3-label-medium">Owner</span>
                         {sortField === 'assignee' ? (
-                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" />
+                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
                         ) : (
-                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" />
+                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" aria-hidden="true" />
                         )}
-                      </div>
+                      </button>
                     </th>
                   )}
 
                   {visibleColumns.source && (
                     <th
-                      onClick={() => handleSort('source')}
-                      className="px-4 py-3.5 cursor-pointer hover:text-[#0F172A] dark:hover:text-white transition-colors min-w-[120px]"
+                      aria-sort={sortField === 'source' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      className="px-4 py-3.5 min-w-[120px]"
                     >
-                      <div className="flex items-center space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('source')}
+                        className="flex items-center space-x-1.5 uppercase tracking-wider font-semibold hover:text-[#0F172A] dark:hover:text-white transition-colors"
+                      >
                         <span className="m3-label-medium">Source</span>
                         {sortField === 'source' ? (
-                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" />
+                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
                         ) : (
-                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" />
+                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" aria-hidden="true" />
                         )}
-                      </div>
+                      </button>
                     </th>
                   )}
 
                   {visibleColumns.createdOn && (
                     <th
-                      onClick={() => handleSort('createdDate')}
-                      className="px-4 py-3.5 cursor-pointer hover:text-[#0F172A] dark:hover:text-white transition-colors min-w-[110px]"
+                      aria-sort={sortField === 'createdDate' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      className="px-4 py-3.5 min-w-[110px]"
                     >
-                      <div className="flex items-center space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('createdDate')}
+                        className="flex items-center space-x-1.5 uppercase tracking-wider font-semibold hover:text-[#0F172A] dark:hover:text-white transition-colors"
+                      >
                         <span className="m3-label-medium">Created</span>
                         {sortField === 'createdDate' ? (
-                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" />
+                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
                         ) : (
-                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" />
+                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" aria-hidden="true" />
                         )}
-                      </div>
+                      </button>
                     </th>
                   )}
 
@@ -988,17 +1022,21 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
 
                   {visibleColumns.value && (
                     <th
-                      onClick={() => handleSort('value')}
-                      className="px-4 py-3.5 cursor-pointer hover:text-[#0F172A] dark:hover:text-white transition-colors min-w-[120px]"
+                      aria-sort={sortField === 'value' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      className="px-4 py-3.5 min-w-[120px]"
                     >
-                      <div className="flex items-center space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSort('value')}
+                        className="flex items-center space-x-1.5 uppercase tracking-wider font-semibold hover:text-[#0F172A] dark:hover:text-white transition-colors"
+                      >
                         <span className="m3-label-medium">Value</span>
                         {sortField === 'value' ? (
-                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" />
+                          sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" /> : <ArrowDown className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
                         ) : (
-                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" />
+                          <ArrowUpDown className="w-3.5 h-3.5 text-[#475569] opacity-60" aria-hidden="true" />
                         )}
-                      </div>
+                      </button>
                     </th>
                   )}
 
@@ -1273,13 +1311,14 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
               type="button"
               disabled={currentPage <= 1}
               onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              aria-label="Previous page"
               className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
                 currentPage <= 1
                   ? 'text-[#E2E8F0] dark:text-[#475569] cursor-not-allowed'
                   : 'text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#161A19]'
               }`}
             >
-              <ChevronLeft className="w-4 h-4" />
+              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
             </button>
 
             {Array.from({ length: totalPages }).map((_, idx) => {
@@ -1292,6 +1331,8 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
                   key={p}
                   type="button"
                   onClick={() => setCurrentPage(p)}
+                  aria-label={`Page ${p}`}
+                  aria-current={currentPage === p ? 'page' : undefined}
                   className={`w-8 h-8 rounded-full text-xs font-medium transition-all ${
                     currentPage === p
                       ? 'bg-[#00695C] text-white shadow-xs'
@@ -1307,13 +1348,14 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
               type="button"
               disabled={currentPage >= totalPages}
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              aria-label="Next page"
               className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
                 currentPage >= totalPages
                   ? 'text-[#E2E8F0] dark:text-[#475569] cursor-not-allowed'
                   : 'text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#161A19]'
               }`}
             >
-              <ChevronRight className="w-4 h-4" />
+              <ChevronRight className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -1473,88 +1515,63 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
         </div>
       )}
 
-      {/* Bulk WhatsApp Modal */}
+      {/* Bulk Messaging Availability Modal */}
       {isBulkWacaOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsBulkWacaOpen(false);
+          }}
+        >
           <div
             ref={bulkWacaTrapRef}
             role="dialog"
             aria-modal="true"
             aria-labelledby="bulk-waca-title"
-            className="bg-[#F8FAF9] dark:bg-[#161A19] rounded-3xl p-5 sm:p-6 max-w-md w-full max-h-[90dvh] overflow-y-auto border border-[#E2E8F0]/60 dark:border-[#334155]/60 shadow-2xl space-y-4"
+            className="bg-[#F8FAF9] dark:bg-[#161A19] rounded-3xl p-5 sm:p-6 max-w-md w-full max-h-[90dvh] overflow-y-auto border border-[#CBD5E1] dark:border-[#334155] shadow-2xl space-y-4"
           >
-            <div className="flex items-center justify-between pb-2 border-b border-[#E2E8F0]/30">
+            <div className="flex items-center justify-between pb-2 border-b border-[#CBD5E1]/60 dark:border-[#334155]">
               <h3 id="bulk-waca-title" className="text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9] flex items-center gap-2 m3-title-medium">
-                <MessageSquare className="w-5 h-5 text-[#00695C] dark:text-[#80D5C4]" />
-                <span>WhatsApp Cloud Broadcast</span>
+                <MessageSquare className="w-5 h-5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                <span>Bulk Messaging Not Enabled</span>
               </h3>
               <button
                 type="button"
+                aria-label="Close dialog"
                 onClick={() => setIsBulkWacaOpen(false)}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-[#475569] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B]"
+                className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[#475569] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B]"
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
 
-            <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
-              Dispatches Meta-approved HSM template broadcast to <span className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">{selectedIds.size}</span> selected phone numbers.
-            </p>
-
-            <div className="space-y-3 pt-1">
-              <div>
-                <label className="block text-xs font-medium text-[#475569] dark:text-[#94A3B8] mb-1.5 uppercase tracking-wider">
-                  Template Selection
-                </label>
-                <MaterialDropdown
-                  id="bulk-waca-template"
-                  value={wacaTemplate}
-                  onChange={(val) => setWacaTemplate(val)}
-                  variant="form"
-                  options={[
-                    { value: 'welcome_intro', label: 'dialpulse_intro_v2 (Introductory Greeting)' },
-                    { value: 'demo_invite', label: 'telecrm_demo_rsvp (1-to-1 Walkthrough Invite)' },
-                    { value: 'quote_followup', label: 'quote_clarification_v1 (Commercial Proposal)' },
-                  ]}
-                />
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-[#CCE8E1]/30 dark:bg-[#004F46]/20 border border-[#00695C]/20 text-xs text-[#00201B] dark:text-[#A3F2E4] space-y-1">
-                <p className="font-semibold flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[#00695C]" />
-                  <span>Compliance Check Auto-Applied</span>
-                </p>
-                <p className="text-[11px] opacity-90">
-                  Opted-out leads, paused numbers, and fatigue-capped contacts are automatically skipped per TRAI & Meta guidelines.
-                </p>
-              </div>
-
-              {wacaSuccessMessage && (
-                <div className="p-3 rounded-xl bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 text-xs font-medium flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>{wacaSuccessMessage}</span>
-                </div>
-              )}
+            <div className="p-3.5 rounded-2xl bg-[#FEF3C7] dark:bg-[#451A03]/60 border border-[#B45309]/30 text-xs text-[#78350F] dark:text-[#FEF3C7] space-y-1.5">
+              <p className="font-semibold">
+                Bulk WhatsApp Cloud API broadcasts are not connected in this workspace.
+              </p>
+              <p className="leading-relaxed">
+                You selected <span className="font-semibold">{selectedIds.size}</span> lead{selectedIds.size === 1 ? '' : 's'}. To keep compliance checks and consent history accurate, send messages individually from the Messages workspace.
+              </p>
             </div>
 
-            <div className="flex items-center justify-end space-x-2 pt-4 border-t border-[#E2E8F0]/30">
+            <div className="flex items-center justify-end space-x-2 pt-3 border-t border-[#CBD5E1]/60 dark:border-[#334155]">
               <button
                 type="button"
-                disabled={wacaSending}
                 onClick={() => setIsBulkWacaOpen(false)}
-                className="px-4 py-2 text-xs font-medium rounded-full text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B]"
+                className="min-h-[40px] px-4 py-2 text-xs font-medium rounded-full text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B]"
               >
                 Close
               </button>
-              <button
-                type="button"
-                disabled={wacaSending || Boolean(wacaSuccessMessage)}
-                onClick={handleSendBulkWaca}
-                className="px-5 py-2 text-xs font-semibold rounded-full bg-[#00695C] text-white hover:bg-[#005449] shadow-xs flex items-center space-x-1.5 disabled:opacity-50"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>{wacaSending ? 'Queueing Messages...' : 'Dispatch Broadcast'}</span>
-              </button>
+              {onOpenChat && selectedIds.size > 0 && (
+                <button
+                  type="button"
+                  onClick={handleOpenSelectedChat}
+                  className="min-h-[40px] px-5 py-2 text-xs font-semibold rounded-full bg-[#00695C] text-white hover:bg-[#005449] shadow-xs flex items-center space-x-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Open 1-to-1 Messages</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

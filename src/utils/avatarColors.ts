@@ -2,16 +2,16 @@
 // Ensures exact same color appears consistently across Leads, Dashboard, Leaderboard, etc.
 
 const COLOR_PALETTE = [
-  { bg: 'bg-emerald-600', text: 'text-white', border: 'border-emerald-700', hex: '#059669' },
-  { bg: 'bg-blue-600', text: 'text-white', border: 'border-blue-700', hex: '#2563eb' },
-  { bg: 'bg-purple-600', text: 'text-white', border: 'border-purple-700', hex: '#9333ea' },
-  { bg: 'bg-amber-600', text: 'text-white', border: 'border-amber-700', hex: '#d97706' },
-  { bg: 'bg-rose-600', text: 'text-white', border: 'border-rose-700', hex: '#e11d48' },
-  { bg: 'bg-teal-600', text: 'text-white', border: 'border-teal-700', hex: '#0d9488' },
-  { bg: 'bg-indigo-600', text: 'text-white', border: 'border-indigo-700', hex: '#4f46e5' },
-  { bg: 'bg-cyan-600', text: 'text-white', border: 'border-cyan-700', hex: '#0891b2' },
-  { bg: 'bg-orange-600', text: 'text-white', border: 'border-orange-700', hex: '#ea580c' },
-  { bg: 'bg-pink-600', text: 'text-white', border: 'border-pink-700', hex: '#db2777' }
+  { bg: 'bg-[#00695C]', text: 'text-white', border: 'border-[#004F46]', hex: '#00695C' },
+  { bg: 'bg-blue-700', text: 'text-white', border: 'border-blue-800', hex: '#1d4ed8' },
+  { bg: 'bg-purple-700', text: 'text-white', border: 'border-purple-800', hex: '#7e22ce' },
+  { bg: 'bg-amber-800', text: 'text-white', border: 'border-amber-900', hex: '#92400e' },
+  { bg: 'bg-rose-700', text: 'text-white', border: 'border-rose-800', hex: '#be123c' },
+  { bg: 'bg-teal-700', text: 'text-white', border: 'border-teal-800', hex: '#0f766e' },
+  { bg: 'bg-indigo-700', text: 'text-white', border: 'border-indigo-800', hex: '#4338ca' },
+  { bg: 'bg-cyan-800', text: 'text-white', border: 'border-cyan-900', hex: '#155e75' },
+  { bg: 'bg-orange-800', text: 'text-white', border: 'border-orange-900', hex: '#9a3412' },
+  { bg: 'bg-pink-700', text: 'text-white', border: 'border-pink-800', hex: '#be185d' }
 ];
 
 export function getInitials(name: string): string {

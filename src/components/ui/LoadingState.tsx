@@ -9,7 +9,7 @@ export interface LoadingStateProps {
 }
 
 export const LoadingState: React.FC<LoadingStateProps> = ({
-  label = 'Loading operational data...',
+  label = 'Loading data...',
   size = 'md',
   fullHeight = false,
   className = ''
@@ -22,16 +22,18 @@ export const LoadingState: React.FC<LoadingStateProps> = ({
 
   return (
     <div
+      role="status"
+      aria-live="polite"
       className={`flex flex-col items-center justify-center font-body ${
         fullHeight ? 'min-h-[300px] h-full' : 'py-8'
       } ${className}`}
-      aria-live="polite"
     >
       <Loader2
-        className={`${spinnerSizes} text-[#00695C] dark:text-[#80D5C4] animate-spin mb-3`}
+        aria-hidden="true"
+        className={`${spinnerSizes} text-[#00695C] dark:text-[#80D5C4] animate-spin motion-reduce:animate-none mb-3`}
       />
       {label && (
-        <p className="text-xs font-medium text-[#64748B] dark:text-[#94A3B8] tracking-wide">
+        <p className="text-xs font-medium text-[#475569] dark:text-[#94A3B8] tracking-wide">
           {label}
         </p>
       )}

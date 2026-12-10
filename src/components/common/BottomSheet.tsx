@@ -1,138 +1,123 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
 
 interface BottomSheetProps {
   isOpen: boolean;
   onClose: () => void;
-  title?: string;
+  title: string;
+  subtitle?: string;
   children: React.ReactNode;
-  /** Max height as percentage of viewport. Default 85 */
-  maxHeightVh?: number;
-  /** Show the drag handle indicator at top. Default true */
-  showDragHandle?: boolean;
-  /** Additional CSS classes for the sheet container */
-  className?: string;
+  footer?: React.ReactNode;
+  maxHeightClass?: string;
 }
 
-/**
- * BottomSheet — A mobile-friendly slide-up panel component.
- * 
- * On mobile, menus and dialogs that would normally appear as floating
- * dropdowns are converted to bottom sheets for easier thumb-zone access.
- * 
- * Features:
- * - Slides up from bottom with backdrop
- * - Drag handle for visual affordance
- * - Click-outside to close
- * - Keyboard escape to close
- * - Focus trap via tabindex management
- */
 export const BottomSheet: React.FC<BottomSheetProps> = ({
   isOpen,
   onClose,
   title,
+  subtitle,
   children,
-  maxHeightVh = 85,
-  showDragHandle = true,
-  className = ''
+  footer,
+  maxHeightClass = 'max-h-[85dvh]'
 }) => {
-  const sheetRef = useRef<HTMLDivElement>(null);
-  const [isAnimating, setIsAnimating] = useState(false);
-  const [isVisible, setIsVisible] = useState(false);
+  const sheetRef = useModalFocusTrap(isOpen, onClose);
+  const titleId = useId();
+  const subtitleId = useId();
+  const [dragY, setDragY] = useState(0);
+  const startYRef = useRef<number | null>(null);
 
-  // Handle open/close animation sequence
-  useEffect(() => {
-    if (isOpen) {
-      setIsVisible(true);
-      // Small delay to trigger CSS transition
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          setIsAnimating(true);
-        });
-      });
-    } else {
-      setIsAnimating(false);
-      const timer = setTimeout(() => setIsVisible(false), 300);
-      return () => clearTimeout(timer);
+  if (!isOpen) return null;
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    startYRef.current = e.touches[0].clientY;
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (startYRef.current === null) return;
+    const deltaY = e.touches[0].clientY - startYRef.current;
+    if (deltaY > 0) {
+      setDragY(deltaY);
     }
-  }, [isOpen]);
+  };
 
-  // Escape key handler
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
-
-  // Prevent body scroll when sheet is open
-  useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
+  const handleTouchEnd = () => {
+    if (dragY > 100) {
+      onClose();
     }
-    return () => {
-      document.body.style.overflow = '';
-    };
-  }, [isOpen]);
-
-  if (!isVisible) return null;
+    setDragY(0);
+    startYRef.current = null;
+  };
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        className={`fixed inset-0 z-50 transition-opacity duration-300 ${
-          isAnimating ? 'bg-black/40 backdrop-blur-[2px]' : 'bg-transparent'
-        }`}
-        onClick={onClose}
-        aria-hidden="true"
-      />
-
-      {/* Sheet */}
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#0F172A]/60 backdrop-blur-xs motion-safe:animate-in motion-safe:fade-in duration-150"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
       <div
         ref={sheetRef}
         role="dialog"
         aria-modal="true"
-        aria-label={title || 'Bottom sheet'}
-        className={`fixed bottom-0 left-0 right-0 z-50 bg-[#F8FAF9] dark:bg-[#161A19] rounded-t-[28px] shadow-2xl transform transition-transform duration-300 ease-[cubic-bezier(0.2,0,0,1)] ${
-          isAnimating ? 'translate-y-0' : 'translate-y-full'
-        } ${className}`}
-        style={{ maxHeight: `${maxHeightVh}vh` }}
+        aria-labelledby={titleId}
+        aria-describedby={subtitle ? subtitleId : undefined}
+        tabIndex={-1}
+        style={{
+          transform: dragY > 0 ? `translateY(${dragY}px)` : undefined,
+          transition: dragY > 0 ? 'none' : 'transform 220ms cubic-bezier(0.2, 0, 0, 1)'
+        }}
+        className={`w-full sm:max-w-lg ${maxHeightClass} bg-[#FFFFFF] dark:bg-[#161A19] rounded-t-[28px] shadow-2xl border-t border-x border-[#E2E8F0] dark:border-[#334155] flex flex-col overflow-hidden pb-safe outline-none`}
       >
-        {/* Drag Handle + Header */}
-        <div className="sticky top-0 bg-[#F8FAF9] dark:bg-[#161A19] rounded-t-[28px] z-10">
-          {showDragHandle && (
-            <div className="flex justify-center pt-3 pb-1">
-              <div className="w-10 h-1 rounded-full bg-[#E2E8F0] dark:bg-[#475569]" />
-            </div>
-          )}
-
-          {title && (
-            <div className="flex items-center justify-between px-5 py-3 border-b border-[#E2E8F0]/30 dark:border-[#334155]/30">
-              <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9] m3-title-small">
-                {title}
-              </h2>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close bottom sheet"
-                className="w-10 h-10 rounded-full flex items-center justify-center text-[#475569] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-          )}
+        {/* Drag Handle Area */}
+        <div
+          className="pt-3 pb-1 flex flex-col items-center cursor-grab active:cursor-grabbing shrink-0 select-none touch-none"
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+        >
+          <div className="w-10 h-1 rounded-full bg-[#64748B]/40 dark:bg-[#94A3B8]/40" aria-hidden="true" />
         </div>
 
-        {/* Content */}
-        <div className="overflow-y-auto overscroll-contain" style={{ maxHeight: `calc(${maxHeightVh}vh - 80px)` }}>
+        {/* Header */}
+        <div className="px-5 py-2.5 flex items-center justify-between border-b border-[#E2E8F0] dark:border-[#242C29] shrink-0">
+          <div className="min-w-0 pr-3">
+            <h3
+              id={titleId}
+              className="text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate font-heading"
+            >
+              {title}
+            </h3>
+            {subtitle && (
+              <p id={subtitleId} className="text-xs text-[#475569] dark:text-[#94A3B8] truncate">
+                {subtitle}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={`Close ${title}`}
+            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1F2423] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] dark:focus-visible:ring-[#80D5C4]"
+          >
+            <X className="w-5 h-5" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
           {children}
         </div>
+
+        {/* Optional Fixed Footer */}
+        {footer && (
+          <div className="px-5 py-3.5 border-t border-[#E2E8F0] dark:border-[#242C29] bg-[#F8FAF9] dark:bg-[#111514] shrink-0">
+            {footer}
+          </div>
+        )}
       </div>
-    </>
+    </div>
   );
 };

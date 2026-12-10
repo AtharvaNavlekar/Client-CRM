@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import {
   X,
   ShieldCheck,
@@ -7,14 +7,13 @@ import {
   Mail,
   Clock,
   CheckCircle2,
-  AlertTriangle,
   PauseCircle,
   Slash,
   Sparkles,
-  ExternalLink,
   ChevronRight
 } from 'lucide-react';
 import { LeadPreferences, PreferredChannel, PreferredTimeWindow } from '../../types';
+import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
 
 interface LeadPreferencePortalModalProps {
   isOpen: boolean;
@@ -29,7 +28,7 @@ interface LeadPreferencePortalModalProps {
 const DEFAULT_PREFS: LeadPreferences = {
   preferredChannel: 'Any',
   preferredTimeWindow: 'Morning (10 AM - 1 PM)',
-  allowedTopics: ['New product offers', 'Payment & billing reminders only', 'Site visits & consultations'],
+  allowedTopics: ['New product offers & launches', 'Payment & billing reminders only', 'Site visits & consultations'],
   isPaused30Days: false,
   pausedUntil: null,
   isOptedOut: false,
@@ -47,10 +46,12 @@ export const LeadPreferencePortalModal: React.FC<LeadPreferencePortalModalProps>
   onSavePreferences
 }) => {
   const initial = currentPreferences || DEFAULT_PREFS;
+  const modalRef = useModalFocusTrap(isOpen, onClose);
+  const titleId = useId();
 
   const [channel, setChannel] = useState<PreferredChannel>(initial.preferredChannel || 'Any');
   const [timeWindow, setTimeWindow] = useState<PreferredTimeWindow>(initial.preferredTimeWindow || 'Morning (10 AM - 1 PM)');
-  const [topics, setTopics] = useState<string[]>(initial.allowedTopics || ['New product offers']);
+  const [topics, setTopics] = useState<string[]>(initial.allowedTopics || ['New product offers & launches']);
   const [isPaused, setIsPaused] = useState<boolean>(initial.isPaused30Days || false);
   const [isOptedOut, setIsOptedOut] = useState<boolean>(initial.isOptedOut || false);
   const [optOutReason, setOptOutReason] = useState<string>(initial.optOutReason || '');
@@ -81,7 +82,7 @@ export const LeadPreferencePortalModal: React.FC<LeadPreferencePortalModalProps>
     setIsOptedOut(false);
     onSavePreferences(updated);
     setSavedSuccess(true);
-    setTimeout(() => {
+    window.setTimeout(() => {
       setSavedSuccess(false);
     }, 2500);
   };
@@ -101,7 +102,7 @@ export const LeadPreferencePortalModal: React.FC<LeadPreferencePortalModalProps>
     setIsPaused(false);
     onSavePreferences(updated);
     setSavedSuccess(true);
-    setTimeout(() => {
+    window.setTimeout(() => {
       setSavedSuccess(false);
     }, 2500);
   };
@@ -120,40 +121,50 @@ export const LeadPreferencePortalModal: React.FC<LeadPreferencePortalModalProps>
     };
     onSavePreferences(updated);
     setSavedSuccess(true);
-    setTimeout(() => {
+    window.setTimeout(() => {
       setSavedSuccess(false);
       onClose();
-    }, 1500);
+    }, 1200);
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/65 backdrop-blur-xs animate-in fade-in">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/65 backdrop-blur-xs motion-safe:animate-in motion-safe:fade-in"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
         id="modal-lead-preference-portal"
-        className="bg-white dark:bg-slate-900 w-full max-w-lg rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[90dvh]"
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="bg-white dark:bg-slate-900 w-full max-w-lg rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[90dvh] outline-none"
       >
         {/* Mobile Portal Device Header Banner */}
         <div className="bg-gradient-to-r from-[#1E293B] to-[#00695C] text-white p-4 sm:p-5 shrink-0">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center space-x-2 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center text-white shrink-0">
+              <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center text-white shrink-0" aria-hidden="true">
                 <ShieldCheck className="w-5 h-5 text-emerald-300" />
               </div>
               <div className="min-w-0">
-                <span className="text-[10px] tracking-wider uppercase font-semibold text-emerald-300 block truncate">
+                <span className="text-[10px] tracking-wider uppercase font-semibold text-emerald-200 block truncate">
                   Customer Privacy &amp; Preference Center
                 </span>
-                <h2 className="text-base font-bold text-white truncate">Communications Choices</h2>
+                <h2 id={titleId} className="text-base font-bold text-white truncate">Communication Preferences</h2>
               </div>
             </div>
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close portal preview"
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/10 shrink-0"
-              title="Close portal preview"
+              aria-label="Close preference center"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-slate-200 hover:text-white hover:bg-white/10 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              title="Close preference center"
             >
-              <X className="w-5 h-5" />
+              <X className="w-5 h-5" aria-hidden="true" />
             </button>
           </div>
 
@@ -317,18 +328,17 @@ export const LeadPreferencePortalModal: React.FC<LeadPreferencePortalModalProps>
                 return (
                   <label
                     key={item.title}
-                    onClick={() => handleToggleTopic(item.title)}
                     className="flex items-start space-x-3 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40"
                   >
                     <input
                       type="checkbox"
                       checked={checked}
-                      onChange={() => {}}
-                      className="mt-0.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                      onChange={() => handleToggleTopic(item.title)}
+                      className="mt-0.5 rounded border-slate-400 text-teal-600 focus:ring-teal-500"
                     />
                     <div>
                       <div className="text-xs font-bold text-slate-800 dark:text-slate-200">{item.title}</div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.desc}</div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">{item.desc}</div>
                     </div>
                   </label>
                 );

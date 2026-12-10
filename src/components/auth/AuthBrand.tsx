@@ -11,7 +11,7 @@ export const AuthBrand: React.FC<{ className?: string }> = ({ className = '' }) 
         <span className="text-xl font-bold tracking-tight text-slate-900 leading-none">
           Dial<span className="text-[#075B65]">Pulse</span>
         </span>
-        <span className="text-[10px] font-semibold text-slate-400 tracking-wider uppercase mt-0.5">
+        <span className="text-[10px] font-semibold text-slate-600 tracking-wider uppercase mt-0.5">
           Enterprise CRM
         </span>
       </div>

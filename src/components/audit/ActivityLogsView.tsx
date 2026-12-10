@@ -145,29 +145,36 @@ export const ActivityLogsView: React.FC = () => {
     }
   };
 
-  // Export current filtered logs to CSV
+  // Export current filtered logs to CSV using live AuditLog schema fields
   const handleExportFilteredLogs = () => {
     if (filteredLogs.length === 0) return;
-    const headers = ['Timestamp', 'Action', 'Actor Name', 'Role', 'Scope', 'IP Address', 'Approval Required', 'Details'];
+    const sanitizeCell = (value: unknown) => {
+      const str = String(value ?? '');
+      const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const headers = ['Timestamp', 'Action', 'Actor ID', 'Role', 'Scope', 'IP Address', 'Approval Required', 'Details'];
     const rows = filteredLogs.map((l) => [
-      `"${l.timestamp}"`,
-      `"${l.action}"`,
-      `"${l.userName}"`,
-      `"${l.userRole}"`,
-      `"${l.scope || 'N/A'}"`,
-      `"${l.ip}"`,
-      l.requiredApproval ? 'YES' : 'NO',
-      `"${l.details.replace(/"/g, '""')}"`
+      sanitizeCell(l.occurredAt || ''),
+      sanitizeCell(l.action || l.eventType || ''),
+      sanitizeCell(l.actorUserId || ''),
+      sanitizeCell(l.actorRole || ''),
+      sanitizeCell(l.scope || 'SYSTEM'),
+      sanitizeCell(l.ip || ''),
+      sanitizeCell(l.metadata?.requiredApproval || (l as any).requiredApproval ? 'YES' : 'NO'),
+      sanitizeCell(l.reason || '')
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvText = [headers.map(sanitizeCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `DialPulse_Activity_Logs_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.href = url;
+    link.download = `DialPulse_Activity_Logs_${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const toggleExpand = (id: string) => {
@@ -295,14 +302,14 @@ export const ActivityLogsView: React.FC = () => {
 
           <div className="p-3.5 rounded-2xl bg-white dark:bg-[#161A19] border border-[#E2E8F0]/30 dark:border-[#334155]/30 flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <p className="text-[11px] text-amber-600 dark:text-amber-400 uppercase font-semibold tracking-wider truncate">
+              <p className="text-[11px] text-amber-800 dark:text-amber-300 uppercase font-semibold tracking-wider truncate">
                 Approval Gated
               </p>
-              <p className="text-xl font-bold font-mono text-amber-600 dark:text-amber-400 mt-0.5">
+              <p className="text-xl font-bold font-mono text-amber-800 dark:text-amber-300 mt-0.5">
                 {metrics.approvalGated}
               </p>
             </div>
-            <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
+            <ShieldAlert className="w-5 h-5 text-amber-700 dark:text-amber-300 shrink-0" aria-hidden="true" />
           </div>
 
           <div className="p-3.5 rounded-2xl bg-white dark:bg-[#161A19] border border-[#E2E8F0]/30 dark:border-[#334155]/30 flex items-center justify-between gap-2">

@@ -199,7 +199,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ view, setView }) => {
 
       {/* Footer Support Info */}
       <div className="pt-6 border-t border-slate-100 text-center">
-        <p className="text-xs text-slate-400">
+        <p className="text-xs text-slate-600">
           DialPulse Enterprise CRM Platform &bull; Secure Encrypted Session
         </p>
       </div>

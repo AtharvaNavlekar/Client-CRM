@@ -356,14 +356,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
   };
 
   const handleResetDefaults = async () => {
-    if (!confirm('Reset TeleCRM 2.0 to default Indian SMB sample data?')) return;
     try {
       onDataReset();
-      fetchAuditLogs();
-      fetchSettings();
-      showNotification('Data reset to default Indian SMB sample state.');
-    } catch (e) {
-      showNotification('Reset failed', 'error');
+      await Promise.all([fetchAuditLogs(), fetchSettings()]);
+      showNotification('Workspace settings and records refreshed from server.');
+    } catch {
+      showNotification('Could not refresh workspace data. Please try again.', 'error');
     }
   };
 
@@ -407,78 +405,94 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
         </div>
 
         <button
+          type="button"
           onClick={handleResetDefaults}
-          className="px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 border border-rose-200 dark:border-rose-900 transition-colors flex items-center space-x-1.5 whitespace-nowrap shrink-0"
+          className="px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition-colors flex items-center space-x-1.5 whitespace-nowrap shrink-0"
         >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>Reset Sample Indian Data</span>
+          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Refresh Workspace Data</span>
         </button>
       </div>
 
       {/* Tabs bar */}
-      <div className="flex border-b border-slate-200 dark:border-slate-800 space-x-5 sm:space-x-6 overflow-x-auto no-scrollbar">
+      <div role="tablist" aria-label="Settings sections" className="flex border-b border-slate-200 dark:border-slate-800 space-x-5 sm:space-x-6 overflow-x-auto no-scrollbar">
         <button
           id="tab-automation"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'automation'}
           onClick={() => setActiveTab('automation')}
           className={`min-h-[44px] pb-3 text-xs font-bold border-b-2 transition-all whitespace-nowrap shrink-0 flex items-center space-x-2 ${
             activeTab === 'automation'
-              ? 'border-[#00695C] text-[#00695C] dark:text-teal-400'
-              : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              ? 'border-[#00695C] text-[#00695C] dark:text-[#80D5C4]'
+              : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
           }`}
         >
-          <Zap className="w-4 h-4 text-amber-500" />
+          <Zap className="w-4 h-4 text-amber-500" aria-hidden="true" />
           <span>Auto-Assignment &amp; Routing</span>
         </button>
 
         <button
           id="tab-pipeline"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'pipeline'}
           onClick={() => setActiveTab('pipeline')}
           className={`min-h-[44px] pb-3 text-xs font-bold border-b-2 transition-all whitespace-nowrap shrink-0 flex items-center space-x-2 ${
             activeTab === 'pipeline'
-              ? 'border-[#00695C] text-[#00695C] dark:text-teal-400'
-              : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              ? 'border-[#00695C] text-[#00695C] dark:text-[#80D5C4]'
+              : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
           }`}
         >
-          <Layers className="w-4 h-4 text-[#1E293B] dark:text-teal-300" />
+          <Layers className="w-4 h-4 text-[#1E293B] dark:text-teal-300" aria-hidden="true" />
           <span>Pipeline Stages</span>
         </button>
 
         <button
           id="tab-fields"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'fields'}
           onClick={() => setActiveTab('fields')}
           className={`min-h-[44px] pb-3 text-xs font-bold border-b-2 transition-all whitespace-nowrap shrink-0 flex items-center space-x-2 ${
             activeTab === 'fields'
-              ? 'border-[#00695C] text-[#00695C] dark:text-teal-400'
-              : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              ? 'border-[#00695C] text-[#00695C] dark:text-[#80D5C4]'
+              : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
           }`}
         >
-          <Sliders className="w-4 h-4 text-indigo-500" />
+          <Sliders className="w-4 h-4 text-indigo-500" aria-hidden="true" />
           <span>Custom Fields ({customFields.length})</span>
         </button>
 
         <button
           id="tab-rbac"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'rbac'}
           onClick={() => setActiveTab('rbac')}
           className={`min-h-[44px] pb-3 text-xs font-bold border-b-2 transition-all whitespace-nowrap shrink-0 flex items-center space-x-2 ${
             activeTab === 'rbac'
-              ? 'border-[#00695C] text-[#00695C] dark:text-teal-400'
-              : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              ? 'border-[#00695C] text-[#00695C] dark:text-[#80D5C4]'
+              : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
           }`}
         >
-          <Shield className="w-4 h-4 text-emerald-600" />
+          <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
           <span>Role Permissions (RBAC)</span>
         </button>
 
         <button
           id="tab-audit"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'audit'}
           onClick={() => setActiveTab('audit')}
           className={`min-h-[44px] pb-3 text-xs font-bold border-b-2 transition-all whitespace-nowrap shrink-0 flex items-center space-x-2 ${
             activeTab === 'audit'
-              ? 'border-[#00695C] text-[#00695C] dark:text-teal-400'
-              : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              ? 'border-[#00695C] text-[#00695C] dark:text-[#80D5C4]'
+              : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
           }`}
         >
-          <FileText className="w-4 h-4" />
+          <FileText className="w-4 h-4" aria-hidden="true" />
           <span>Audit Trail ({auditLogs.length})</span>
         </button>
       </div>
@@ -493,7 +507,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                   <Zap className="w-4 h-4 text-slate-500" />
                   <span>Lead Assignment Mode</span>
                 </h3>
-                <p className="text-xs text-slate-500 mt-1 max-w-xl">
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 max-w-xl">
                   Leads are currently assigned manually by authorized managers or self-assigned to the creating rep. Automated round-robin routing is not enabled in this release.
                 </p>
               </div>
@@ -591,7 +605,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   Custom Pipeline Stages
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                   Add, rename, reorder, or remove stages to match your lending or sales workflow. Stages containing active leads cannot be deleted until leads are moved.
                 </p>
               </div>
@@ -602,14 +616,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                 disabled={isSavingPipeline}
                 className="flex items-center space-x-1.5 px-4 py-2 min-h-[40px] rounded-xl bg-[#1E293B] text-white hover:bg-[#162A45] text-xs font-bold transition-all shadow-xs whitespace-nowrap shrink-0"
               >
-                <Save className="w-3.5 h-3.5" />
+                <Save className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{isSavingPipeline ? 'Saving...' : 'Save Stages'}</span>
               </button>
             </div>
 
             {pipelineError && (
-              <div className="mb-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-center space-x-2">
-                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <div role="alert" className="mb-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-center space-x-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" aria-hidden="true" />
                 <span>{pipelineError}</span>
               </div>
             )}
@@ -618,6 +632,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
             <div className="flex flex-wrap items-center gap-2 mb-4">
               <input
                 type="text"
+                aria-label="New pipeline stage name"
                 value={newStageTitle}
                 onChange={(e) => setNewStageTitle(e.target.value)}
                 placeholder="New stage name (e.g. KYC Verification, Sanctioned)"
@@ -645,11 +660,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                   </span>
                   <div className={`w-3 h-3 rounded-full shrink-0 ${stage.dotBg?.startsWith('bg-') ? stage.dotBg : 'bg-teal-500'}`}></div>
                   <div className="flex-1 min-w-0">
-                    <span className="text-[11px] font-mono text-slate-400 uppercase tracking-wider block">
+                    <label
+                      htmlFor={`settings-stage-title-${stage.id}`}
+                      className="text-[11px] font-mono text-slate-600 dark:text-slate-300 uppercase tracking-wider block"
+                    >
                       ID: {stage.id}
-                    </span>
+                    </label>
                     <input
+                      id={`settings-stage-title-${stage.id}`}
                       type="text"
+                      aria-label={`Pipeline stage ${idx + 1} label (${stage.id})`}
                       value={stage.title}
                       onChange={(e) => handleStageTitleChange(stage.id, e.target.value)}
                       className="w-full mt-0.5 px-2.5 py-2 sm:py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-base sm:text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[#00695C]"
@@ -660,27 +680,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                       type="button"
                       onClick={() => handleMoveStage(idx, -1)}
                       disabled={idx === 0}
+                      aria-label={`Move stage ${stage.title} up`}
                       title="Move up"
-                      className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30"
+                      className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30"
                     >
-                      <ArrowUp className="w-3.5 h-3.5" />
+                      <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
                       onClick={() => handleMoveStage(idx, 1)}
                       disabled={idx === pipelineStages.length - 1}
+                      aria-label={`Move stage ${stage.title} down`}
                       title="Move down"
-                      className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30"
+                      className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30"
                     >
-                      <ArrowDown className="w-3.5 h-3.5" />
+                      <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
                       onClick={() => handleRemoveStage(stage.id)}
+                      aria-label={`Remove stage ${stage.title}`}
                       title="Remove stage"
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50"
+                      className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -1127,12 +1150,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                       u.role === 'tl' ? 'Team Lead' :
                       'Telecaller';
 
+                    const matchedTeam = teams.find((t) => t.id === u.teamId);
+                    const managedTeamNames = (u.managesTeamIds || [])
+                      .map((tid) => teams.find((t) => t.id === tid)?.name)
+                      .filter(Boolean);
                     const teamLabel =
-                      u.role === 'tl_head' ? 'Mumbai & Delhi' :
-                      u.teamId === 'team-mumbai' ? 'Team Mumbai' :
-                      u.teamId === 'team-delhi' ? 'Team Delhi' :
-                      (u.role === 'owner' || u.role === 'cto' || u.role === 'it') ? 'HQ / Global' :
-                      'Unassigned';
+                      u.role === 'tl_head'
+                        ? (managedTeamNames.length > 0 ? managedTeamNames.join(', ') : 'All Supervised Teams')
+                        : matchedTeam
+                          ? matchedTeam.name
+                          : (u.role === 'owner' || u.role === 'cto' || u.role === 'it')
+                            ? 'Organization-wide'
+                            : 'Unassigned';
 
                     return (
                       <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">

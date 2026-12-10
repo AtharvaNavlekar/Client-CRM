@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Users,
   TrendingUp,
@@ -14,7 +14,8 @@ import {
   AlertCircle,
   RefreshCw
 } from 'lucide-react';
-import { Lead, Call, Message, LeadStage } from '../../types';
+import { Lead, Call, Message, ContactFrequencyRules } from '../../types';
+import { api } from '../../services/api';
 import { PIPELINE_STAGES } from '../../constants/pipeline';
 import { PageHeader } from '../ui/PageHeader';
 import { StatCard } from '../ui/StatCard';
@@ -38,6 +39,8 @@ interface DashboardViewProps {
   onNavigateToLeadsFilter?: (filterName: string) => void;
   onNavigateToStage?: (stage: string) => void;
   onNavigateToCalls?: () => void;
+  onNavigateToMessages?: () => void;
+  onNavigateToCompliance?: () => void;
   onOpenAddLead?: () => void;
   onSelectLead?: (lead: Lead) => void;
   onStartCall?: (lead: Lead) => void;
@@ -54,14 +57,45 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateToLeadsFilter,
   onNavigateToStage,
   onNavigateToCalls,
+  onNavigateToMessages,
+  onNavigateToCompliance,
   onOpenAddLead,
   onSelectLead,
   onStartCall
 }) => {
   // Time Range & Search States
   const [activityRange, setActivityRange] = useState<DashboardTimeRange>('This month');
-  const [activitySearch, setActivitySearch] = useState('');
+  const [activitySearch] = useState('');
   const [followUpSearch, setFollowUpSearch] = useState('');
+  const [complianceRules, setComplianceRules] = useState<ContactFrequencyRules | null>(null);
+  const [complianceError, setComplianceError] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getComplianceRules()
+      .then((rules) => {
+        if (!cancelled) setComplianceRules(rules);
+      })
+      .catch(() => {
+        if (!cancelled) setComplianceError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const complianceLeadCounts = useMemo(() => {
+    let capped = 0;
+    let nearCap = 0;
+    let optedOut = 0;
+    leads.forEach((l) => {
+      if (l.fatigueStatus === 'capped') capped += 1;
+      else if (l.fatigueStatus === 'near_cap') nearCap += 1;
+      if (l.preferences?.isOptedOut || l.preferences?.isPaused30Days) optedOut += 1;
+    });
+    return { capped, nearCap, optedOut };
+  }, [leads]);
 
   // Currency Formatter
   const formatCurrency = (amount: number) => {
@@ -366,13 +400,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <PageHeader
         title="Dashboard"
         description="Workspace overview and today's operational activity."
-        kicker="Operational Telemetry"
+        kicker="Workspace Overview"
         badge={
-          <StatusBadge
-            status={isRefreshing ? 'Refreshing...' : 'Live Engine Active'}
-            tone="success"
-            size="sm"
-          />
+          isRefreshing ? (
+            <StatusBadge status="Refreshing..." tone="info" size="sm" />
+          ) : undefined
         }
         actions={
           <div className="flex items-center gap-2.5">
@@ -467,10 +499,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             />
 
             <StatCard
-              label="WhatsApp Cloud"
-              value={messages.length > 0 ? `${messages.length} Messages` : 'WACA Active'}
-              subtext="Meta Cloud API Connected"
+              label="Messages"
+              value={messages.length}
+              subtext={`${messages.filter((m) => m.direction === 'outbound').length} outbound · ${messages.filter((m) => m.direction === 'inbound').length} inbound`}
               icon={<MessageSquare className="w-5 h-5" />}
+              onClick={onNavigateToMessages}
             />
 
             <StatCard
@@ -528,22 +561,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </Badge>
               </CardHeader>
 
-              <CardContent className="space-y-3 flex-1">
+              <CardContent className="space-y-2 flex-1">
                 {stageDistribution.stages.map((st) => (
-                  <div
+                  <button
                     key={st.stage}
+                    type="button"
                     onClick={() => {
                       if (onNavigateToStage) onNavigateToStage(st.stage);
                       else if (onNavigateToLeadsFilter) onNavigateToLeadsFilter(st.stage);
                     }}
-                    className="group cursor-pointer p-2 rounded-xl hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] transition-colors"
+                    className="w-full text-left group cursor-pointer p-2 rounded-xl hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] transition-colors"
                   >
                     <div className="flex items-center justify-between text-xs mb-1.5">
                       <span className="font-semibold text-[#0F172A] dark:text-[#F1F5F9] group-hover:text-[#00695C] dark:group-hover:text-[#80D5C4] transition-colors">
                         {st.stage}
                       </span>
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-[#64748B] dark:text-[#94A3B8]">
+                        <span className="font-mono text-[#475569] dark:text-[#94A3B8]">
                           {st.count} leads
                         </span>
                         <span className="font-semibold tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
@@ -559,7 +593,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         style={{ width: `${Math.max(st.percentage, 2)}%` }}
                       />
                     </div>
-                  </div>
+                  </button>
                 ))}
               </CardContent>
             </Card>
@@ -575,6 +609,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <div className="flex items-center gap-2">
                   <div className="w-32">
                     <Select
+                      aria-label="Filter telesales activity by time range"
                       options={[
                         { value: 'Today', label: 'Today' },
                         { value: 'Yesterday', label: 'Yesterday' },
@@ -751,61 +786,83 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </CardContent>
             </Card>
 
-            {/* Compliance & Fatigue Guard Telemetry (5 cols) */}
+            {/* Compliance & Fatigue Guard Policy Summary (5 cols) */}
             <Card elevation="surface" className="lg:col-span-5 flex flex-col justify-between">
               <CardHeader>
                 <div>
-                  <CardTitle>Trust &amp; Fatigue Guard</CardTitle>
-                  <CardDescription>Automated telecom regulation checks</CardDescription>
+                  <CardTitle>Compliance &amp; Fatigue Policy</CardTitle>
+                  <CardDescription>Live workspace rules from compliance configuration</CardDescription>
                 </div>
-                <StatusBadge status="ACTIVE" tone="success" size="sm" />
+                {onNavigateToCompliance && (
+                  <Button variant="outline" size="sm" onClick={onNavigateToCompliance}>
+                    Manage
+                  </Button>
+                )}
               </CardHeader>
 
-              <CardContent className="space-y-3.5">
-                <div className="p-3 rounded-xl bg-[#F8FAF9] dark:bg-[#111514] border border-[#E2E8F0] dark:border-[#334155] flex flex-wrap items-center justify-between gap-2">
+              <CardContent className="space-y-3">
+                <div className="p-3 rounded-xl bg-[#F8FAF9] dark:bg-[#111514] border border-[#CBD5E1] dark:border-[#334155] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <ShieldCheck className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" />
+                    <ShieldCheck className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                         Quiet Hours Window
                       </div>
-                      <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                        Restricted 8:00 PM – 8:00 AM IST
+                      <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">
+                        {complianceRules
+                          ? complianceRules.quietHoursEnabled
+                            ? `${complianceRules.quietHoursStart} – ${complianceRules.quietHoursEnd} (${complianceRules.enforceTimezone})`
+                            : 'Quiet hours restriction disabled'
+                          : complianceError
+                          ? 'Policy details unavailable'
+                          : 'Loading policy...'}
                       </div>
                     </div>
                   </div>
-                  <StatusBadge status="COMPLIANT" tone="success" size="sm" />
+                  {complianceRules && (
+                    <StatusBadge
+                      status={complianceRules.quietHoursEnabled ? 'Enabled' : 'Disabled'}
+                      tone={complianceRules.quietHoursEnabled ? 'success' : 'neutral'}
+                      size="sm"
+                    />
+                  )}
                 </div>
 
-                <div className="p-3 rounded-xl bg-[#F8FAF9] dark:bg-[#111514] border border-[#E2E8F0] dark:border-[#334155] flex flex-wrap items-center justify-between gap-2">
+                <div className="p-3 rounded-xl bg-[#F8FAF9] dark:bg-[#111514] border border-[#CBD5E1] dark:border-[#334155] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <Clock className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" />
+                    <Clock className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                         Contact Frequency Limits
                       </div>
-                      <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                        Max 3 calls/day · Max 6 calls/week
+                      <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">
+                        {complianceRules
+                          ? `Calls: ${complianceRules.callCapMaxAttempts}/${complianceRules.callCapDays}d · WhatsApp: ${complianceRules.whatsAppCapMaxAttempts}/${complianceRules.whatsAppCapDays}d`
+                          : complianceError
+                          ? 'Unable to load limits'
+                          : 'Loading limits...'}
                       </div>
                     </div>
                   </div>
-                  <StatusBadge status="ENFORCED" tone="info" size="sm" />
+                  <Badge tone="neutral" size="sm">
+                    Workspace Rule
+                  </Badge>
                 </div>
 
-                <div className="p-3 rounded-xl bg-[#F8FAF9] dark:bg-[#111514] border border-[#E2E8F0] dark:border-[#334155] flex flex-wrap items-center justify-between gap-2">
+                <div className="p-3 rounded-xl bg-[#F8FAF9] dark:bg-[#111514] border border-[#CBD5E1] dark:border-[#334155] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <CheckCircle2 className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" />
+                    <CheckCircle2 className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                        DND / Fatigue Cap Blocks
+                        Restricted / Capped Leads
                       </div>
-                      <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                        Zero unauthorized dial attempts
+                      <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">
+                        {complianceLeadCounts.nearCap} near cap · {complianceLeadCounts.optedOut} opted out or paused
                       </div>
                     </div>
                   </div>
-                  <span className="font-mono tabular-nums text-xs font-bold text-[#00695C] dark:text-[#80D5C4]">
-                    0 Violations
+                  <span className="font-mono tabular-nums text-xs font-bold text-[#0F172A] dark:text-[#F1F5F9]">
+                    {complianceLeadCounts.capped} capped
                   </span>
                 </div>
               </CardContent>

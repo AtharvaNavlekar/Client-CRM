@@ -1,74 +1,79 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { Search, X } from 'lucide-react';
 
-export interface SearchInputProps
-  extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'onChange'> {
+export interface SearchInputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'onChange'> {
   value: string;
-  onChange: (val: string) => void;
-  shortcut?: string;
+  onChange: (value: string) => void;
   onClear?: () => void;
-  inputSize?: 'sm' | 'md' | 'lg';
+  shortcut?: string;
+  containerClassName?: string;
 }
 
-export const SearchInput: React.FC<SearchInputProps> = ({
-  value,
-  onChange,
-  shortcut,
-  onClear,
-  inputSize = 'md',
-  placeholder = 'Search...',
-  className = '',
-  id = 'global-search-input',
-  ...props
-}) => {
-  const sizeClasses = {
-    sm: 'h-8 text-xs pl-8 pr-7',
-    md: 'h-10 text-sm pl-9 pr-8',
-    lg: 'h-12 text-sm pl-11 pr-10'
-  }[inputSize];
+export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
+  (
+    {
+      value,
+      onChange,
+      onClear,
+      shortcut,
+      placeholder = 'Search...',
+      className = '',
+      containerClassName = '',
+      id,
+      'aria-label': ariaLabel,
+      ...props
+    },
+    ref
+  ) => {
+    const generatedId = useId();
+    const inputId = id || `search-input-${generatedId}`;
 
-  const iconSizes = {
-    sm: 'w-3.5 h-3.5 left-2.5',
-    md: 'w-4 h-4 left-3',
-    lg: 'w-5 h-5 left-3.5'
-  }[inputSize];
+    const handleClear = () => {
+      onChange('');
+      onClear?.();
+    };
 
-  return (
-    <div className={`relative flex items-center w-full font-body ${className}`}>
-      <Search
-        className={`absolute ${iconSizes} text-[#94A3B8] dark:text-[#64748B] pointer-events-none`}
-        aria-hidden="true"
-      />
+    return (
+      <div className={`relative flex items-center w-full group font-body ${containerClassName}`}>
+        <Search
+          className="w-4 h-4 text-[#475569] dark:text-[#94A3B8] absolute left-3.5 pointer-events-none group-focus-within:text-[#00695C] dark:group-focus-within:text-[#80D5C4] transition-colors"
+          aria-hidden="true"
+        />
 
-      <input
-        id={id}
-        type="text"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        className={`w-full ${sizeClasses} bg-[#F8FAF9] dark:bg-[#161A19] hover:bg-[#F1F5F4] dark:hover:bg-[#1F2423] border border-[#E2E8F0] dark:border-[#334155] focus:border-[#00695C] dark:focus:border-[#80D5C4] focus:bg-[#FFFFFF] dark:focus:bg-[#161A19] rounded-full text-[#0F172A] dark:text-[#F1F5F9] placeholder-[#94A3B8] dark:placeholder-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#00695C]/20 transition-all shadow-xs`}
-        {...props}
-      />
+        <input
+          ref={ref}
+          id={inputId}
+          type="search"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={placeholder}
+          aria-label={ariaLabel || placeholder}
+          className={`w-full h-10 pl-10 ${
+            value || shortcut ? 'pr-10' : 'pr-3.5'
+          } bg-[#F8FAF9] dark:bg-[#161A19] hover:bg-[#F1F5F4] dark:hover:bg-[#1A201E] focus:bg-[#FFFFFF] dark:focus:bg-[#161A19] border border-[#64748B]/40 dark:border-[#7E8FA6]/50 focus:border-[#00695C] dark:focus:border-[#80D5C4] rounded-full text-sm text-[#0F172A] dark:text-[#F1F5F9] placeholder-[#475569] dark:placeholder-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#00695C]/25 dark:focus:ring-[#80D5C4]/25 transition-colors duration-150 ${className}`}
+          {...props}
+        />
 
-      {value ? (
-        <button
-          type="button"
-          onClick={() => {
-            onChange('');
-            if (onClear) onClear();
-          }}
-          aria-label="Clear search input"
-          className="absolute right-2.5 w-6 h-6 flex items-center justify-center rounded-md text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] hover:bg-[#E2E8F0] dark:hover:bg-[#334155] transition-colors"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
-      ) : shortcut ? (
-        <div className="absolute right-2.5 hidden sm:flex items-center pointer-events-none">
-          <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-medium text-[#94A3B8] dark:text-[#64748B] bg-[#FFFFFF] dark:bg-[#1F2423] border border-[#E2E8F0] dark:border-[#334155] rounded shadow-2xs">
+        {value ? (
+          <button
+            type="button"
+            onClick={handleClear}
+            className="absolute right-1.5 min-w-[34px] min-h-[34px] rounded-full flex items-center justify-center text-[#475569] hover:text-[#0F172A] hover:bg-[#E2E8F0]/70 dark:text-[#94A3B8] dark:hover:text-[#F1F5F9] dark:hover:bg-[#1F2423] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] dark:focus-visible:ring-[#80D5C4]"
+            aria-label="Clear search"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        ) : shortcut ? (
+          <kbd
+            aria-hidden="true"
+            className="hidden sm:inline-flex items-center justify-center absolute right-3 px-1.5 py-0.5 text-[11px] font-mono font-semibold text-[#475569] dark:text-[#94A3B8] bg-[#FFFFFF] dark:bg-[#1F2423] border border-[#CBD5E1] dark:border-[#334155] rounded shadow-2xs pointer-events-none"
+          >
             {shortcut}
           </kbd>
-        </div>
-      ) : null}
-    </div>
-  );
-};
+        ) : null}
+      </div>
+    );
+  }
+);
+
+SearchInput.displayName = 'SearchInput';

@@ -123,8 +123,8 @@ export const LeadCard: React.FC<LeadCardProps> = ({
         {lead.industry && (
           <>
             <span className="text-slate-300 dark:text-slate-700">·</span>
-            <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
-              <Building className="w-3 h-3 text-slate-400 shrink-0" />
+            <span className="text-[11px] text-slate-600 dark:text-slate-300 inline-flex items-center gap-1">
+              <Building className="w-3 h-3 text-slate-400 shrink-0" aria-hidden="true" />
               <span>{lead.industry}</span>
             </span>
           </>
@@ -164,8 +164,8 @@ export const LeadCard: React.FC<LeadCardProps> = ({
       {/* Rep Assignment & Stage Row */}
       <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs mb-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1 text-slate-500 shrink-0">
-            <UserCheck className="w-3.5 h-3.5 text-slate-400" />
+          <div className="flex items-center gap-1 text-slate-600 dark:text-slate-300 shrink-0">
+            <UserCheck className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
             <span className="text-[11px]">Owner:</span>
           </div>
           <MaterialDropdown
@@ -179,8 +179,8 @@ export const LeadCard: React.FC<LeadCardProps> = ({
           />
         </div>
 
-        <div className="flex items-center justify-between gap-2 lg:hidden">
-          <span className="text-[11px] text-slate-500 shrink-0">Stage:</span>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] text-slate-600 dark:text-slate-400 shrink-0">Stage:</span>
           <MaterialDropdown
             id={`select-stage-${lead.id}`}
             value={lead.stage}
@@ -224,7 +224,7 @@ export const LeadCard: React.FC<LeadCardProps> = ({
             onOpenWhatsApp(lead);
           }}
           aria-label={`Open WhatsApp chat with ${lead.name}`}
-          className="min-h-[40px] sm:min-h-[36px] flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white transition-colors shadow-xs active:scale-[0.98]"
+          className="min-h-[40px] sm:min-h-[36px] flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-medium bg-[#00695C] hover:bg-[#005449] text-white transition-colors shadow-xs active:scale-[0.98]"
         >
           <MessageSquare className="w-3.5 h-3.5 text-emerald-200" />
           <span>WhatsApp</span>

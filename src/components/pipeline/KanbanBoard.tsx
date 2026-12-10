@@ -293,9 +293,9 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
               <button
                 type="button"
                 onClick={onOpenAddLead}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white transition-colors shadow-xs active:scale-[0.98]"
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium bg-[#00695C] hover:bg-[#005449] text-white transition-colors shadow-xs active:scale-[0.98]"
               >
-                <Plus className="w-4 h-4" />
+                <Plus className="w-4 h-4" aria-hidden="true" />
                 <span>Add Lead</span>
               </button>
             )}
@@ -309,7 +309,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
             <div className="text-lg font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums mt-0.5">
               {formatCurrency(totalFilteredValue)}
             </div>
-            <div className="text-[10px] text-emerald-600 font-medium mt-0.5">
+            <div className="text-[10px] text-[#00695C] dark:text-[#80D5C4] font-medium mt-0.5">
               Across {filteredLeads.length} active opportunities
             </div>
           </div>
@@ -538,16 +538,16 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
                     ))}
 
                     {stageLeads.length === 0 && (
-                      <div className="h-36 border border-dashed border-slate-300 dark:border-slate-800 rounded-xl flex flex-col items-center justify-center p-3 text-center text-slate-400 dark:text-slate-500">
-                        <p className="text-xs font-medium text-slate-600 dark:text-slate-300">No leads in this stage</p>
-                        <p className="text-[10px] text-slate-400 mt-0.5">Drag & drop leads here to progress</p>
+                      <div className="h-36 border border-dashed border-slate-300 dark:border-slate-800 rounded-xl flex flex-col items-center justify-center p-3 text-center text-slate-600 dark:text-slate-300">
+                        <p className="text-xs font-medium text-slate-700 dark:text-slate-200">No leads in this stage</p>
+                        <p className="text-[10px] text-slate-600 dark:text-slate-300 mt-0.5">Drag &amp; drop leads here to progress</p>
                         {onOpenAddLead && (
                           <button
                             type="button"
                             onClick={onOpenAddLead}
-                            className="mt-2.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
+                            className="mt-2.5 text-xs font-medium text-[#00695C] dark:text-[#80D5C4] hover:underline inline-flex items-center gap-1"
                           >
-                            <Plus className="w-3.5 h-3.5" />
+                            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>Add Lead</span>
                           </button>
                         )}
@@ -791,7 +791,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
             type="button"
             onClick={handleApplyBulkUpdates}
             disabled={isApplyingBulk || (!bulkStage && !bulkRepId)}
-            className="ml-auto px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors disabled:opacity-50"
+            className="ml-auto px-4 py-1.5 rounded-lg text-xs font-semibold bg-[#00695C] hover:bg-[#005449] text-white transition-colors disabled:opacity-50"
           >
             {isApplyingBulk ? 'Applying...' : 'Apply Updates'}
           </button>

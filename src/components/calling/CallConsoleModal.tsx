@@ -6,13 +6,7 @@ import {
   Mic,
   MicOff,
   Volume2,
-  Clock,
   CheckCircle2,
-  Calendar,
-  FileText,
-  User,
-  Sparkles,
-  PhoneForwarded,
   Pause,
   Play,
   AlertCircle
@@ -229,9 +223,9 @@ export const CallConsoleModal: React.FC<CallConsoleModalProps> = ({
         {/* Header Bar */}
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-[#00201B] flex items-center justify-between border-b border-[#475569]/30 shrink-0">
           <div className="flex items-center space-x-2.5 min-w-0">
-            <div className="w-2.5 h-2.5 rounded-full bg-[#80D5C4] animate-pulse shrink-0" />
+            <div className="w-2.5 h-2.5 rounded-full bg-[#80D5C4] motion-safe:animate-pulse shrink-0" aria-hidden="true" />
             <span id="modal-call-console-title" className="text-xs font-semibold tracking-wide uppercase text-[#80D5C4] m3-label-large truncate">
-              TeleCRM In-App Telecaller
+              DialPulse Call Logger (Simulated Audio)
             </span>
           </div>
           <button
@@ -275,25 +269,29 @@ export const CallConsoleModal: React.FC<CallConsoleModalProps> = ({
             {/* Status & Timer */}
             {callState === 'ringing' ? (
               <div className="space-y-3">
-                <div className="text-sm font-medium text-amber-300 animate-pulse flex items-center justify-center space-x-2">
-                  <span className="inline-block w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
-                  <span>Dialing Indian Mobile Gateway... (Ringing)</span>
+                <div className="text-sm font-medium text-amber-300 flex items-center justify-center space-x-2">
+                  <span className="inline-block w-2 h-2 rounded-full bg-amber-400" aria-hidden="true" />
+                  <span>Simulated call session starting...</span>
                 </div>
+                <p className="text-[11px] text-[#94A3B8] max-w-xs">
+                  No carrier trunk is connected. Call duration, outcome, and compliance checks are saved to your CRM record.
+                </p>
                 <button
+                  type="button"
                   onClick={handleManualAnswer}
                   className="px-5 py-2.5 rounded-full bg-[#00695C] hover:bg-[#005449] text-xs font-medium text-white transition-all shadow-md min-h-[44px]"
                 >
-                  ⚡ Simulate Customer Pickup
+                  Start Call Timer Now
                 </button>
               </div>
             ) : (
               <div className="space-y-1">
-                <div className="text-3xl font-mono font-bold text-white tracking-wider">
+                <div className="text-3xl font-mono font-bold text-white tracking-wider tabular-nums">
                   {formatTimer(durationSeconds)}
                 </div>
                 <div className="text-xs text-[#80D5C4] font-medium flex items-center justify-center space-x-1.5">
-                  <span className="w-2 h-2 rounded-full bg-[#80D5C4]"></span>
-                  <span>Call Connected (HD Voice Simulated)</span>
+                  <span className="w-2 h-2 rounded-full bg-[#80D5C4]" aria-hidden="true" />
+                  <span>Call Timer Active (Simulated Audio)</span>
                 </div>
               </div>
             )}
@@ -303,33 +301,37 @@ export const CallConsoleModal: React.FC<CallConsoleModalProps> = ({
               <div className="grid grid-cols-3 gap-4 mt-8 w-full max-w-xs">
                 {/* Mute */}
                 <button
+                  type="button"
+                  aria-pressed={isMuted}
                   onClick={() => setIsMuted(!isMuted)}
-                  className={`flex flex-col items-center justify-center p-3.5 rounded-[20px] border transition-all ${
+                  className={`flex flex-col items-center justify-center p-3.5 rounded-[20px] border transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#80D5C4] ${
                     isMuted
                       ? 'bg-[#FFDAD6]/20 border-[#BA1A1A] text-[#FFB4AB]'
                       : 'bg-white/5 border-white/10 hover:bg-white/10 text-[#F1F5F9]'
                   }`}
                 >
-                  {isMuted ? <MicOff className="w-5 h-5 mb-1 text-[#FFB4AB]" /> : <Mic className="w-5 h-5 mb-1" />}
+                  {isMuted ? <MicOff className="w-5 h-5 mb-1 text-[#FFB4AB]" aria-hidden="true" /> : <Mic className="w-5 h-5 mb-1" aria-hidden="true" />}
                   <span className="text-[11px] font-medium">{isMuted ? 'Unmute' : 'Mute'}</span>
                 </button>
 
                 {/* Hold */}
                 <button
+                  type="button"
+                  aria-pressed={isOnHold}
                   onClick={() => setIsOnHold(!isOnHold)}
-                  className={`flex flex-col items-center justify-center p-3.5 rounded-[20px] border transition-all ${
+                  className={`flex flex-col items-center justify-center p-3.5 rounded-[20px] border transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#80D5C4] ${
                     isOnHold
                       ? 'bg-amber-500/20 border-amber-500 text-amber-300'
                       : 'bg-white/5 border-white/10 hover:bg-white/10 text-[#F1F5F9]'
                   }`}
                 >
-                  {isOnHold ? <Play className="w-5 h-5 mb-1 text-amber-400" /> : <Pause className="w-5 h-5 mb-1" />}
+                  {isOnHold ? <Play className="w-5 h-5 mb-1 text-amber-400" aria-hidden="true" /> : <Pause className="w-5 h-5 mb-1" aria-hidden="true" />}
                   <span className="text-[11px] font-medium">{isOnHold ? 'Resume' : 'Hold'}</span>
                 </button>
 
                 {/* Speaker */}
                 <div className="flex flex-col items-center justify-center p-3.5 rounded-[20px] border bg-white/5 border-white/10 text-[#F1F5F9]">
-                  <Volume2 className="w-5 h-5 mb-1 text-[#80D5C4]" />
+                  <Volume2 className="w-5 h-5 mb-1 text-[#80D5C4]" aria-hidden="true" />
                   <span className="text-[11px] font-medium">Headset</span>
                 </div>
               </div>
@@ -339,11 +341,13 @@ export const CallConsoleModal: React.FC<CallConsoleModalProps> = ({
             <div className="mt-8">
               <button
                 id="btn-end-call"
+                type="button"
+                aria-label="End call and open wrap-up disposition"
                 onClick={handleEndCall}
-                className="w-16 h-16 rounded-full bg-[#BA1A1A] hover:bg-[#93000A] text-white flex items-center justify-center shadow-lg transition-transform active:scale-95"
+                className="w-16 h-16 rounded-full bg-[#BA1A1A] hover:bg-[#93000A] text-white flex items-center justify-center shadow-lg transition-transform active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                 title="Hang up and open wrap-up disposition"
               >
-                <PhoneOff className="w-7 h-7" />
+                <PhoneOff className="w-7 h-7" aria-hidden="true" />
               </button>
               <p className="text-xs text-[#A2ADA9] mt-2.5 font-medium">End Call &amp; Save Outcome</p>
             </div>
@@ -357,20 +361,24 @@ export const CallConsoleModal: React.FC<CallConsoleModalProps> = ({
                 <p className="text-xs text-[#A2ADA9] truncate">Duration: {formatTimer(durationSeconds)} with {lead.name}</p>
               </div>
               <div className="w-8 h-8 rounded-full bg-[#004F46] text-[#80D5C4] flex items-center justify-center shrink-0">
-                <CheckCircle2 className="w-4 h-4" />
+                <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
               </div>
             </div>
 
             {saveError && (
-              <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200 flex items-start space-x-2">
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <div
+                role="alert"
+                aria-live="assertive"
+                className="p-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200 flex items-start space-x-2"
+              >
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>{saveError}</span>
               </div>
             )}
 
             {/* Outcome dropdown */}
             <div>
-              <label className="block text-xs font-medium text-[#C4C7C5] mb-1.5">
+              <label htmlFor="select-call-outcome" className="block text-xs font-medium text-[#C4C7C5] mb-1.5">
                 Call Outcome *
               </label>
               <select
@@ -392,7 +400,7 @@ export const CallConsoleModal: React.FC<CallConsoleModalProps> = ({
 
             {/* Notes */}
             <div>
-              <label className="block text-xs font-medium text-[#C4C7C5] mb-1.5">
+              <label htmlFor="textarea-call-notes" className="block text-xs font-medium text-[#C4C7C5] mb-1.5">
                 Call Notes &amp; Discussion Summary
               </label>
               <textarea
@@ -401,13 +409,13 @@ export const CallConsoleModal: React.FC<CallConsoleModalProps> = ({
                 placeholder="e.g. Client requested customized pricing sheet, asked to call back post lunch..."
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                className="w-full p-3.5 bg-[#272B2A] border border-transparent rounded-[18px] text-base sm:text-xs text-white placeholder-[#475569] focus:outline-none focus:ring-2 focus:ring-[#80D5C4]"
+                className="w-full p-3.5 bg-[#272B2A] border border-transparent rounded-[18px] text-base sm:text-xs text-white placeholder-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#80D5C4]"
               />
             </div>
 
             {/* Callback Reminder Date/Time */}
             <div>
-              <label className="block text-xs font-medium text-[#C4C7C5] mb-1.5 flex flex-wrap items-center justify-between gap-1">
+              <label htmlFor="input-call-callback" className="block text-xs font-medium text-[#C4C7C5] mb-1.5 flex flex-wrap items-center justify-between gap-1">
                 <span>Set Callback Reminder (Optional)</span>
                 <span className="text-[10px] text-[#80D5C4] font-normal">Adds to Callbacks Due list</span>
               </label>

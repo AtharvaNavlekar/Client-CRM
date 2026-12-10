@@ -220,7 +220,7 @@ export const LeadCard: React.FC<LeadCardProps> = ({
             onOpenChat?.(lead);
           }}
           aria-label={`Chat with ${lead.name} on WhatsApp`}
-          className="flex-1 min-h-[44px] flex items-center justify-center gap-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white active:scale-[0.98] transition-all"
+          className="flex-1 min-h-[44px] flex items-center justify-center gap-2 rounded-xl text-xs font-semibold bg-[#00695C] hover:bg-[#005449] text-white active:scale-[0.98] transition-all"
         >
           <MessageSquare className="w-4 h-4 text-emerald-200" />
           <span>WhatsApp</span>
