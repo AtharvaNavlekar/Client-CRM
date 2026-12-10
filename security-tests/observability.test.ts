@@ -46,13 +46,20 @@ export async function runObservabilityTests(): Promise<TestResult[]> {
   // Test 3: Metrics Endpoint
   start = Date.now();
   try {
-    const res = await fetch(`${BASE_URL}/metrics`);
-    const text = await res.text();
-    if (res.status === 200 && text.includes('http_requests_total')) {
-      record('Prometheus Metrics Endpoint (/metrics)', true, 'Metrics exposed correctly.', start);
-    } else {
-      record('Prometheus Metrics Endpoint (/metrics)', false, `Unexpected metrics response.`, start, 'Medium');
+    const endpoints = ['/metrics', '/health/metrics'];
+    const token = process.env.METRICS_AUTH_TOKEN?.trim();
+    for (const endpoint of endpoints) {
+      const denied = await fetch(BASE_URL + endpoint);
+      const bad = await fetch(BASE_URL + endpoint, {headers:{Authorization:'Bearer invalid-synthetic-token'}});
+      if (denied.status !== 401 || bad.status !== 401) throw new Error('Anonymous or invalid metrics credential accepted');
+      if (token) {
+        const allowed = await fetch(BASE_URL + endpoint, {headers:{Authorization:'Bearer '+token}});
+        if (allowed.status !== 200 || !(await allowed.text()).includes('http_requests_total')) throw new Error('Authorized metrics scrape failed');
+      } else if (process.env.CI === 'true') {
+        throw new Error('CI scrape credential not configured');
+      }
     }
+    record('Prometheus Metrics Endpoint (/metrics)', true, token ? 'Both metrics endpoints deny anonymous/invalid requests and permit authorized scrapes.' : 'Anonymous and invalid credentials denied; positive scrape test requires configured token.', start);
   } catch (err: any) {
     record('Prometheus Metrics Endpoint (/metrics)', false, `Error: ${err.message}`, start, 'Medium');
   }

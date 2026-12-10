@@ -75,6 +75,9 @@ jobs:
           MFA_KEY_VAL="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
           echo "::add-mask::${MFA_KEY_VAL}"
           echo "MFA_ENCRYPTION_KEY=${MFA_KEY_VAL}" >> "$GITHUB_ENV"
+          METRICS_TOKEN_VAL="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+          echo "::add-mask::${METRICS_TOKEN_VAL}"
+          echo "METRICS_AUTH_TOKEN=${METRICS_TOKEN_VAL}" >> "$GITHUB_ENV"
 
       - name: Install dependencies (frozen Bun lockfile)
         run: bun install --frozen-lockfile
@@ -267,6 +270,9 @@ jobs:
           MFA_KEY_VAL="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
           echo "::add-mask::${MFA_KEY_VAL}"
           echo "MFA_ENCRYPTION_KEY=${MFA_KEY_VAL}" >> "$GITHUB_ENV"
+          METRICS_TOKEN_VAL="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+          echo "::add-mask::${METRICS_TOKEN_VAL}"
+          echo "METRICS_AUTH_TOKEN=${METRICS_TOKEN_VAL}" >> "$GITHUB_ENV"
 
       - name: Install dependencies (frozen Bun lockfile)
         run: bun install --frozen-lockfile

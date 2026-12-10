@@ -51,10 +51,10 @@ test('live production role separation and concurrent HTTP permission revocation'
       console.log(rules);
     }
     const unsafe = spawnSync(process.execPath, ['--import', 'tsx', path.join(process.cwd(), 'tests', 'fixtures', 'tenant-runtime-child.ts')], {
-      env: { ...process.env, NODE_ENV: 'production', K_SERVICE: '', DIALPULSE_NO_AUTOSTART: 'true', TENANT_DATABASE_URL: roleUrl(tenantRole, tenantPassword), DP_TEST_EXPECT_UNSAFE_ROLE: 'true' }, encoding: 'utf8', timeout: 15000
+      env: { ...process.env, NODE_ENV: 'production', K_SERVICE: '', DIALPULSE_NO_AUTOSTART: 'true', TENANT_DATABASE_URL: roleUrl(tenantRole, tenantPassword), SKIP_DEV_PROVISIONING: 'true', RATE_LIMIT_STORE: 'memory', RATE_LIMIT_REQUIRE_REDIS: 'false', DP_TEST_EXPECT_UNSAFE_ROLE: 'true' }, encoding: 'utf8', timeout: 15000
     });
     assert.equal(unsafe.status, 0, 'Production startup guard did not reject owner credentials');
-    assert.match(unsafe.stdout, /RUNTIME_TEST_PASS/);
+    assert.match(unsafe.stdout, /RUNTIME_TEST_PASS: owner rejected/);
 
     const [actor] = await db.select().from(users).where(eq(users.email, 'priya@telecrm.in'));
     assert.ok(actor?.tenantId && actor.teamId);

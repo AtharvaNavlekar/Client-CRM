@@ -111,3 +111,18 @@ test('pre-authentication ingress limit blocks before expensive handler and prese
     assert.equal((await fetch(base+'/health/live')).status,200);
   } finally {server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });
+
+
+test('public API handlers do not bypass authentication on other methods or protected paths', async () => {
+  const base = process.env.TEST_URL || 'http://127.0.0.1:3000';
+  const checks = [
+    ['GET','/api/auth/login'],['GET','/api/auth/refresh'],['POST','/api/health'],
+    ['GET','/api/auth/me?path=/api/health'],['GET','/api/leads?path=/api/auth/login']
+  ];
+  for (const [method,path] of checks) {
+    const response = await fetch(base+path,{method,...(method==='POST'?{headers:{'Content-Type':'application/json'},body:'{}'}:{})});
+    assert.equal(response.status,401,method+' '+path);
+    await response.arrayBuffer();
+  }
+  assert.equal((await fetch(base+'/api/health')).status,200);
+});

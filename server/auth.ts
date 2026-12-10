@@ -113,19 +113,8 @@ export async function actionRequiresApproval(user: User, action: Action): Promis
 // expiration, and session-to-user / session-to-tenant bindings.
 export const authenticateToken: express.RequestHandler = async (req, res, next) => {
   const path = req.originalUrl ? req.originalUrl.split('?')[0] : req.path;
-  const isPublic =
-    path === '/api/health' ||
-    path === '/api/auth/login' ||
-    path === '/api/auth/refresh' ||
-    req.path === '/health' ||
-    req.path === '/auth/login' ||
-    req.path === '/auth/refresh' ||
-    req.path === '/api/auth/login';
-
-  if (isPublic) {
-    return next();
-  }
-
+  // Public health, login and refresh handlers are registered before this middleware.
+  // Never bypass the protected chain based on a request-controlled path.
   const knownPrefixes = [
     '/api/auth', '/api/leads', '/api/calls', '/api/messages', '/api/tickets',
     '/api/users', '/api/settings', '/api/teams', '/api/reports', '/api/compliance',
@@ -194,7 +183,8 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
       });
     }
 
-    if (new Date(session.expiresAt).getTime() <= Date.now()) {
+    const sessionExpiry = Date.parse(session.expiresAt);
+    if (!Number.isFinite(sessionExpiry) || sessionExpiry <= Date.now()) {
       return res.status(401).json({
         error: 'Session has expired. Please log in again.',
         code: 'SESSION_EXPIRED'

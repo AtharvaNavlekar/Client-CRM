@@ -446,27 +446,6 @@ export async function configureApp(
   targetApp.use(telemetryMiddleware);
 
 
-  // 3. Global Authentication Middleware (validates JWT tokens in Authorization header)
-  targetApp.use('/api', authenticateToken);
-  targetApp.use('/api', enforceTenantScope);
-  targetApp.use('/api', verifyTenantActive);
-
-  // 4. General Authenticated API Rate Limiter (runs after verified tenant/user context)
-  targetApp.use('/api', rateLimiters.authenticatedApi);
-
-  // Apply impersonation enforcement for raw tenant data and configuration routes
-  targetApp.use('/api/leads', enforceImpersonationForRawData);
-  targetApp.use('/api/calls', enforceImpersonationForRawData);
-  targetApp.use('/api/messages', enforceImpersonationForRawData);
-  targetApp.use('/api/tickets', enforceImpersonationForRawData);
-  targetApp.use('/api/teams', enforceImpersonationForRawData);
-  targetApp.use('/api/reports', enforceImpersonationForRawData);
-  targetApp.use('/api/settings', enforceImpersonationForRawData);
-  targetApp.use('/api/jobs', enforceImpersonationForRawData);
-  targetApp.use('/api/compliance', enforceImpersonationForRawData);
-  targetApp.use('/api/users', enforceImpersonationForRawData);
-  targetApp.use('/api/transcribe', enforceImpersonationForRawData);
-
 function parseCookies(cookieHeader?: string): Record<string, string> {
   const list: Record<string, string> = Object.create(null);
   if (!cookieHeader) return list;
@@ -668,6 +647,35 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     res.cookie('refreshToken', rotated.refreshToken, refreshCookieOptions(req, rotated.rememberSession ? remainingMs : undefined));
     res.json({ token: rotated.token, userId: rotated.userId, expiresIn: JWT_EXPIRY });
   });
+
+  // Health check for testing
+  targetApp.get('/api/health', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ status: 'ok' });
+  });
+
+  // Public handlers above are explicitly registered and terminate the request.
+  // Every remaining API route enters the protected middleware chain.
+  // 3. Global Authentication Middleware (validates JWT tokens in Authorization header)
+  targetApp.use('/api', authenticateToken);
+  targetApp.use('/api', enforceTenantScope);
+  targetApp.use('/api', verifyTenantActive);
+
+  // 4. General Authenticated API Rate Limiter (runs after verified tenant/user context)
+  targetApp.use('/api', rateLimiters.authenticatedApi);
+
+  // Apply impersonation enforcement for raw tenant data and configuration routes
+  targetApp.use('/api/leads', enforceImpersonationForRawData);
+  targetApp.use('/api/calls', enforceImpersonationForRawData);
+  targetApp.use('/api/messages', enforceImpersonationForRawData);
+  targetApp.use('/api/tickets', enforceImpersonationForRawData);
+  targetApp.use('/api/teams', enforceImpersonationForRawData);
+  targetApp.use('/api/reports', enforceImpersonationForRawData);
+  targetApp.use('/api/settings', enforceImpersonationForRawData);
+  targetApp.use('/api/jobs', enforceImpersonationForRawData);
+  targetApp.use('/api/compliance', enforceImpersonationForRawData);
+  targetApp.use('/api/users', enforceImpersonationForRawData);
+  targetApp.use('/api/transcribe', enforceImpersonationForRawData);
 
   targetApp.get('/api/auth/mfa/status', async (req, res) => {
     assertNoQueryParams(req.query as Record<string, unknown>);
@@ -2945,12 +2953,6 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     validateFeatureCheckQuery(req.query as Record<string, unknown>);
     res.json({ ok: true });
   }));
-
-  // Health check for testing
-  targetApp.get('/api/health', (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ status: 'ok' });
-  });
 
   // 404 handler for API routes
   targetApp.all('/api/*', (req, res, next) => {
