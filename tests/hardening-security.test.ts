@@ -887,6 +887,38 @@ test('DP-SEC-001-C..H & H01 live API: auth, compliance, settings, backups, platf
   });
   assert.equal(formCsrfRes.status, 403);
 
+  // Verify persistence across multiple real rotations, including omitted consent.
+  // Test on synthetic fixtures only, no cookie contents written to logs.
+  const readSessionDeadline = async (token: string) => {
+    const res = await apiReq('/api/auth/sessions', { token });
+    assert.equal(res.status, 200);
+    const current = res.data?.sessions?.find((session: any) => session.current);
+    assert.ok(current && typeof current.expiresAt === 'string');
+    return Date.parse(current.expiresAt);
+  };
+  for (const mode of [true, false, undefined]) {
+    const signedIn = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'amit@telecrm.in', password: DEMO_PASSWORD, rememberMe: mode })
+    });
+    assert.equal(signedIn.status, 200);
+    let token = (await signedIn.json()).token as string;
+    let cookie = signedIn.headers.get('set-cookie') || '';
+    const deadline = await readSessionDeadline(token);
+    const expectedTtl = mode === true ? 7 * 24 * 3600_000 : 12 * 3600_000;
+    assert.ok(Math.abs(deadline - Date.now() - expectedTtl) < 120_000, 'Session lifetime must match explicit consent');
+    for (let i = 0; i < 2; i++) {
+      assert.equal(/Max-Age=/i.test(cookie), mode === true, 'Persistence consent must survive rotation');
+      const result = await apiReq('/api/auth/refresh', { method: 'POST', body: {}, headers: { Cookie: cookie.split(';')[0] } });
+      assert.equal(result.status, 200);
+      cookie = result.headers.get('set-cookie') || '';
+      token = result.data.token;
+      assert.equal(await readSessionDeadline(token), deadline, 'Absolute session deadline changed');
+    }
+    assert.equal(/Max-Age=/i.test(cookie), mode === true);
+    assert.equal((await apiReq('/api/auth/logout', { method: 'POST', token, body: {} })).status, 200);
+  }
+
   // Clean up test session via authorized logout
   const remBody = await rememberedLogin.json();
   if (remBody?.token) {

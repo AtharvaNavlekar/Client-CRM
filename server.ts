@@ -555,7 +555,9 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const sessionId = crypto.randomUUID();
 
     const now = new Date();
-    const sessionTtlMs = rememberMe === false ? EPHEMERAL_SESSION_TTL_MS : REMEMBERED_SESSION_TTL_MS;
+    // Only explicit consent creates a persistent refresh cookie.
+    const rememberSession = rememberMe === true;
+    const sessionTtlMs = rememberSession ? REMEMBERED_SESSION_TTL_MS : EPHEMERAL_SESSION_TTL_MS;
     const expiresAt = new Date(now.getTime() + sessionTtlMs);
 
     let setupOnly = false;
@@ -568,6 +570,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
         await tx.insert(sessions).values({
         mfaVerifiedAt: factor.verifiedAt,
         mfaSetupOnly: Boolean(factor.setupOnly),
+        rememberSession: !factor.setupOnly && rememberSession,
         id: sessionId,
         userId: user.id,
         tenantId: user.tenantId,
@@ -601,7 +604,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     await adapterLogAudit(req, 'USER_LOGIN', `${user.name} logged into DialPulse CRM`, { id: user.id, name: user.name, role: user.role }, getClientIp(req));
     
     if (setupOnly) res.clearCookie('refreshToken', refreshCookieOptions(req));
-    else res.cookie('refreshToken', rawRefreshToken, refreshCookieOptions(req, rememberMe === true ? sessionTtlMs : undefined));
+    else res.cookie('refreshToken', rawRefreshToken, refreshCookieOptions(req, rememberSession ? sessionTtlMs : undefined));
 
     let rolePermission = null;
     try {
@@ -645,8 +648,12 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     }
 
     const remainingMs = new Date(rotated.expiresAt).getTime() - Date.now();
-    const persistentMaxAgeMs = remainingMs > EPHEMERAL_SESSION_TTL_MS ? remainingMs : undefined;
-    res.cookie('refreshToken', rotated.refreshToken, refreshCookieOptions(req, persistentMaxAgeMs));
+    // Rotation does not change persistence consent or extend the original deadline.
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+      res.clearCookie('refreshToken', refreshCookieOptions(req));
+      return res.status(401).json({ error: 'Refresh session is invalid or no longer active', code: 'TOKEN_EXPIRED' });
+    }
+    res.cookie('refreshToken', rotated.refreshToken, refreshCookieOptions(req, rotated.rememberSession ? remainingMs : undefined));
     res.json({ token: rotated.token, userId: rotated.userId, expiresIn: JWT_EXPIRY });
   });
 
