@@ -293,13 +293,14 @@ export const requireMetricsAuth: express.RequestHandler = async (req, res, next)
   const configuredToken = process.env.METRICS_AUTH_TOKEN?.trim();
   const authHeader = req.headers.authorization;
   const bearer = typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  const validBearer = bearer.length > 0 && bearer.length <= 8192;
-  // Two independently verified credential types, one allow decision. An invalid
-  // or absent credential cannot skip authorization or access DB/metrics data.
-  const scrapeAllowed = validBearer && verifyMetricsScrapeToken(bearer, configuredToken);
-  const staffAllowed = validBearer && !scrapeAllowed && await verifyMetricsPlatformAccess(bearer);
-  if (!(scrapeAllowed || staffAllowed)) return res.status(401).json({
+  const deny = () => res.status(401).json({
     error: 'Authentication required to access metrics endpoint.', code: 'UNAUTHORIZED'
   });
-  return next();
+  if (!bearer || bearer.length > 8192) return deny();
+  // Both credential mechanisms verify the bounded input independently.
+  // No request-dependent short circuit skips a credential verification.
+  const scrapeAllowed = verifyMetricsScrapeToken(bearer, configuredToken);
+  const staffAllowed = await verifyMetricsPlatformAccess(bearer);
+  if (scrapeAllowed || staffAllowed) return next();
+  return deny();
 };

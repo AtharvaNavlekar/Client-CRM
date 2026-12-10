@@ -567,6 +567,12 @@ test('DP-SEC-001-H unit: requireMetricsAuth fails closed in production or when s
     assert.equal(wrong.nextCalled, false);
     assert.equal(wrong.status, 401);
 
+    for (const invalid of ['Bearer ', 'Basic synthetic', 'Bearer ' + 'x'.repeat(8193), 'Bearer synthetic-metrics-token-12345']) {
+      const rejected = await runMiddleware(invalid);
+      assert.equal(rejected.nextCalled, false);
+      assert.equal(rejected.status, 401);
+    }
+
     // Matching scrape token allowed
     const ok = await runMiddleware('Bearer synthetic-metrics-token-123456');
     assert.equal(ok.nextCalled, true);
