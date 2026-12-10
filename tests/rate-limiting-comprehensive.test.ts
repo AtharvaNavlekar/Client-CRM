@@ -4,6 +4,7 @@ import http from 'node:http';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import Redis from 'ioredis';
 import {
   createRateLimiters,
@@ -423,6 +424,7 @@ describe('DialPulse CRM — Comprehensive Distributed Rate Limiting Suite', () =
           policies: {
             ...buildTestConfig().policies,
             authenticatedApi: { windowMs: 60_000, limit: 6 },
+            ingressIp: { windowMs: 60_000, limit: 200 },
             messageSending: { windowMs: 60_000, limit: 10 },
             messageRecipient: { windowMs: 60_000, limit: 3 },
             aiTranscription: { windowMs: 60_000, limit: 5 },
@@ -437,6 +439,7 @@ describe('DialPulse CRM — Comprehensive Distributed Rate Limiting Suite', () =
         app.set('trust proxy', cfg.trustProxy);
         app.use(express.json());
 
+        app.use(rateLimit(limiters.ingressIpOptions));
         // Simulated verified auth & server-derived securityContext (ignores spoofed headers)
         app.use((req, _res, next) => {
           const userTag = (req.headers['x-test-user'] as string) || 'tenant-a:user-1';
@@ -510,6 +513,19 @@ describe('DialPulse CRM — Comprehensive Distributed Rate Limiting Suite', () =
     after(async () => {
       await Promise.all([stopHttpServer(serverA), stopHttpServer(serverB)]);
       await Promise.all([redisA.disconnect(), redisB.disconnect()]);
+    });
+
+    it('shares the pre-authentication IP ceiling across Redis-backed instances', async () => {
+      // Use a distinct synthetic source and a non-expensive route that consumes only ingress.
+      const headers = { 'X-Forwarded-For': '198.51.100.199' };
+      // A missing path still traverses the ingress limiter before routing.
+      for (let i=0;i<200;i++) {
+        const result = await fetch((i%2===0?urlA:urlB)+'/ingress-fixture-missing',{headers});
+        assert.equal(result.status,404);
+      }
+      const blocked=await fetch(urlB+'/ingress-fixture-missing',{headers});
+      assert.equal(blocked.status,429);
+      assert.equal((await blocked.json()).policy,'ingress_ip');
     });
 
     it('shares counters in Redis across two separate Express instances (3 on A + 3 on B -> 7th blocked on both)', async () => {

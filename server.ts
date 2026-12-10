@@ -67,6 +67,7 @@ import { leadRepository } from './server/repositories/lead.repository';
 import path from 'path';
 import crypto from 'crypto';
 import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
 import cors from 'cors';
 import { redisService } from './server/infrastructure/redis';
 import {
@@ -356,9 +357,17 @@ export async function configureApp(
     helmet({
       contentSecurityPolicy: { directives: browser.directives },
       crossOriginEmbedderPolicy: false,
-      frameguard: browser.allowPreviewFraming ? false : { action: 'deny' }
+      frameguard: { action: 'deny' }
     })
   );
+  // The default remains DENY. The verified AI Studio runtime requires an
+  // explicit CSP ancestor allowlist in place of conflicting X-Frame-Options.
+  // No request header or query parameter selects this exception.
+  targetApp.use((_req, res, next) => {
+    if (browser.allowPreviewFraming) res.removeHeader('X-Frame-Options');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), payment=(), usb=(), microphone=(self)');
+    next();
+  });
   targetApp.use(cors({
     origin: (origin, callback) => callback(null, !origin || browser.allowsOrigin(origin)),
     credentials: true,
@@ -366,6 +375,18 @@ export async function configureApp(
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Idempotency-Key', 'X-Idempotency-Key'],
     exposedHeaders: ['Content-Disposition', 'RateLimit', 'RateLimit-Policy', 'Retry-After']
   }));
+
+  // Protect unauthenticated and public requests before parsing, I/O or auth.
+  // 2. Initialize Distributed Rate Limiting Suite (waits for Redis readiness if configured)
+  const rateLimiters = await createRateLimiters({
+    config: rlConfig,
+    ...(options.rateLimiterOptions || {})
+  });
+  logger.info('[INIT] Rate limiting initialized', {
+    storeType: rateLimiters.activeStoreType,
+    requireRedis: rlConfig.requireRedis
+  });
+  targetApp.use(rateLimit(rateLimiters.ingressIpOptions));
 
   // --------------------------------------------------------------------------
   // AI CRAWLER & SCRAPING AGENT BLOCKING MIDDLEWARE (Feature 2)
@@ -424,36 +445,6 @@ export async function configureApp(
   // 1. Observability & Telemetry
   targetApp.use(telemetryMiddleware);
 
-  // 2. Initialize Distributed Rate Limiting Suite (waits for Redis readiness if configured)
-  const rateLimiters = await createRateLimiters({
-    config: rlConfig,
-    ...(options.rateLimiterOptions || {})
-  });
-  logger.info('[INIT] Rate limiting initialized', {
-    storeType: rateLimiters.activeStoreType,
-    requireRedis: rlConfig.requireRedis
-  });
-
-  // 3. Global Authentication Middleware (validates JWT tokens in Authorization header)
-  targetApp.use('/api', authenticateToken);
-  targetApp.use('/api', enforceTenantScope);
-  targetApp.use('/api', verifyTenantActive);
-
-  // 4. General Authenticated API Rate Limiter (runs after verified tenant/user context)
-  targetApp.use('/api', rateLimiters.authenticatedApi);
-
-  // Apply impersonation enforcement for raw tenant data and configuration routes
-  targetApp.use('/api/leads', enforceImpersonationForRawData);
-  targetApp.use('/api/calls', enforceImpersonationForRawData);
-  targetApp.use('/api/messages', enforceImpersonationForRawData);
-  targetApp.use('/api/tickets', enforceImpersonationForRawData);
-  targetApp.use('/api/teams', enforceImpersonationForRawData);
-  targetApp.use('/api/reports', enforceImpersonationForRawData);
-  targetApp.use('/api/settings', enforceImpersonationForRawData);
-  targetApp.use('/api/jobs', enforceImpersonationForRawData);
-  targetApp.use('/api/compliance', enforceImpersonationForRawData);
-  targetApp.use('/api/users', enforceImpersonationForRawData);
-  targetApp.use('/api/transcribe', enforceImpersonationForRawData);
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
   const list: Record<string, string> = Object.create(null);
@@ -555,7 +546,9 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const sessionId = crypto.randomUUID();
 
     const now = new Date();
-    const sessionTtlMs = rememberMe === false ? EPHEMERAL_SESSION_TTL_MS : REMEMBERED_SESSION_TTL_MS;
+    // Only explicit consent creates a persistent refresh cookie.
+    const rememberSession = rememberMe === true;
+    const sessionTtlMs = rememberSession ? REMEMBERED_SESSION_TTL_MS : EPHEMERAL_SESSION_TTL_MS;
     const expiresAt = new Date(now.getTime() + sessionTtlMs);
 
     let setupOnly = false;
@@ -568,6 +561,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
         await tx.insert(sessions).values({
         mfaVerifiedAt: factor.verifiedAt,
         mfaSetupOnly: Boolean(factor.setupOnly),
+        rememberSession: !factor.setupOnly && rememberSession,
         id: sessionId,
         userId: user.id,
         tenantId: user.tenantId,
@@ -601,7 +595,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     await adapterLogAudit(req, 'USER_LOGIN', `${user.name} logged into DialPulse CRM`, { id: user.id, name: user.name, role: user.role }, getClientIp(req));
     
     if (setupOnly) res.clearCookie('refreshToken', refreshCookieOptions(req));
-    else res.cookie('refreshToken', rawRefreshToken, refreshCookieOptions(req, rememberMe === true ? sessionTtlMs : undefined));
+    else res.cookie('refreshToken', rawRefreshToken, refreshCookieOptions(req, rememberSession ? sessionTtlMs : undefined));
 
     let rolePermission = null;
     try {
@@ -645,10 +639,43 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     }
 
     const remainingMs = new Date(rotated.expiresAt).getTime() - Date.now();
-    const persistentMaxAgeMs = remainingMs > EPHEMERAL_SESSION_TTL_MS ? remainingMs : undefined;
-    res.cookie('refreshToken', rotated.refreshToken, refreshCookieOptions(req, persistentMaxAgeMs));
+    // Rotation does not change persistence consent or extend the original deadline.
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+      res.clearCookie('refreshToken', refreshCookieOptions(req));
+      return res.status(401).json({ error: 'Refresh session is invalid or no longer active', code: 'TOKEN_EXPIRED' });
+    }
+    res.cookie('refreshToken', rotated.refreshToken, refreshCookieOptions(req, rotated.rememberSession ? remainingMs : undefined));
     res.json({ token: rotated.token, userId: rotated.userId, expiresIn: JWT_EXPIRY });
   });
+
+  // Health check for testing
+  targetApp.get('/api/health', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ status: 'ok' });
+  });
+
+  // Public handlers above are explicitly registered and terminate the request.
+  // Every remaining API route enters the protected middleware chain.
+  // 3. Global Authentication Middleware (validates JWT tokens in Authorization header)
+  targetApp.use('/api', authenticateToken);
+  targetApp.use('/api', enforceTenantScope);
+  targetApp.use('/api', verifyTenantActive);
+
+  // 4. General Authenticated API Rate Limiter (runs after verified tenant/user context)
+  targetApp.use('/api', rateLimiters.authenticatedApi);
+
+  // Apply impersonation enforcement for raw tenant data and configuration routes
+  targetApp.use('/api/leads', enforceImpersonationForRawData);
+  targetApp.use('/api/calls', enforceImpersonationForRawData);
+  targetApp.use('/api/messages', enforceImpersonationForRawData);
+  targetApp.use('/api/tickets', enforceImpersonationForRawData);
+  targetApp.use('/api/teams', enforceImpersonationForRawData);
+  targetApp.use('/api/reports', enforceImpersonationForRawData);
+  targetApp.use('/api/settings', enforceImpersonationForRawData);
+  targetApp.use('/api/jobs', enforceImpersonationForRawData);
+  targetApp.use('/api/compliance', enforceImpersonationForRawData);
+  targetApp.use('/api/users', enforceImpersonationForRawData);
+  targetApp.use('/api/transcribe', enforceImpersonationForRawData);
 
   targetApp.get('/api/auth/mfa/status', async (req, res) => {
     assertNoQueryParams(req.query as Record<string, unknown>);
@@ -2926,12 +2953,6 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     validateFeatureCheckQuery(req.query as Record<string, unknown>);
     res.json({ ok: true });
   }));
-
-  // Health check for testing
-  targetApp.get('/api/health', (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ status: 'ok' });
-  });
 
   // 404 handler for API routes
   targetApp.all('/api/*', (req, res, next) => {

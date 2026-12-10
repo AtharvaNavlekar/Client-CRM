@@ -12,6 +12,7 @@ export const sessions = pgTable('sessions', {
   lastUsedAt: timestamp('last_used_at', { mode: 'string' }).notNull(),
   mfaVerifiedAt: timestamp('mfa_verified_at', { mode: 'string' }),
   mfaSetupOnly: boolean('mfa_setup_only').notNull().default(false),
+  rememberSession: boolean('remember_session').notNull().default(false),
   revokedAt: timestamp('revoked_at', { mode: 'string' }),
   revokeReason: text('revoke_reason'),
   createdIp: text('created_ip'),

@@ -7,7 +7,7 @@ import { app, configureApp } from '../../server';
 
 async function main() {
   if (process.env.DP_TEST_EXPECT_UNSAFE_ROLE === 'true') {
-    await assert.rejects(verifyRuntimeDatabaseRoles());
+    await assert.rejects(verifyRuntimeDatabaseRoles(), /Unsafe runtime database role or missing RLS migration/);
     console.log('RUNTIME_TEST_PASS: owner rejected');
     return;
   }

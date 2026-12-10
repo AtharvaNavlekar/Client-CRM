@@ -49,6 +49,17 @@ export interface CrawlerBlockLogEntry {
 }
 
 const CRAWLER_LOG_FILE = path.join(process.cwd(), 'data', 'crawler-blocks.log');
+const MAX_CRAWLER_LOG_BYTES = 1024 * 1024;
+
+// Telemetry records a known agent and route family only, not arbitrary URL/query,
+// raw user agent, IP, credentials or customer identifiers.
+export function sanitizeCrawlerTelemetry(entry: { userAgent: string; path: string; ip?: string; matchedAgent?: string }): CrawlerBlockLogEntry {
+  const agent = isAiCrawler(entry.userAgent).matchedAgent ?? 'UNKNOWN';
+  const route = entry.path.split('?')[0].split('/').filter(Boolean);
+  const families = new Set(['auth','leads','calls','messages','tickets','jobs','reports','settings','users','teams','platform','compliance','backups','health','transcribe']);
+  const safePath = route[0] === 'api' && families.has(route[1]) ? '/api/' + route[1] : route.length === 0 ? '/' : '/[OTHER]';
+  return { timestamp: new Date().toISOString(), userAgent: agent, path: safePath, ip: '[REDACTED]', matchedAgent: agent };
+}
 
 /**
  * Checks whether the incoming User-Agent header matches any known AI crawler.
@@ -83,23 +94,18 @@ export function logBlockedCrawlerAttempt(entry: {
   matchedAgent?: string;
 }): void {
   try {
-    const logEntry: CrawlerBlockLogEntry = {
-      timestamp: new Date().toISOString(),
-      userAgent: entry.userAgent || 'UNKNOWN',
-      path: entry.path || '/',
-      ip: entry.ip || 'UNKNOWN',
-      matchedAgent: entry.matchedAgent
-    };
-
-    const dataDir = path.join(process.cwd(), 'data');
-    if (!fs.existsSync(dataDir)) {
-      fs.mkdirSync(dataDir, { recursive: true });
-    }
-
-    const line = JSON.stringify(logEntry) + '\n';
-    fs.appendFileSync(CRAWLER_LOG_FILE, line, 'utf-8');
-  } catch (err) {
-    console.error('[Crawler Telemetry Log Error]', err);
+    const logEntry = sanitizeCrawlerTelemetry(entry);
+    fs.mkdirSync(path.dirname(CRAWLER_LOG_FILE), { recursive: true, mode: 0o700 });
+    const fd = fs.openSync(CRAWLER_LOG_FILE, fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
+    try {
+      const stats = fs.fstatSync(fd);
+      if (!stats.isFile()) return;
+      fs.fchmodSync(fd, 0o600);
+      const line = JSON.stringify(logEntry) + '\n';
+      if (stats.size + Buffer.byteLength(line) <= MAX_CRAWLER_LOG_BYTES) fs.writeFileSync(fd, line, 'utf-8');
+    } finally { fs.closeSync(fd); }
+  } catch {
+    console.error('[Crawler Telemetry Log Error]');
   }
 }
 
@@ -108,15 +114,22 @@ export function logBlockedCrawlerAttempt(entry: {
  */
 export function getRecentCrawlerBlocks(limit = 100): CrawlerBlockLogEntry[] {
   try {
-    if (!fs.existsSync(CRAWLER_LOG_FILE)) {
-      return [];
-    }
-    const raw = fs.readFileSync(CRAWLER_LOG_FILE, 'utf-8');
+    const fd = fs.openSync(CRAWLER_LOG_FILE, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    let raw: string;
+    try {
+      const stats = fs.fstatSync(fd);
+      if (!stats.isFile() || stats.size > MAX_CRAWLER_LOG_BYTES) return [];
+      raw = fs.readFileSync(fd, 'utf-8');
+    } finally { fs.closeSync(fd); }
     const lines = raw.trim().split('\n').filter(Boolean);
     const parsed: CrawlerBlockLogEntry[] = [];
     for (let i = lines.length - 1; i >= 0 && parsed.length < limit; i--) {
       try {
-        parsed.push(JSON.parse(lines[i]));
+        const old = JSON.parse(lines[i]);
+        if (typeof old.userAgent !== 'string' || typeof old.path !== 'string') continue;
+        const clean = sanitizeCrawlerTelemetry(old);
+        if (typeof old.timestamp === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(old.timestamp)) clean.timestamp = old.timestamp.slice(0, 30);
+        parsed.push(clean);
       } catch {
         // skip malformed line
       }
@@ -132,11 +145,11 @@ export function getRecentCrawlerBlocks(limit = 100): CrawlerBlockLogEntry[] {
  */
 export function clearCrawlerBlocks(): void {
   try {
-    if (fs.existsSync(CRAWLER_LOG_FILE)) {
-      fs.writeFileSync(CRAWLER_LOG_FILE, '', 'utf-8');
-    }
+    const fd = fs.openSync(CRAWLER_LOG_FILE, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try { if (fs.fstatSync(fd).isFile()) fs.ftruncateSync(fd, 0); }
+    finally { fs.closeSync(fd); }
   } catch (err) {
-    console.error('[Crawler Telemetry Clear Error]', err);
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.error('[Crawler Telemetry Clear Error]');
   }
 }
 

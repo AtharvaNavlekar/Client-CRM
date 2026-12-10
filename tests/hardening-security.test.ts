@@ -36,6 +36,7 @@ import {
 import { browserPolicy } from '../server/security/browserPolicy';
 import { resolveSigningSecret } from '../server/security/authConfig';
 import { requireMetricsAuth } from '../server/auth';
+import { sanitizeCrawlerTelemetry } from '../server/crawlerAgents';
 import type { SecurityContext } from '../src/types';
 
 const BASE_URL = process.env.TEST_URL || process.env.TEST_BASE_URL || 'http://127.0.0.1:3000';
@@ -84,6 +85,8 @@ test('DP-SEC-001-C..G unit: strict payload and query allowlist validators reject
   assert.throws(() => validateLoginPayload({ email: 'a@b.com', password: 'pw', role: 'platform_admin' }));
   assert.throws(() => validateLoginPayload({ email: 'a@b.com', password: 'pw', mfaVerified: true }));
   assert.throws(() => validateRefreshPayload({ refreshToken: 'tok', userId: 'usr-1' }));
+  assert.deepEqual(validateMfaStartPayload({ password: 'pw' }), { password: 'pw' });
+  assert.throws(() => validateMfaStartPayload({ password: 'pw', code: '' }));
   assert.throws(() => validateMfaStartPayload({ password: 'pw', secret: 'spoof' }));
   assert.throws(() => validateMfaVerifyPayload({ code: '123456', bypass: true }));
   assert.throws(() => validateSwitchUserPayload({ userId: 'usr-1', role: 'owner' }));
@@ -564,9 +567,19 @@ test('DP-SEC-001-H unit: requireMetricsAuth fails closed in production or when s
     assert.equal(wrong.nextCalled, false);
     assert.equal(wrong.status, 401);
 
+    for (const invalid of ['Bearer ', 'Basic synthetic', 'Bearer ' + 'x'.repeat(8193), 'Bearer synthetic-metrics-token-12345']) {
+      const rejected = await runMiddleware(invalid);
+      assert.equal(rejected.nextCalled, false);
+      assert.equal(rejected.status, 401);
+    }
+
     // Matching scrape token allowed
     const ok = await runMiddleware('Bearer synthetic-metrics-token-123456');
     assert.equal(ok.nextCalled, true);
+    // Even a local or preview runtime must not expose anonymous metrics.
+    delete process.env.METRICS_AUTH_TOKEN;
+    process.env.NODE_ENV = 'development';
+    assert.equal((await runMiddleware()).status, 401);
   } finally {
     if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = prevNodeEnv;
@@ -885,6 +898,38 @@ test('DP-SEC-001-C..H & H01 live API: auth, compliance, settings, backups, platf
   });
   assert.equal(formCsrfRes.status, 403);
 
+  // Verify persistence across multiple real rotations, including omitted consent.
+  // Test on synthetic fixtures only, no cookie contents written to logs.
+  const readSessionDeadline = async (token: string) => {
+    const res = await apiReq('/api/auth/sessions', { token });
+    assert.equal(res.status, 200);
+    const current = res.data?.sessions?.find((session: any) => session.current);
+    assert.ok(current && typeof current.expiresAt === 'string');
+    return Date.parse(current.expiresAt);
+  };
+  for (const mode of [true, false, undefined]) {
+    const signedIn = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'amit@telecrm.in', password: DEMO_PASSWORD, rememberMe: mode })
+    });
+    assert.equal(signedIn.status, 200);
+    let token = (await signedIn.json()).token as string;
+    let cookie = signedIn.headers.get('set-cookie') || '';
+    const deadline = await readSessionDeadline(token);
+    const expectedTtl = mode === true ? 7 * 24 * 3600_000 : 12 * 3600_000;
+    assert.ok(Math.abs(deadline - Date.now() - expectedTtl) < 120_000, 'Session lifetime must match explicit consent');
+    for (let i = 0; i < 2; i++) {
+      assert.equal(/Max-Age=/i.test(cookie), mode === true, 'Persistence consent must survive rotation');
+      const result = await apiReq('/api/auth/refresh', { method: 'POST', body: {}, headers: { Cookie: cookie.split(';')[0] } });
+      assert.equal(result.status, 200);
+      cookie = result.headers.get('set-cookie') || '';
+      token = result.data.token;
+      assert.equal(await readSessionDeadline(token), deadline, 'Absolute session deadline changed');
+    }
+    assert.equal(/Max-Age=/i.test(cookie), mode === true);
+    assert.equal((await apiReq('/api/auth/logout', { method: 'POST', token, body: {} })).status, 200);
+  }
+
   // Clean up test session via authorized logout
   const remBody = await rememberedLogin.json();
   if (remBody?.token) {
@@ -899,5 +944,104 @@ test('DP-SEC-001-C..H & H01 live API: auth, compliance, settings, backups, platf
   if (rootHtml.includes('/src/main.tsx')) {
     const mainJs = await fetch(`${BASE_URL}/src/main.tsx`);
     assert.equal(mainJs.status, 200);
+  }
+});
+
+
+test('H03: managed preview never invokes an external AI provider, even with an injected client', async () => {
+  const saved = { K_SERVICE: process.env.K_SERVICE, NODE_ENV: process.env.NODE_ENV, ENABLE_EXTERNAL_AI: process.env.ENABLE_EXTERNAL_AI };
+  let calls = 0;
+  const provider: AIProvider = { async transcribeAudio() {
+    calls++;
+    return { text: 'synthetic result', estimatedTokens: 1, estimatedCost: 0 };
+  } };
+  const actor: SecurityContext = { requestId: 'preview-isolation-test', ipAddress: '127.0.0.1', actorUserId: 'synthetic-owner', actorRole: 'owner', isPlatformStaff: false, impersonating: false, tenantId: 'tenant-apex' };
+  const audio = Buffer.from('1a45dfa300000000', 'hex').toString('base64');
+  try {
+    for (const service of ['ais-dev-synthetic', 'ais-pre-synthetic']) {
+      process.env.K_SERVICE = service;
+      for (const nodeEnv of ['development', 'production']) {
+        process.env.NODE_ENV = nodeEnv;
+        for (const optIn of ['false', 'true']) {
+          process.env.ENABLE_EXTERNAL_AI = optIn;
+          await assert.rejects(new AIService(provider, true).transcribeAudio(actor, audio, 'audio/webm'), /AI service unavailable in preview/);
+        }
+      }
+    }
+    assert.equal(calls, 0);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+});
+
+
+test('crawler telemetry strips identifiers and untrusted query and user agent text', () => {
+  const entry = sanitizeCrawlerTelemetry({ userAgent: 'GPTBot synthetic private string', path: '/api/leads/synthetic-record?token=synthetic-secret', ip: '198.51.100.42' });
+  assert.equal(entry.path, '/api/leads');
+  assert.equal(entry.userAgent, 'GPTBot');
+  assert.equal(entry.ip, '[REDACTED]');
+  assert.equal(sanitizeCrawlerTelemetry({userAgent:'unknown',path:'/private/synthetic-secret'}).path, '/[OTHER]');
+});
+
+
+test('H03: exact resource binding prevents mismatched endpoints and identity overrides', () => {
+  const env = { NODE_ENV:'production', DIALPULSE_REQUIRE_RESOURCE_BINDINGS:'true',
+    DATABASE_URL:'postgres://synthetic:pw@db.example.test:5432/crm',
+    TENANT_DATABASE_URL:'postgresql://tenant:pw@db.example.test/crm',
+    DIALPULSE_EXPECTED_DATABASE_URL:'postgresql://db.example.test/crm',
+    REDIS_URL:'rediss://synthetic:pw@cache.example.test/0',
+    DIALPULSE_EXPECTED_REDIS_URL:'rediss://cache.example.test:6379',
+    PUBLIC_APP_ORIGIN:'https://crm.example.test',
+    DIALPULSE_EXPECTED_APP_ORIGIN:'https://crm.example.test',
+    GCS_BUCKET:'synthetic-bucket', DIALPULSE_EXPECTED_STORAGE_BUCKET:'synthetic-bucket' };
+  assert.equal(validateEnvironmentIsolation(env).strictProduction, true);
+  for (const changes of [
+    { DATABASE_URL:'postgres://synthetic:pw@other.example.test/crm' },
+    { TENANT_DATABASE_URL:'postgres://tenant:pw@db.example.test/another' },
+    { DATABASE_URL:'postgres://synthetic:pw@db.example.test/crm?host=other.example.test' },
+    { REDIS_URL:'redis://cache.example.test/0' },
+    { REDIS_URL:'rediss://cache.example.test/1' },
+    { DIALPULSE_EXPECTED_DATABASE_URL:undefined },
+    { DIALPULSE_EXPECTED_REDIS_URL:undefined },
+    { S3_BUCKET:'another-bucket' },
+    { PUBLIC_APP_ORIGIN:'https://another.example.test' },
+    { DATABASE_URL:'not-a-url' },
+    { DIALPULSE_EXPECTED_DATABASE_URL:'postgres://synthetic:pw@db.example.test/crm' }
+  ]) assert.throws(()=>validateEnvironmentIsolation({...env,...changes}), /ENVIRONMENT ISOLATION ERROR/);
+  assert.throws(()=>validateEnvironmentIsolation({NODE_ENV:'development',K_SERVICE:'ais-dev-synthetic',STORAGE_BUCKET:'safe-bucket',GCS_BUCKET:'prod-bucket'}), /production storage/);
+});
+
+
+test('H03: staging cannot activate development provisioning or demo switching', () => {
+  for (const NODE_ENV of ['development','test','production']) {
+    const env = { NODE_ENV, APP_ENV:'staging' };
+    assert.throws(()=>validateEnvironmentIsolation({...env,ALLOW_DEMO_USER_SWITCH:'true'}), /shortcuts are prohibited in staging/);
+    assert.throws(()=>validateEnvironmentIsolation({...env,ENABLE_DEV_PROVISIONING:'true'}), /shortcuts are prohibited in staging/);
+    assert.equal(validateEnvironmentIsolation({...env,ENABLE_DEV_PROVISIONING:'true',SKIP_DEV_PROVISIONING:'true'}).environment,'staging');
+    assert.equal(validateEnvironmentIsolation(env).environment,'staging');
+  }
+});
+
+
+test('H03: staging browser policies remain production-strength and iframe parents cannot become CORS origins', () => {
+  for (const NODE_ENV of ['development','test','production']) {
+    const env = {NODE_ENV,APP_ENV:'staging',PUBLIC_APP_ORIGIN:'https://stage.example.test'};
+    const policy = browserPolicy(env);
+    assert.equal(policy.strict,true);
+    assert.equal(policy.allowPreviewFraming,false);
+    assert.deepEqual(policy.directives.scriptSrc,["'self'"]);
+    assert.deepEqual(policy.directives.connectSrc,["'self'"]);
+    assert.deepEqual(policy.directives.frameAncestors,["'none'"]);
+    assert.equal(policy.allowsOrigin('http://localhost:3000'),false);
+    assert.equal(policy.allowsOrigin('https://stage.example.test'),true);
+    const cookie = buildRefreshCookieOptions({reqSecure:false,host:'stage.example.test',env});
+    assert.equal(cookie.secure,true);
+    assert.equal(cookie.sameSite,'strict');
+    assert.throws(()=>browserPolicy({...env,PUBLIC_APP_ORIGIN:'http://stage.example.test'}),/Invalid public application origin/);
+  }
+  for (const PUBLIC_APP_ORIGIN of ['https://aistudio.google.com','https://ai.studio','https://synthetic.scf.usercontent.goog']) {
+    assert.throws(()=>browserPolicy({NODE_ENV:'development',K_SERVICE:'ais-dev-synthetic',PUBLIC_APP_ORIGIN}),/Iframe parent/);
   }
 });

@@ -1,7 +1,7 @@
 // High-confidence format checks; print locations/categories only, never matched values.
 import {execFileSync,spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
-import {readFileSync,lstatSync} from 'node:fs';
+import {readFileSync,openSync,fstatSync,closeSync,constants} from 'node:fs';
 const patterns=[
  ['private-key',/-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/],
  ['github-token',/\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{50,})\b/],
@@ -13,10 +13,15 @@ const hits=new Set();
 function scan(line,where){for(const [kind,re] of patterns)if(re.test(line))hits.add(where+' '+kind);}
 for(const file of execFileSync('git',['ls-files','-z'],{encoding:'utf8'}).split('\0').filter(Boolean)){
  if(file==='bun.lock')continue;
- const stats=lstatSync(file);
- if(!stats.isFile())continue;
- if(stats.size>5*1024*1024){console.error('Review oversized tracked file:',file);process.exitCode=1;continue;}
- for(const line of readFileSync(file,'utf8').split('\n'))scan(line,'HEAD:'+file);
+ // Inspect and read the same non-following file descriptor, not a path checked earlier.
+ let fd;
+ try{
+   fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+   const stats=fstatSync(fd);
+   if(!stats.isFile()||stats.size>5*1024*1024){console.error('Review unsupported tracked file:',file);process.exitCode=1;continue;}
+   for(const line of readFileSync(fd,'utf8').split('\n'))scan(line,'HEAD:'+file);
+ }catch{console.error('Unable to safely scan tracked file:',file);process.exitCode=1;}
+ finally{if(fd!==undefined)closeSync(fd);}
 }
 if(process.argv.includes('--history')){
  const child=spawn('git',['log','--all','--full-history','--format=commit:%H','--no-ext-diff','--no-textconv','-p','--'],{stdio:['ignore','pipe','ignore']});

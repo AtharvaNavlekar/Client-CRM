@@ -75,6 +75,9 @@ jobs:
           MFA_KEY_VAL="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
           echo "::add-mask::${MFA_KEY_VAL}"
           echo "MFA_ENCRYPTION_KEY=${MFA_KEY_VAL}" >> "$GITHUB_ENV"
+          METRICS_TOKEN_VAL="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+          echo "::add-mask::${METRICS_TOKEN_VAL}"
+          echo "METRICS_AUTH_TOKEN=${METRICS_TOKEN_VAL}" >> "$GITHUB_ENV"
 
       - name: Install dependencies (frozen Bun lockfile)
         run: bun install --frozen-lockfile
@@ -155,9 +158,14 @@ jobs:
             exit 1
           fi
 
+      - name: Pull pinned ZAP passive scanner (synthetic CI only)
+        timeout-minutes: 4
+        run: docker pull ghcr.io/zaproxy/zaproxy@sha256:291e3fde81b6f4d6ee840e1d01d92bbe28eb153a263183c34b2caa6981651e3d
+
       - name: Run canonical regression, DP-CRM-001, Chromium and Redis-unavailable (R20) tests
         env:
           DP_BROWSER_E2E: "true"
+          DP_ZAP_BASELINE: "true"
         run: |
           bun run test
           APP_PID="$(cat /tmp/ci-core-app.pid)"
@@ -262,6 +270,9 @@ jobs:
           MFA_KEY_VAL="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
           echo "::add-mask::${MFA_KEY_VAL}"
           echo "MFA_ENCRYPTION_KEY=${MFA_KEY_VAL}" >> "$GITHUB_ENV"
+          METRICS_TOKEN_VAL="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")"
+          echo "::add-mask::${METRICS_TOKEN_VAL}"
+          echo "METRICS_AUTH_TOKEN=${METRICS_TOKEN_VAL}" >> "$GITHUB_ENV"
 
       - name: Install dependencies (frozen Bun lockfile)
         run: bun install --frozen-lockfile

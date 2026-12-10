@@ -1,3 +1,5 @@
+import 'dotenv/config';
+import { validateEnvironmentIsolation } from '../security/environmentIsolation';
 import { Redis, RedisOptions } from 'ioredis';
 import crypto from 'crypto';
 import { logger } from './logger';
@@ -50,6 +52,8 @@ export class RedisService {
 
   constructor(redisUrl: string | undefined = process.env.REDIS_URL) {
     this.redisUrl = redisUrl?.trim() || undefined;
+    // The singleton connects at import time; validate before any socket opens.
+    validateEnvironmentIsolation({...process.env, REDIS_URL: this.redisUrl});
     this.init();
   }
 
@@ -438,6 +442,7 @@ export async function createBullMQWorkerConnection(
     throw new Error('REDIS_URL is not configured; BullMQ worker requires a live Redis connection.');
   }
 
+  validateEnvironmentIsolation({...process.env, REDIS_URL: trimmedUrl});
   const workerClient = new Redis(trimmedUrl, {
     maxRetriesPerRequest: null,
     enableReadyCheck: true,

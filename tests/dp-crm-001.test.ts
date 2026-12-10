@@ -1231,6 +1231,9 @@ async function main() {
       {
         NODE_ENV: 'production',
         K_SERVICE: '',
+        APP_ENV: 'production',
+        ENABLE_DEV_PROVISIONING: 'false',
+        SKIP_DEV_PROVISIONING: 'true',
         DATABASE_URL: '',
       }
     );
@@ -1242,7 +1245,7 @@ async function main() {
     return 'Failed closed with clear DATABASE_URL mandatory error in production';
   });
 
-  await record('S20', 'Error responses sanitized & /metrics auth enforced when METRICS_AUTH_TOKEN or production enabled', async () => {
+  await record('S20', 'Error responses sanitized & metrics authentication enforced in every runtime', async () => {
     const badRoute = await apiReq('/api/leads/non-existent-lead-id', { token: apexOwner.token });
     // RLS intentionally hides record existence: missing and foreign IDs share a denial.
     assert.strictEqual(badRoute.status, 403);

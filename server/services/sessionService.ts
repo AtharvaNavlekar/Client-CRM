@@ -8,7 +8,7 @@ import { classifyIdentity, requiresPrivilegedMfa } from '../security/identity';
 
 type SessionMetadata = { ip: string; userAgent?: string };
 type RotationResult =
-  | { ok: true; token: string; refreshToken: string; userId: string; expiresAt: string }
+  | { ok: true; token: string; refreshToken: string; userId: string; expiresAt: string; rememberSession: boolean }
   | { ok: false; code: 'INVALID_TOKEN' | 'TOKEN_EXPIRED' | 'TOKEN_REUSE_DETECTED' | 'TENANT_INACTIVE'; userId?: string };
 
 // The user row is the stable serialization point across all sessions belonging
@@ -64,7 +64,7 @@ export async function rotateRefreshSession(rawToken: string, metadata: SessionMe
     await tx.insert(sessions).values({
       id, userId: user.id, tenantId: user.tenantId, tokenFamilyId: session.tokenFamilyId,
       refreshTokenHash: hashToken(refreshToken), createdAt: now.toISOString(), mfaVerifiedAt: session.mfaVerifiedAt,
-      expiresAt: expiresAt.toISOString(), lastUsedAt: now.toISOString(),
+      expiresAt: expiresAt.toISOString(), lastUsedAt: now.toISOString(), rememberSession: session.rememberSession,
       createdIp: metadata.ip, lastUsedIp: metadata.ip,
       createdUserAgent: metadata.userAgent, lastUsedUserAgent: metadata.userAgent
     });
@@ -72,7 +72,7 @@ export async function rotateRefreshSession(rawToken: string, metadata: SessionMe
       id: user.id, email: user.email, role: user.role as UserRole,
       tenantId: user.tenantId ?? undefined, isPlatformStaff: platformStaff
     }, id);
-    return { ok: true, token, refreshToken, userId: user.id, expiresAt: expiresAt.toISOString() };
+    return { ok: true, token, refreshToken, userId: user.id, expiresAt: expiresAt.toISOString(), rememberSession: session.rememberSession };
   });
 }
 

@@ -113,19 +113,8 @@ export async function actionRequiresApproval(user: User, action: Action): Promis
 // expiration, and session-to-user / session-to-tenant bindings.
 export const authenticateToken: express.RequestHandler = async (req, res, next) => {
   const path = req.originalUrl ? req.originalUrl.split('?')[0] : req.path;
-  const isPublic =
-    path === '/api/health' ||
-    path === '/api/auth/login' ||
-    path === '/api/auth/refresh' ||
-    req.path === '/health' ||
-    req.path === '/auth/login' ||
-    req.path === '/auth/refresh' ||
-    req.path === '/api/auth/login';
-
-  if (isPublic) {
-    return next();
-  }
-
+  // Public health, login and refresh handlers are registered before this middleware.
+  // Never bypass the protected chain based on a request-controlled path.
   const knownPrefixes = [
     '/api/auth', '/api/leads', '/api/calls', '/api/messages', '/api/tickets',
     '/api/users', '/api/settings', '/api/teams', '/api/reports', '/api/compliance',
@@ -194,7 +183,8 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
       });
     }
 
-    if (new Date(session.expiresAt).getTime() <= Date.now()) {
+    const sessionExpiry = Date.parse(session.expiresAt);
+    if (!Number.isFinite(sessionExpiry) || sessionExpiry <= Date.now()) {
       return res.status(401).json({
         error: 'Session has expired. Please log in again.',
         code: 'SESSION_EXPIRED'
@@ -272,52 +262,45 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
 };
 
 /**
- * Protects Prometheus /metrics endpoints when METRICS_AUTH_TOKEN is configured or in production.
+ * Protects Prometheus /metrics endpoints in every runtime; no anonymous development exception.
  * Accepts either a matching Bearer METRICS_AUTH_TOKEN or an authenticated platform staff JWT.
  */
+async function verifyMetricsPlatformAccess(bearer: string): Promise<boolean> {
+  try {
+    const decoded = jwt.verify(bearer, JWT_SECRET, {
+      algorithms: ['HS256'], issuer: 'dialpulse-crm', audience: 'dialpulse-client', maxAge: JWT_EXPIRY
+    }) as { id?: string; sessionId?: string; type?: string; exp?: number };
+    if (decoded.type !== 'access' || typeof decoded.id !== 'string' || typeof decoded.sessionId !== 'string' || !Number.isFinite(decoded.exp)) return false;
+    const [sess] = await db.select().from(sessions).where(eq(sessions.id, decoded.sessionId)).limit(1);
+    const sessionExpiry = sess ? Date.parse(sess.expiresAt) : NaN;
+    if (!sess || sess.revokedAt || !Number.isFinite(sessionExpiry) || sessionExpiry <= Date.now() || sess.userId !== decoded.id || sess.mfaSetupOnly) return false;
+    const [user] = await db.select().from(users).where(eq(users.id, sess.userId)).limit(1);
+    if (!user || classifyIdentity(user) !== 'platform' || sess.tenantId !== user.tenantId) return false;
+    const [factor] = await db.select({ enabledAt: mfaFactors.enabledAt }).from(mfaFactors).where(eq(mfaFactors.userId, user.id));
+    return Boolean((!factor?.enabledAt && !requiresPrivilegedMfa(user.role)) || sess.mfaVerifiedAt);
+  } catch { return false; }
+}
+
+function verifyMetricsScrapeToken(bearer: string, configuredToken: string | undefined): boolean {
+  if (!configuredToken) return false;
+  // Fixed-length digest comparison avoids length-dependent secret comparison.
+  const supplied = crypto.createHash('sha256').update(bearer).digest();
+  const expected = crypto.createHash('sha256').update(configuredToken).digest();
+  return crypto.timingSafeEqual(supplied, expected);
+}
+
 export const requireMetricsAuth: express.RequestHandler = async (req, res, next) => {
   const configuredToken = process.env.METRICS_AUTH_TOKEN?.trim();
-  const isProd = isStrictProductionRuntime();
-
-  if (!configuredToken && !isProd) {
-    return next();
-  }
-
-  const authHeader = req.headers['authorization'];
-  const bearer = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-
-  if (configuredToken && bearer) {
-    const a = Buffer.from(bearer);
-    const b = Buffer.from(configuredToken);
-    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
-      return next();
-    }
-  }
-
-  if (bearer) {
-    try {
-      const decoded = jwt.verify(bearer, JWT_SECRET, {
-        algorithms: ['HS256'], issuer: 'dialpulse-crm', audience: 'dialpulse-client', maxAge: JWT_EXPIRY
-      }) as { id?: string; sessionId?: string; type?: string; exp?: number };
-      if (decoded.type === 'access' && typeof decoded.id === 'string' &&
-          typeof decoded.sessionId === 'string' && Number.isFinite(decoded.exp)) {
-        const [sess] = await db.select().from(sessions).where(eq(sessions.id, decoded.sessionId)).limit(1);
-        if (sess && !sess.revokedAt && new Date(sess.expiresAt).getTime() > Date.now() && sess.userId === decoded.id) {
-          // Privileges are current database state, never stale JWT role claims.
-          const [user] = await db.select().from(users).where(eq(users.id, sess.userId)).limit(1);
-          if (user && classifyIdentity(user) === 'platform' && sess.tenantId === user.tenantId) {
-            const [factor] = await db.select({ enabledAt: mfaFactors.enabledAt }).from(mfaFactors).where(eq(mfaFactors.userId, user.id));
-            if (!sess.mfaSetupOnly && ((!factor?.enabledAt && !requiresPrivilegedMfa(user.role)) || sess.mfaVerifiedAt)) return next();
-          }
-        }
-      }
-    } catch {
-      // Fall through to 401
-    }
-  }
-
-  return res.status(401).json({
-    error: 'Authentication required to access metrics endpoint.',
-    code: 'UNAUTHORIZED'
+  const authHeader = req.headers.authorization;
+  const bearer = typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const deny = () => res.status(401).json({
+    error: 'Authentication required to access metrics endpoint.', code: 'UNAUTHORIZED'
   });
+  if (!bearer || bearer.length > 8192) return deny();
+  // Both credential mechanisms verify the bounded input independently.
+  // No request-dependent short circuit skips a credential verification.
+  const scrapeAllowed = verifyMetricsScrapeToken(bearer, configuredToken);
+  const staffAllowed = await verifyMetricsPlatformAccess(bearer);
+  if (scrapeAllowed || staffAllowed) return next();
+  return deny();
 };

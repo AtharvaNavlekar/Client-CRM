@@ -39,7 +39,7 @@ test('bcrypt creation and verification enforce the UTF-8 input limit', async () 
   assert.equal(await verifyLoginPassword('wrong', hash), false);
 });
 
-import { classifyIdentity, allowDemoUserSwitch } from '../server/security/identity';
+import { classifyIdentity, allowDemoUserSwitch, requiresPrivilegedMfa, allowSyntheticIdentityShortcuts } from '../server/security/identity';
 
 test('platform identity requires both platform role and flag without tenant membership', () => {
   assert.equal(classifyIdentity({ role: 'platform_admin', isPlatformStaff: true }), 'platform');
@@ -56,4 +56,20 @@ test('demo switching is explicitly development/test only, including managed prev
   assert.equal(allowDemoUserSwitch({ NODE_ENV: 'production' }), false);
   assert.equal(allowDemoUserSwitch({ NODE_ENV: 'production', K_SERVICE: 'ais-pre-demo' }), false);
   assert.equal(allowDemoUserSwitch({}), false);
+});
+
+
+test('explicit staging and production identity policies cannot be downgraded by NODE_ENV', () => {
+  for (const runtime of ['staging','production']) {
+    for (const nodeEnv of ['development','test','production']) {
+      const env = { NODE_ENV: nodeEnv, APP_ENV: runtime, REQUIRE_PRIVILEGED_MFA:'false' };
+      assert.equal(allowSyntheticIdentityShortcuts(env), false);
+      assert.equal(allowDemoUserSwitch(env), false);
+      for (const role of ['owner','cto','it','admin','platform_admin','platform_security','platform_support']) assert.equal(requiresPrivilegedMfa(role,env), true);
+      assert.equal(requiresPrivilegedMfa('telecaller',env), false);
+    }
+  }
+  assert.equal(allowSyntheticIdentityShortcuts({NODE_ENV:'development',K_SERVICE:'ais-dev-synthetic'}),true);
+  assert.equal(allowSyntheticIdentityShortcuts({NODE_ENV:'development',K_SERVICE:'ais-pre-synthetic'}),true);
+  assert.equal(requiresPrivilegedMfa('owner',{NODE_ENV:'development',REQUIRE_PRIVILEGED_MFA:'true'}),true);
 });

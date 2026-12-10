@@ -85,3 +85,37 @@ test('logout without a verified in-memory identity does not claim server revocat
     assert.equal(sessionSnapshot().token,null);
   } finally {globalThis.fetch=originalFetch;}
 });
+
+
+test('MFA start omits the form code; other MFA actions retain the verification code', async () => {
+  const originalFetch = globalThis.fetch;
+  const password = 'synthetic-test-password';
+  const code = '123456';
+  const calls: string[] = [];
+  try {
+    setStoredTokens('synthetic-test-token', 'user-a');
+    globalThis.fetch = async (input, init) => {
+      const endpoint = String(input);
+      calls.push(endpoint);
+      assert.equal(init?.method, 'POST');
+      assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer synthetic-test-token');
+      const body = JSON.parse(String(init?.body));
+      if (endpoint === '/api/auth/mfa/start') {
+        assert.deepEqual(body, { password });
+        return Response.json({ secret: 'synthetic-key' });
+      }
+      assert.deepEqual(body, { password, code });
+      return Response.json({ success: true });
+    };
+    assert.equal((await api.mfaAction('start', password, '')).secret, 'synthetic-key');
+    await api.mfaAction('start', password, code);
+    await api.mfaAction('step-up', password, code);
+    await api.mfaAction('recovery-codes', password, code);
+    await api.mfaAction('confirm', password, code);
+    assert.deepEqual(calls, ['/api/auth/mfa/start', '/api/auth/mfa/start', '/api/auth/mfa/step-up', '/api/auth/mfa/recovery-codes', '/api/auth/mfa/confirm']);
+    assert.equal(sessionSnapshot().token, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    setStoredTokens(null);
+  }
+});

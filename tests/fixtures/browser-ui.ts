@@ -5,7 +5,10 @@ import type { Express } from 'express';
 import { mountProductionUi } from '../../server/routes/productionUi';
 import { createServer } from 'node:https';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { chmodSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -22,6 +25,9 @@ export async function verifyBuiltUi(app: Express) {
       const address = server.address();
       assert.ok(address && typeof address !== 'string');
       const base = 'https://127.0.0.1:' + address.port;
+      // Passive scanner receives no user credentials, source tree or environment secrets.
+      // The fixture is already constrained to synthetic CI and loopback HTTPS.
+      if (process.env.DP_ZAP_BASELINE === 'true') await verifyPassiveDast(base);
       const browser = await chromium.launch({headless:true});
       try {
         const context = await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1280,height:900}});
@@ -107,7 +113,7 @@ export async function verifyBuiltUi(app: Express) {
  * CI identity. No screenshot, trace, storage export or credential logging. */
 async function enrollSyntheticAuthenticator(page: Page, password: string) {
   await page.getByLabel('Current password').fill(password);
-  await page.getByRole('button',{name:'Generate setup key'}).click();
+  await assertMfaResponse(page, '/api/auth/mfa/start', 'Generate setup key');
   const setup = page.locator('details code');
   await setup.waitFor({state:'visible'});
   const key = (await setup.textContent() || '').trim();
@@ -123,7 +129,7 @@ async function enrollSyntheticAuthenticator(page: Page, password: string) {
   const counter = Math.floor(Date.now()/30000);
   await page.getByLabel('Current password').fill(password);
   await page.getByLabel('New authenticator code').fill(totpAt(secret,counter));
-  await page.getByRole('button',{name:'Confirm authenticator'}).click();
+  await assertMfaResponse(page, '/api/auth/mfa/confirm', 'Confirm authenticator');
   const acknowledge = page.getByRole('button',{name:'I saved the codes — sign in again'});
   await acknowledge.waitFor({state:'visible'});
   const recoveryCodes = await page.locator('details ul li').allTextContents();
@@ -138,4 +144,110 @@ async function syntheticSignIn(page: Page, email: string, password: string, code
   await page.locator('#login-password-input').fill(password);
   if (code) await page.locator('#login-mfa-code').fill(code);
   await page.locator('#btn-login-submit').click();
+}
+
+// Log only a fixed operation name and HTTP status, never request/response bodies.
+async function assertMfaResponse(page: Page, endpoint: string, button: string) {
+  try {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === endpoint && r.request().method() === 'POST'),
+      page.getByRole('button', { name: button, exact: true }).click()
+    ]);
+    if (response.status() !== 200) {
+      console.log('RUNTIME_TEST_FAIL: Chromium ' + endpoint + ' HTTP ' + response.status());
+      throw new Error('MFA operation failed');
+    }
+  } catch (error) {
+    console.log('RUNTIME_TEST_FAIL: Chromium ' + endpoint + ' did not complete successfully');
+    throw error;
+  }
+}
+
+
+/** Bounded passive ZAP scan of the synthetic production-mode loopback UI.
+ * Never accepts an external URL or passes auth tokens to the scanner. Reports
+ * stay in temporary storage and only aggregate severity counts leave the fixture. */
+async function verifyPassiveDast(base: string) {
+  assert.equal(process.env.CI, 'true');
+  assert.match(new URL(process.env.DATABASE_URL!).pathname, /^\/dialpulse_ci_/);
+  assert.match(base, /^https:\/\/127\.0\.0\.1:\d+$/);
+  const scratch = mkdtempSync(path.join(tmpdir(), 'dp-zap-'));
+  const name = 'dp-zap-' + randomUUID();
+  // Only this disposable, credential-free report directory is mounted.
+  chmodSync(scratch, 0o777);
+  try {
+    const run = promisify(execFile);
+    let exitCode = 0;
+    try {
+      await run('docker', ['run', '--rm', '--name', name, '--network', 'host',
+        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+        '--mount', 'type=bind,source=' + scratch + ',target=/zap/wrk',
+        'ghcr.io/zaproxy/zaproxy@sha256:291e3fde81b6f4d6ee840e1d01d92bbe28eb153a263183c34b2caa6981651e3d',
+        'zap-baseline.py', '-t', base, '-m', '1', '-T', '2', '-J', 'report.json', '-I', '-s'],
+        { timeout: 180000, maxBuffer: 4 * 1024 * 1024 });
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      if (code !== 1 && code !== 2) throw new Error('Passive DAST scanner execution failed');
+      exitCode = code;
+    }
+    const report = JSON.parse(readFileSync(path.join(scratch, 'report.json'), 'utf8'));
+    assert.ok(Array.isArray(report.site) && report.site.length > 0, 'Scanner report lacks site evidence');
+    const counts = [0, 0, 0, 0];
+    const ruleCounts = new Map<string, number>();
+    const responseCategories = new Map<string, number>();
+    for (const site of report.site) {
+      assert.equal(site['@name'], base, 'Scanner report has an unexpected target');
+      assert.ok(Array.isArray(site.alerts), 'Missing alert collection');
+      for (const alert of site.alerts) {
+        const risk = Number(alert.riskcode);
+        assert.ok(Number.isInteger(risk) && risk >= 0 && risk <= 3, 'Unknown passive alert severity');
+        counts[risk]++;
+        const id = String(alert.alertRef ?? alert.pluginid ?? '');
+        assert.match(id, /^\d{1,10}(?:-\d{1,5})?$/, 'Missing passive scanner rule identifier');
+        const key = risk + ':' + id;
+        ruleCounts.set(key, (ruleCounts.get(key) ?? 0) + 1);
+        // Fixed categories only: no raw URL, query, header, evidence or response body.
+        const instances = Array.isArray(alert.instances) ? alert.instances : [];
+        for (const instance of instances.length ? instances : [{}]) {
+          const category = syntheticResponseCategory(base, instance?.uri);
+          const categoryKey = key + ':' + category;
+          responseCategories.set(categoryKey, (responseCategories.get(categoryKey) ?? 0) + 1);
+        }
+      }
+    }
+    const summary = 'ZAP passive DAST: high=' + counts[3] + ' medium=' + counts[2] + ' low=' + counts[1] + ' info=' + counts[0];
+    // Log only public scanner rule IDs and severity/count, never request data or locations.
+    console.log('RUNTIME_TEST_PASS: ZAP rule counts ' + JSON.stringify(Object.fromEntries([...ruleCounts].sort())));
+    console.log('RUNTIME_TEST_PASS: ZAP response categories ' + JSON.stringify(Object.fromEntries([...responseCategories].sort())));
+    // High findings fail; medium/low findings require reviewer triage, not waiver.
+    if (counts[3] !== 0 || exitCode === 1) {
+      console.log('RUNTIME_TEST_FAIL: ' + summary);
+      throw new Error('Passive DAST release gate failed');
+    }
+    console.log('RUNTIME_TEST_PASS: ' + summary);
+  } catch {
+    console.log('RUNTIME_TEST_FAIL: ZAP passive DAST incomplete or failed');
+    throw new Error('Synthetic passive scan failed');
+  } finally {
+    try { execFileSync('docker', ['rm', '-f', name], {stdio:'ignore',timeout:10000}); } catch { /* --rm normally removed it */ }
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+// Only fixed coarse response classes are exported from the synthetic scanner.
+export function syntheticResponseCategory(base: string, raw: unknown): string {
+  if (typeof raw !== 'string' || !raw) return 'unknown';
+  try {
+    const url = new URL(raw);
+    if (url.origin !== new URL(base).origin) return 'external';
+    if (url.pathname === '/' || url.pathname === '/index.html') return 'document';
+    if (url.pathname.startsWith('/assets/')) {
+      if (/\.js$/i.test(url.pathname)) return 'script';
+      if (/\.css$/i.test(url.pathname)) return 'stylesheet';
+      return 'asset';
+    }
+    if (['/favicon.svg','/favicon.ico','/login-illustration.jpg'].includes(url.pathname)) return 'publicasset';
+    if (url.pathname.startsWith('/api/') || url.pathname === '/metrics' || url.pathname.startsWith('/health/')) return 'api';
+    return 'other';
+  } catch { return 'unknown'; }
 }
