@@ -1,6 +1,6 @@
 import { hashPasswordAsync } from '../security/passwords';
 import { db } from './client';
-import { isManagedPreviewRuntime, isStrictProductionRuntime } from '../security/runtimeEnvironment';
+import { classifyRuntimeEnvironment, isManagedPreviewRuntime, isStrictProductionRuntime } from '../security/runtimeEnvironment';
 import * as schema from './schema';
 import {
   INITIAL_TENANTS,
@@ -33,8 +33,8 @@ export async function provisionDevelopmentData(): Promise<void> {
     return;
   }
 
-  if (isStrictProductionRuntime()) {
-    console.error('[PROVISION CRITICAL ERROR] Refusing to run development provisioning in production mode!');
+  if (isStrictProductionRuntime() || classifyRuntimeEnvironment() === 'staging') {
+    console.error('[PROVISION CRITICAL ERROR] Refusing to run development provisioning in production or staging mode!');
     return;
   }
 

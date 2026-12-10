@@ -6,7 +6,7 @@ import { users, sessions, mfaFactors } from '../db/schema';
 import { base32, encryptFactor, decryptWithRotation, previousMfaKey, matchTotp, freshMfa, mfaKey } from '../security/totp';
 import { verifyLoginPassword } from '../security/passwords';
 import { createRecoveryCodes, consumeRecoveryCode } from '../security/recoveryCodes';
-import { classifyIdentity, requiresPrivilegedMfa } from '../security/identity';
+import { classifyIdentity, requiresPrivilegedMfa, allowSyntheticIdentityShortcuts } from '../security/identity';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Result = { ok: true; verifiedAt: string | null } | { ok: false; code: string };
@@ -129,7 +129,7 @@ export async function requireFreshMfa(req: Request, res: Response): Promise<bool
   const userId = req.user?.id, sessionId = req.securityContext?.sessionId;
   if (!userId || !sessionId) { res.status(401).json({ code: 'UNAUTHORIZED', error: 'Authentication required' }); return false; }
   const enabled = await isMfaEnabled(userId);
-  if (!enabled && (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test')) return true;
+  if (!enabled && allowSyntheticIdentityShortcuts() && process.env.REQUIRE_PRIVILEGED_MFA !== 'true') return true;
   if (!enabled) { res.status(403).json({ code: 'MFA_ENROLLMENT_REQUIRED', error: 'Set up authenticator MFA in Account security first' }); return false; }
   const [session] = await db.select().from(sessions).where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId), isNull(sessions.revokedAt)));
   if (!session || new Date(session.expiresAt).getTime() <= Date.now() || !freshMfa(session.mfaVerifiedAt)) {

@@ -100,6 +100,12 @@ export function validateEnvironmentIsolation(
     verifyResourceBinding(env.PUBLIC_APP_ORIGIN.trim(), env.DIALPULSE_EXPECTED_APP_ORIGIN?.trim() || null, required, 'PUBLIC_APP_ORIGIN');
   }
 
+  if (environment === 'staging') {
+    if (env.ALLOW_DEMO_USER_SWITCH === 'true' || (env.ENABLE_DEV_PROVISIONING === 'true' && env.SKIP_DEV_PROVISIONING !== 'true')) {
+      throw new Error('[ENVIRONMENT ISOLATION ERROR] Demo identity and provisioning shortcuts are prohibited in staging.');
+    }
+  }
+
   if (!strictProduction) {
     // Non-production environments (local dev, test, AI Studio dev/shared previews, staging)
     // MUST NEVER target production databases, Redis, storage, or origins.

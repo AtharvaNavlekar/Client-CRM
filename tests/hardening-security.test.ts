@@ -1012,3 +1012,14 @@ test('H03: exact resource binding prevents mismatched endpoints and identity ove
   ]) assert.throws(()=>validateEnvironmentIsolation({...env,...changes}), /ENVIRONMENT ISOLATION ERROR/);
   assert.throws(()=>validateEnvironmentIsolation({NODE_ENV:'development',K_SERVICE:'ais-dev-synthetic',STORAGE_BUCKET:'safe-bucket',GCS_BUCKET:'prod-bucket'}), /production storage/);
 });
+
+
+test('H03: staging cannot activate development provisioning or demo switching', () => {
+  for (const NODE_ENV of ['development','test','production']) {
+    const env = { NODE_ENV, APP_ENV:'staging' };
+    assert.throws(()=>validateEnvironmentIsolation({...env,ALLOW_DEMO_USER_SWITCH:'true'}), /shortcuts are prohibited in staging/);
+    assert.throws(()=>validateEnvironmentIsolation({...env,ENABLE_DEV_PROVISIONING:'true'}), /shortcuts are prohibited in staging/);
+    assert.equal(validateEnvironmentIsolation({...env,ENABLE_DEV_PROVISIONING:'true',SKIP_DEV_PROVISIONING:'true'}).environment,'staging');
+    assert.equal(validateEnvironmentIsolation(env).environment,'staging');
+  }
+});
