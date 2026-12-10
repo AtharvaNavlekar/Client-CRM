@@ -8,13 +8,21 @@ import {
   parseMajorToMinorUnits,
 } from '../src/components/loanProducts/loanProductFormatters';
 import {
+  ALLOWED_CUSTOMER_CATEGORIES,
+  MAX_DOCUMENT_REQUIREMENTS,
+  MAX_ELIGIBILITY_RULES,
+  MAX_RULE_IN_VALUES,
+  MAX_WORKFLOW_STAGES,
   validateCreateLoanProductPayload,
   validateCreatePolicyRevisionPayload,
+  validateDocumentRequirementsList,
   validateDocumentsUpdatePayload,
+  validateEligibilityRulesList,
   validateEligibilityUpdatePayload,
   validateListLoanProductsQuery,
   validateStatusTogglePayload,
   validateUpdateLoanProductPayload,
+  validateWorkflowStagesList,
   validateWorkflowUpdatePayload,
 } from '../server/security/loanProductValidation';
 
@@ -184,6 +192,145 @@ test('Validation Security: strict allowlist validators block floats, overflow, s
       ],
     })
   );
+});
+
+test('Loop-Bound Injection Security: enforces safe-integer limits, rejects crafted length objects, and preserves exact max records without truncation', () => {
+  const buildRule = (idx: number) => ({
+    ruleKey: `rule_${idx}`,
+    label: `Rule ${idx}`,
+    ruleType: 'age' as const,
+    operator: 'gte' as const,
+    ruleValue: 21,
+    sortOrder: idx,
+  });
+  const buildDoc = (idx: number) => ({
+    documentCode: `DOC_${idx}`,
+    documentName: `Document ${idx}`,
+    category: 'identity' as const,
+    sortOrder: idx,
+  });
+  const buildStage = (idx: number) => ({
+    stageKey: `stage_${idx}`,
+    stageName: `Stage ${idx}`,
+    stageType: 'custom' as const,
+    ownerRole: 'telecaller' as const,
+    stageOrder: idx,
+  });
+
+  // Positive boundary tests: exact server maximums are preserved with zero silent truncation
+  const maxRules = Array.from({ length: MAX_ELIGIBILITY_RULES }, (_, i) => buildRule(i));
+  const validatedMaxRules = validateEligibilityRulesList(maxRules);
+  assert.equal(validatedMaxRules.length, MAX_ELIGIBILITY_RULES);
+  assert.equal(validatedMaxRules[MAX_ELIGIBILITY_RULES - 1].ruleKey, `rule_${MAX_ELIGIBILITY_RULES - 1}`);
+
+  const maxDocs = Array.from({ length: MAX_DOCUMENT_REQUIREMENTS }, (_, i) => buildDoc(i));
+  const validatedMaxDocs = validateDocumentRequirementsList(maxDocs);
+  assert.equal(validatedMaxDocs.length, MAX_DOCUMENT_REQUIREMENTS);
+  assert.equal(validatedMaxDocs[MAX_DOCUMENT_REQUIREMENTS - 1].documentCode, `DOC_${MAX_DOCUMENT_REQUIREMENTS - 1}`);
+
+  const maxStages = Array.from({ length: MAX_WORKFLOW_STAGES }, (_, i) => buildStage(i));
+  const validatedMaxStages = validateWorkflowStagesList(maxStages);
+  assert.equal(validatedMaxStages.length, MAX_WORKFLOW_STAGES);
+  assert.equal(validatedMaxStages[MAX_WORKFLOW_STAGES - 1].stageKey, `stage_${MAX_WORKFLOW_STAGES - 1}`);
+
+  const maxInRule = validateEligibilityRulesList([
+    {
+      ruleKey: 'allowed_cities',
+      label: 'Allowed Cities',
+      ruleType: 'custom',
+      operator: 'in',
+      ruleValue: Array.from({ length: MAX_RULE_IN_VALUES }, (_, i) => `city_${i}`),
+    },
+  ]);
+  assert.equal((maxInRule[0].ruleValue as string[]).length, MAX_RULE_IN_VALUES);
+
+  // Resource-exhaustion / crafted array-like objects with malicious .length must be rejected immediately
+  const craftedLengthPayloads: unknown[] = [
+    { length: 1_000_000_000 },
+    { length: Number.MAX_SAFE_INTEGER },
+    { length: Number.POSITIVE_INFINITY },
+    { length: -1 },
+    { length: Number.NaN },
+    { length: '1000000' },
+    'not-an-array',
+    42,
+    null,
+  ];
+  const startedAt = Date.now();
+  for (const malicious of craftedLengthPayloads) {
+    assert.throws(() => validateEligibilityRulesList(malicious));
+    assert.throws(() => validateDocumentRequirementsList(malicious));
+    assert.throws(() => validateWorkflowStagesList(malicious));
+    if (malicious !== null) {
+      assert.throws(() =>
+        validateEligibilityRulesList([
+          {
+            ruleKey: 'in_attack',
+            label: 'In Attack',
+            ruleType: 'custom',
+            operator: 'in',
+            ruleValue: malicious,
+          },
+        ])
+      );
+    }
+    assert.throws(() =>
+      validateCreateLoanProductPayload({
+        code: 'CAT_ATTACK',
+        name: 'Cat Attack',
+        category: 'car_loan',
+        minAmountMinor: 1000,
+        maxAmountMinor: 2000,
+        minTenureMonths: 12,
+        maxTenureMonths: 24,
+        applicableCustomerCategories: malicious,
+      })
+    );
+  }
+  assert.ok(Date.now() - startedAt < 200, 'Crafted loop-bound payloads must fail fast without iterating');
+
+  // Over-limit genuine arrays must reject with 400 (never silently truncate)
+  assert.throws(() =>
+    validateEligibilityRulesList(Array.from({ length: MAX_ELIGIBILITY_RULES + 1 }, (_, i) => buildRule(i)))
+  );
+  assert.throws(() =>
+    validateDocumentRequirementsList(Array.from({ length: MAX_DOCUMENT_REQUIREMENTS + 1 }, (_, i) => buildDoc(i)))
+  );
+  assert.throws(() =>
+    validateWorkflowStagesList(Array.from({ length: MAX_WORKFLOW_STAGES + 1 }, (_, i) => buildStage(i)))
+  );
+  assert.throws(() =>
+    validateEligibilityRulesList([
+      {
+        ruleKey: 'too_many_in',
+        label: 'Too Many In',
+        ruleType: 'custom',
+        operator: 'in',
+        ruleValue: Array.from({ length: MAX_RULE_IN_VALUES + 1 }, (_, i) => `v_${i}`),
+      },
+    ])
+  );
+  assert.throws(() =>
+    validateCreateLoanProductPayload({
+      code: 'TOO_MANY_CATS',
+      name: 'Too Many Categories',
+      category: 'car_loan',
+      minAmountMinor: 1000,
+      maxAmountMinor: 2000,
+      minTenureMonths: 12,
+      maxTenureMonths: 24,
+      applicableCustomerCategories: [...ALLOWED_CUSTOMER_CATEGORIES, 'salaried'],
+    })
+  );
+
+  // Unsafe / infinite / negative numeric inputs for ordering, SLA, and version guards
+  for (const badNum of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 2]) {
+    assert.throws(() => validateEligibilityRulesList([{ ...buildRule(0), sortOrder: badNum }]));
+    assert.throws(() => validateDocumentRequirementsList([{ ...buildDoc(0), sortOrder: badNum }]));
+    assert.throws(() => validateWorkflowStagesList([{ ...buildStage(0), stageOrder: badNum }]));
+    assert.throws(() => validateWorkflowStagesList([{ ...buildStage(0), slaHours: badNum }]));
+    assert.throws(() => validateStatusTogglePayload({ version: badNum }));
+  }
 });
 
 describe('Loan Product Management — Individual Endpoint Positive & Negative Verification (All 11 Endpoints)', () => {
@@ -699,5 +846,100 @@ describe('Loan Product Management — Individual Endpoint Positive & Negative Ve
     });
     assert.equal(protoBodyProbe.status, 400);
     assert.equal(({} as any).polluted, undefined);
+  });
+
+  test('HTTP Loop-Bound Injection & Over-Limit Rejection Verification', async () => {
+    const startedAt = Date.now();
+
+    // Crafted array-like { length: 1_000_000_000 } payloads on create and update endpoints must fail fast with HTTP 400
+    for (const field of ['eligibilityRules', 'documentRequirements', 'workflowStages'] as const) {
+      const res = await apiReq(apexOwnerToken, 'POST', '/api/loan-products', {
+        code: `LBI_${runSuffix}`,
+        name: 'Loop Bound Probe',
+        category: 'car_loan',
+        minAmountMinor: 100_000,
+        maxAmountMinor: 500_000,
+        minTenureMonths: 12,
+        maxTenureMonths: 60,
+        [field]: { length: 1_000_000_000 },
+      });
+      assert.equal(res.status, 400, `Expected 400 for crafted ${field} length object on POST /api/loan-products`);
+    }
+
+    assert.equal(
+      (await apiReq(apexOwnerToken, 'PUT', `/api/loan-products/${productId}/eligibility`, {
+        version: currentVersion,
+        eligibilityRules: { length: 1_000_000_000 },
+      })).status,
+      400
+    );
+    assert.equal(
+      (await apiReq(apexOwnerToken, 'PUT', `/api/loan-products/${productId}/documents`, {
+        version: currentVersion,
+        documentRequirements: { length: 1_000_000_000 },
+      })).status,
+      400
+    );
+    assert.equal(
+      (await apiReq(apexOwnerToken, 'PUT', `/api/loan-products/${productId}/workflow`, {
+        version: currentVersion,
+        workflowStages: { length: 1_000_000_000 },
+      })).status,
+      400
+    );
+
+    // Over-limit real arrays must be rejected with HTTP 400 rather than truncated
+    assert.equal(
+      (await apiReq(apexOwnerToken, 'PUT', `/api/loan-products/${productId}/eligibility`, {
+        version: currentVersion,
+        eligibilityRules: Array.from({ length: MAX_ELIGIBILITY_RULES + 1 }, (_, i) => ({
+          ruleKey: `over_rule_${i}`,
+          label: `Over Rule ${i}`,
+          ruleType: 'age',
+          operator: 'gte',
+          ruleValue: 21,
+        })),
+      })).status,
+      400
+    );
+    assert.equal(
+      (await apiReq(apexOwnerToken, 'PUT', `/api/loan-products/${productId}/documents`, {
+        version: currentVersion,
+        documentRequirements: Array.from({ length: MAX_DOCUMENT_REQUIREMENTS + 1 }, (_, i) => ({
+          documentCode: `OVER_DOC_${i}`,
+          documentName: `Over Doc ${i}`,
+          category: 'identity',
+        })),
+      })).status,
+      400
+    );
+    assert.equal(
+      (await apiReq(apexOwnerToken, 'PUT', `/api/loan-products/${productId}/workflow`, {
+        version: currentVersion,
+        workflowStages: Array.from({ length: MAX_WORKFLOW_STAGES + 1 }, (_, i) => ({
+          stageKey: `over_stage_${i}`,
+          stageName: `Over Stage ${i}`,
+          stageType: 'custom',
+          ownerRole: 'telecaller',
+        })),
+      })).status,
+      400
+    );
+    assert.equal(
+      (await apiReq(apexOwnerToken, 'POST', `/api/loan-products/${productId}/revisions`, {
+        version: currentVersion,
+        changeSummary: 'Over-limit rules revision probe',
+        eligibilityRules: Array.from({ length: MAX_ELIGIBILITY_RULES + 1 }, (_, i) => ({
+          ruleKey: `rev_rule_${i}`,
+          label: `Rev Rule ${i}`,
+          ruleType: 'age',
+          operator: 'gte',
+          ruleValue: 21,
+        })),
+      })).status,
+      400
+    );
+
+    assert.ok(Date.now() - startedAt < 5000, 'HTTP loop-bound rejection probes must complete rapidly');
   });
 });

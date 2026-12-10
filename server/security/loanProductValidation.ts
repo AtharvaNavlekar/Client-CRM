@@ -24,6 +24,7 @@ export const MAX_TENURE_MONTHS = 600;
 export const MAX_ELIGIBILITY_RULES = 50;
 export const MAX_DOCUMENT_REQUIREMENTS = 50;
 export const MAX_WORKFLOW_STAGES = 30;
+export const MAX_RULE_IN_VALUES = 30;
 
 export const ALLOWED_PRODUCT_CATEGORIES: readonly LoanProductCategory[] = [
   'personal_loan',
@@ -180,27 +181,34 @@ function validateProductCode(value: unknown): string {
 
 function validateMoneyMinorUnits(value: unknown, field: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || !Number.isSafeInteger(value)) {
-    validationError(`${field} must be an exact safe integer in minor currency units (no floats or strings)`);
+    throw new AppError('VALIDATION_ERROR', 400, `${field} must be an exact safe integer in minor currency units (no floats or strings)`);
   }
   if (value < 0 || value > MAX_LOAN_AMOUNT_MINOR) {
-    validationError(`${field} must be between 0 and ${MAX_LOAN_AMOUNT_MINOR} minor units`);
+    throw new AppError('VALIDATION_ERROR', 400, `${field} must be between 0 and ${MAX_LOAN_AMOUNT_MINOR} minor units`);
   }
   return value;
 }
 
 function validateTenureMonths(value: unknown, field: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value)) {
-    validationError(`${field} must be an integer number of months`);
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || !Number.isSafeInteger(value)) {
+    throw new AppError('VALIDATION_ERROR', 400, `${field} must be an integer number of months`);
   }
   if (value < MIN_TENURE_MONTHS || value > MAX_TENURE_MONTHS) {
-    validationError(`${field} must be between ${MIN_TENURE_MONTHS} and ${MAX_TENURE_MONTHS} months`);
+    throw new AppError('VALIDATION_ERROR', 400, `${field} must be between ${MIN_TENURE_MONTHS} and ${MAX_TENURE_MONTHS} months`);
   }
   return value;
 }
 
 function validatePositiveVersion(value: unknown, field: string = 'version'): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 1_000_000_000) {
-    validationError(`${field} must be a positive integer`);
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    !Number.isSafeInteger(value) ||
+    value < 1 ||
+    value > 1_000_000_000
+  ) {
+    throw new AppError('VALIDATION_ERROR', 400, `${field} must be a positive integer`);
   }
   return value;
 }
@@ -239,13 +247,20 @@ function validateInterestRateType(value: unknown): InterestRateType {
 
 function validateCustomerCategories(value: unknown, field: string = 'applicableCustomerCategories'): LoanCustomerCategory[] {
   if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > ALLOWED_CUSTOMER_CATEGORIES.length) {
-    validationError(`${field} must be an array of valid customer categories`);
+  if (!Array.isArray(value)) {
+    throw new AppError('VALIDATION_ERROR', 400, `${field} must be an array of valid customer categories`);
+  }
+  const count = value.length;
+  if (!Number.isSafeInteger(count) || count < 0 || count > ALLOWED_CUSTOMER_CATEGORIES.length) {
+    throw new AppError('VALIDATION_ERROR', 400, `${field} must be an array of at most ${ALLOWED_CUSTOMER_CATEGORIES.length} valid customer categories`);
   }
   const unique: LoanCustomerCategory[] = [];
-  for (const item of value) {
+  for (const [idx, item] of value.entries()) {
+    if (idx >= ALLOWED_CUSTOMER_CATEGORIES.length) {
+      throw new AppError('VALIDATION_ERROR', 400, `${field} exceeds maximum supported customer categories`);
+    }
     if (typeof item !== 'string' || !ALLOWED_CUSTOMER_CATEGORIES.includes(item as LoanCustomerCategory)) {
-      validationError(`Invalid customer category "${String(item)}" in ${field}`);
+      throw new AppError('VALIDATION_ERROR', 400, `Invalid customer category "${String(item)}" in ${field}`);
     }
     if (!unique.includes(item as LoanCustomerCategory)) {
       unique.push(item as LoanCustomerCategory);
@@ -260,20 +275,27 @@ function validateRuleValue(value: unknown, operator: LoanEligibilityOperator, la
   }
   if (operator === 'boolean') {
     if (typeof value !== 'boolean') {
-      validationError(`Eligibility rule "${label}" with operator "boolean" requires a boolean ruleValue or null`);
+      throw new AppError('VALIDATION_ERROR', 400, `Eligibility rule "${label}" with operator "boolean" requires a boolean ruleValue or null`);
     }
     return value;
   }
   if (operator === 'in') {
-    if (!Array.isArray(value) || value.length === 0 || value.length > 30) {
-      validationError(`Eligibility rule "${label}" with operator "in" requires a non-empty array of up to 30 primitives`);
+    if (!Array.isArray(value)) {
+      throw new AppError('VALIDATION_ERROR', 400, `Eligibility rule "${label}" with operator "in" requires a non-empty array of up to ${MAX_RULE_IN_VALUES} primitives`);
     }
-    for (const entry of value) {
+    const count = value.length;
+    if (!Number.isSafeInteger(count) || count < 1 || count > MAX_RULE_IN_VALUES) {
+      throw new AppError('VALIDATION_ERROR', 400, `Eligibility rule "${label}" with operator "in" requires a non-empty array of up to ${MAX_RULE_IN_VALUES} primitives`);
+    }
+    for (const [idx, entry] of value.entries()) {
+      if (idx >= MAX_RULE_IN_VALUES) {
+        throw new AppError('VALIDATION_ERROR', 400, `Eligibility rule "${label}" with operator "in" exceeds maximum ${MAX_RULE_IN_VALUES} entries`);
+      }
       if (typeof entry !== 'string' && (typeof entry !== 'number' || !Number.isFinite(entry))) {
-        validationError(`Eligibility rule "${label}" array values must be finite numbers or strings`);
+        throw new AppError('VALIDATION_ERROR', 400, `Eligibility rule "${label}" array values must be finite numbers or strings`);
       }
       if (typeof entry === 'string' && entry.length > 100) {
-        validationError(`Eligibility rule "${label}" string entries must be <= 100 chars`);
+        throw new AppError('VALIDATION_ERROR', 400, `Eligibility rule "${label}" string entries must be <= 100 chars`);
       }
     }
     return value;
@@ -332,16 +354,28 @@ export interface ValidatedEligibilityRuleInput {
 
 export function validateEligibilityRulesList(input: unknown): ValidatedEligibilityRuleInput[] {
   if (!Array.isArray(input)) {
-    validationError('eligibilityRules must be an array');
+    throw new AppError('VALIDATION_ERROR', 400, 'eligibilityRules must be an array');
   }
-  if (input.length > MAX_ELIGIBILITY_RULES) {
-    validationError(`At most ${MAX_ELIGIBILITY_RULES} eligibility rules are supported per revision`);
+  const ruleCount = input.length;
+  if (!Number.isSafeInteger(ruleCount) || ruleCount < 0 || ruleCount > MAX_ELIGIBILITY_RULES) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      400,
+      `At most ${MAX_ELIGIBILITY_RULES} eligibility rules are supported per revision`
+    );
   }
   const seenKeys = new Set<string>();
   const results: ValidatedEligibilityRuleInput[] = [];
 
-  for (let i = 0; i < input.length; i++) {
-    const raw = assertPlainObject(input[i], `eligibilityRules[${i}]`);
+  for (const [i, entry] of input.entries()) {
+    if (i >= MAX_ELIGIBILITY_RULES) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        400,
+        `At most ${MAX_ELIGIBILITY_RULES} eligibility rules are supported per revision`
+      );
+    }
+    const raw = assertPlainObject(entry, `eligibilityRules[${i}]`);
     assertAllowedKeys(
       raw,
       ['ruleKey', 'label', 'ruleType', 'operator', 'ruleValue', 'unit', 'isMandatory', 'enabled', 'sortOrder', 'notes'],
@@ -350,19 +384,19 @@ export function validateEligibilityRulesList(input: unknown): ValidatedEligibili
 
     const ruleKey = validateText(raw.ruleKey, `eligibilityRules[${i}].ruleKey`, 2, 60).toLowerCase();
     if (!/^[a-z0-9][a-z0-9_-]{1,59}$/.test(ruleKey) || RESERVED_KEYS.has(ruleKey)) {
-      validationError(`eligibilityRules[${i}].ruleKey must use lowercase letters, digits, underscores, or hyphens`);
+      throw new AppError('VALIDATION_ERROR', 400, `eligibilityRules[${i}].ruleKey must use lowercase letters, digits, underscores, or hyphens`);
     }
     if (seenKeys.has(ruleKey)) {
-      validationError(`Duplicate eligibility ruleKey "${ruleKey}"`);
+      throw new AppError('VALIDATION_ERROR', 400, `Duplicate eligibility ruleKey "${ruleKey}"`);
     }
     seenKeys.add(ruleKey);
 
     const label = validateText(raw.label, `eligibilityRules[${i}].label`, 1, 120);
     if (typeof raw.ruleType !== 'string' || !ALLOWED_ELIGIBILITY_RULE_TYPES.includes(raw.ruleType as LoanEligibilityRuleType)) {
-      validationError(`eligibilityRules[${i}].ruleType is invalid`);
+      throw new AppError('VALIDATION_ERROR', 400, `eligibilityRules[${i}].ruleType is invalid`);
     }
     if (typeof raw.operator !== 'string' || !ALLOWED_ELIGIBILITY_OPERATORS.includes(raw.operator as LoanEligibilityOperator)) {
-      validationError(`eligibilityRules[${i}].operator is invalid`);
+      throw new AppError('VALIDATION_ERROR', 400, `eligibilityRules[${i}].operator is invalid`);
     }
 
     const operator = raw.operator as LoanEligibilityOperator;
@@ -371,13 +405,20 @@ export function validateEligibilityRulesList(input: unknown): ValidatedEligibili
     const notes = validateOptionalText(raw.notes, `eligibilityRules[${i}].notes`, 500);
 
     if (raw.isMandatory !== undefined && typeof raw.isMandatory !== 'boolean') {
-      validationError(`eligibilityRules[${i}].isMandatory must be a boolean`);
+      throw new AppError('VALIDATION_ERROR', 400, `eligibilityRules[${i}].isMandatory must be a boolean`);
     }
     if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') {
-      validationError(`eligibilityRules[${i}].enabled must be a boolean`);
+      throw new AppError('VALIDATION_ERROR', 400, `eligibilityRules[${i}].enabled must be a boolean`);
     }
-    if (raw.sortOrder !== undefined && (typeof raw.sortOrder !== 'number' || !Number.isInteger(raw.sortOrder) || raw.sortOrder < 0 || raw.sortOrder > 1000)) {
-      validationError(`eligibilityRules[${i}].sortOrder must be an integer between 0 and 1000`);
+    if (
+      raw.sortOrder !== undefined &&
+      (typeof raw.sortOrder !== 'number' ||
+        !Number.isFinite(raw.sortOrder) ||
+        !Number.isSafeInteger(raw.sortOrder) ||
+        raw.sortOrder < 0 ||
+        raw.sortOrder > 1000)
+    ) {
+      throw new AppError('VALIDATION_ERROR', 400, `eligibilityRules[${i}].sortOrder must be an integer between 0 and 1000`);
     }
 
     results.push({
@@ -413,16 +454,28 @@ export interface ValidatedDocumentRequirementInput {
 
 export function validateDocumentRequirementsList(input: unknown): ValidatedDocumentRequirementInput[] {
   if (!Array.isArray(input)) {
-    validationError('documentRequirements must be an array');
+    throw new AppError('VALIDATION_ERROR', 400, 'documentRequirements must be an array');
   }
-  if (input.length > MAX_DOCUMENT_REQUIREMENTS) {
-    validationError(`At most ${MAX_DOCUMENT_REQUIREMENTS} document requirements are supported per revision`);
+  const documentCount = input.length;
+  if (!Number.isSafeInteger(documentCount) || documentCount < 0 || documentCount > MAX_DOCUMENT_REQUIREMENTS) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      400,
+      `At most ${MAX_DOCUMENT_REQUIREMENTS} document requirements are supported per revision`
+    );
   }
   const seenCodes = new Set<string>();
   const results: ValidatedDocumentRequirementInput[] = [];
 
-  for (let i = 0; i < input.length; i++) {
-    const raw = assertPlainObject(input[i], `documentRequirements[${i}]`);
+  for (const [i, entry] of input.entries()) {
+    if (i >= MAX_DOCUMENT_REQUIREMENTS) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        400,
+        `At most ${MAX_DOCUMENT_REQUIREMENTS} document requirements are supported per revision`
+      );
+    }
+    const raw = assertPlainObject(entry, `documentRequirements[${i}]`);
     assertAllowedKeys(
       raw,
       ['documentCode', 'documentName', 'category', 'mandatory', 'applicableCustomerCategories', 'stageKey', 'description', 'enabled', 'sortOrder'],
@@ -431,30 +484,37 @@ export function validateDocumentRequirementsList(input: unknown): ValidatedDocum
 
     const documentCode = validateText(raw.documentCode, `documentRequirements[${i}].documentCode`, 2, 40).toUpperCase();
     if (!/^[A-Z0-9][A-Z0-9_-]{1,39}$/.test(documentCode) || RESERVED_KEYS.has(documentCode.toLowerCase())) {
-      validationError(`documentRequirements[${i}].documentCode must use uppercase letters, digits, underscores, or hyphens`);
+      throw new AppError('VALIDATION_ERROR', 400, `documentRequirements[${i}].documentCode must use uppercase letters, digits, underscores, or hyphens`);
     }
     if (seenCodes.has(documentCode)) {
-      validationError(`Duplicate documentCode "${documentCode}"`);
+      throw new AppError('VALIDATION_ERROR', 400, `Duplicate documentCode "${documentCode}"`);
     }
     seenCodes.add(documentCode);
 
     const documentName = validateText(raw.documentName, `documentRequirements[${i}].documentName`, 1, 120);
     if (typeof raw.category !== 'string' || !ALLOWED_DOCUMENT_CATEGORIES.includes(raw.category as LoanDocumentCategory)) {
-      validationError(`documentRequirements[${i}].category is invalid`);
+      throw new AppError('VALIDATION_ERROR', 400, `documentRequirements[${i}].category is invalid`);
     }
     if (raw.mandatory !== undefined && typeof raw.mandatory !== 'boolean') {
-      validationError(`documentRequirements[${i}].mandatory must be a boolean`);
+      throw new AppError('VALIDATION_ERROR', 400, `documentRequirements[${i}].mandatory must be a boolean`);
     }
     if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') {
-      validationError(`documentRequirements[${i}].enabled must be a boolean`);
+      throw new AppError('VALIDATION_ERROR', 400, `documentRequirements[${i}].enabled must be a boolean`);
     }
-    if (raw.sortOrder !== undefined && (typeof raw.sortOrder !== 'number' || !Number.isInteger(raw.sortOrder) || raw.sortOrder < 0 || raw.sortOrder > 1000)) {
-      validationError(`documentRequirements[${i}].sortOrder must be an integer between 0 and 1000`);
+    if (
+      raw.sortOrder !== undefined &&
+      (typeof raw.sortOrder !== 'number' ||
+        !Number.isFinite(raw.sortOrder) ||
+        !Number.isSafeInteger(raw.sortOrder) ||
+        raw.sortOrder < 0 ||
+        raw.sortOrder > 1000)
+    ) {
+      throw new AppError('VALIDATION_ERROR', 400, `documentRequirements[${i}].sortOrder must be an integer between 0 and 1000`);
     }
 
     const stageKey = validateOptionalText(raw.stageKey, `documentRequirements[${i}].stageKey`, 60);
     if (stageKey !== null && !/^[a-z0-9][a-z0-9_-]{1,59}$/.test(stageKey)) {
-      validationError(`documentRequirements[${i}].stageKey must use lowercase letters, digits, underscores, or hyphens`);
+      throw new AppError('VALIDATION_ERROR', 400, `documentRequirements[${i}].stageKey must use lowercase letters, digits, underscores, or hyphens`);
     }
 
     results.push({
@@ -489,16 +549,28 @@ export interface ValidatedWorkflowStageInput {
 
 export function validateWorkflowStagesList(input: unknown): ValidatedWorkflowStageInput[] {
   if (!Array.isArray(input)) {
-    validationError('workflowStages must be an array');
+    throw new AppError('VALIDATION_ERROR', 400, 'workflowStages must be an array');
   }
-  if (input.length > MAX_WORKFLOW_STAGES) {
-    validationError(`At most ${MAX_WORKFLOW_STAGES} workflow stages are supported per revision`);
+  const stageCount = input.length;
+  if (!Number.isSafeInteger(stageCount) || stageCount < 0 || stageCount > MAX_WORKFLOW_STAGES) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      400,
+      `At most ${MAX_WORKFLOW_STAGES} workflow stages are supported per revision`
+    );
   }
   const seenKeys = new Set<string>();
   const results: ValidatedWorkflowStageInput[] = [];
 
-  for (let i = 0; i < input.length; i++) {
-    const raw = assertPlainObject(input[i], `workflowStages[${i}]`);
+  for (const [i, entry] of input.entries()) {
+    if (i >= MAX_WORKFLOW_STAGES) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        400,
+        `At most ${MAX_WORKFLOW_STAGES} workflow stages are supported per revision`
+      );
+    }
+    const raw = assertPlainObject(entry, `workflowStages[${i}]`);
     assertAllowedKeys(
       raw,
       ['stageKey', 'stageName', 'stageOrder', 'stageType', 'ownerRole', 'slaHours', 'requiresApproval', 'enabled', 'description'],
@@ -507,37 +579,50 @@ export function validateWorkflowStagesList(input: unknown): ValidatedWorkflowSta
 
     const stageKey = validateText(raw.stageKey, `workflowStages[${i}].stageKey`, 2, 60).toLowerCase();
     if (!/^[a-z0-9][a-z0-9_-]{1,59}$/.test(stageKey) || RESERVED_KEYS.has(stageKey)) {
-      validationError(`workflowStages[${i}].stageKey must use lowercase letters, digits, underscores, or hyphens`);
+      throw new AppError('VALIDATION_ERROR', 400, `workflowStages[${i}].stageKey must use lowercase letters, digits, underscores, or hyphens`);
     }
     if (seenKeys.has(stageKey)) {
-      validationError(`Duplicate workflow stageKey "${stageKey}"`);
+      throw new AppError('VALIDATION_ERROR', 400, `Duplicate workflow stageKey "${stageKey}"`);
     }
     seenKeys.add(stageKey);
 
     const stageName = validateText(raw.stageName, `workflowStages[${i}].stageName`, 1, 100);
     if (typeof raw.stageType !== 'string' || !ALLOWED_WORKFLOW_STAGE_TYPES.includes(raw.stageType as LoanWorkflowStageType)) {
-      validationError(`workflowStages[${i}].stageType is invalid`);
+      throw new AppError('VALIDATION_ERROR', 400, `workflowStages[${i}].stageType is invalid`);
     }
     if (typeof raw.ownerRole !== 'string' || !ALLOWED_WORKFLOW_OWNER_ROLES.includes(raw.ownerRole as LoanWorkflowOwnerRole)) {
-      validationError(`workflowStages[${i}].ownerRole is invalid`);
+      throw new AppError('VALIDATION_ERROR', 400, `workflowStages[${i}].ownerRole is invalid`);
     }
 
     let slaHours: number | null = null;
     if (raw.slaHours !== undefined && raw.slaHours !== null) {
-      if (typeof raw.slaHours !== 'number' || !Number.isInteger(raw.slaHours) || raw.slaHours < 1 || raw.slaHours > 8760) {
-        validationError(`workflowStages[${i}].slaHours must be an integer between 1 and 8760 or null`);
+      if (
+        typeof raw.slaHours !== 'number' ||
+        !Number.isFinite(raw.slaHours) ||
+        !Number.isSafeInteger(raw.slaHours) ||
+        raw.slaHours < 1 ||
+        raw.slaHours > 8760
+      ) {
+        throw new AppError('VALIDATION_ERROR', 400, `workflowStages[${i}].slaHours must be an integer between 1 and 8760 or null`);
       }
       slaHours = raw.slaHours;
     }
 
     if (raw.requiresApproval !== undefined && typeof raw.requiresApproval !== 'boolean') {
-      validationError(`workflowStages[${i}].requiresApproval must be a boolean`);
+      throw new AppError('VALIDATION_ERROR', 400, `workflowStages[${i}].requiresApproval must be a boolean`);
     }
     if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') {
-      validationError(`workflowStages[${i}].enabled must be a boolean`);
+      throw new AppError('VALIDATION_ERROR', 400, `workflowStages[${i}].enabled must be a boolean`);
     }
-    if (raw.stageOrder !== undefined && (typeof raw.stageOrder !== 'number' || !Number.isInteger(raw.stageOrder) || raw.stageOrder < 0 || raw.stageOrder > 1000)) {
-      validationError(`workflowStages[${i}].stageOrder must be an integer between 0 and 1000`);
+    if (
+      raw.stageOrder !== undefined &&
+      (typeof raw.stageOrder !== 'number' ||
+        !Number.isFinite(raw.stageOrder) ||
+        !Number.isSafeInteger(raw.stageOrder) ||
+        raw.stageOrder < 0 ||
+        raw.stageOrder > 1000)
+    ) {
+      throw new AppError('VALIDATION_ERROR', 400, `workflowStages[${i}].stageOrder must be an integer between 0 and 1000`);
     }
 
     results.push({
