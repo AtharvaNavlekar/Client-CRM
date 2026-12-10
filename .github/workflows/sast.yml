@@ -1,0 +1,49 @@
+name: DialPulse Client CRM — SAST
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  codeql:
+    name: CodeQL SAST (JavaScript and TypeScript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Initialize pinned CodeQL engine
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+          config: |
+            paths:
+              - server.ts
+              - server
+              - src
+              - scripts
+            paths-ignore:
+              - '**/*.test.ts'
+              - '**/*.test.tsx'
+      - name: Analyze source without publishing detailed findings
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3
+        with:
+          upload: never
+          upload-database: false
+          output: ${{ runner.temp }}/dp-codeql-results
+      - name: Require complete SARIF and gate severe findings
+        env:
+          SARIF_DIR: ${{ runner.temp }}/dp-codeql-results
+        run: node scripts/sast-summary.mjs
+      - name: Remove sensitive scanner output
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/dp-codeql-results"

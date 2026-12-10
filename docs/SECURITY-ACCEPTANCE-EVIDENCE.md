@@ -145,3 +145,8 @@ Approval template (unsigned): candidate SHA/image digest; CI run; redacted stagi
 ## 8. Acceptance decision
 
 Chromium/RLS individual evidence reconciliation COMPLETE at f6e42db. All 30 SEC, 20 source OPS, H01–03, route phases, roadmap and predeploy source requirements mapped; mapping complete, not all criteria verified. New H03 patch needs fresh CI; SEC-22 and other partial controls open. Independent review, actual staging drills and founder approval are not established. DP-SEC-001 OPEN; DP-CRM-002 held; PR #4 remains unmerged. No production approval. Continue confirmed engineering gaps, then exact CI and external evidence. Historic 55/55 and 75-row count are not valid full acceptance denominators.
+
+
+## Scanner and independent-review increment — 10 December 2026
+
+The parent 0719de4 / CI 48380139231 passed all three mandatory jobs. Added dedicated pinned CodeQL SAST and mandatory passive ZAP scan within the synthetic production-mode Chromium fixture; fresh CI required. [Independent assessment handoff](INDEPENDENT-SECURITY-ASSESSMENT.md) records scope, private evidence handling, independent penetration-test coverage and unsigned reviewer decision. Do not certify external review or production acceptance from these automated checks. SEC-22 and other existing findings remain open.
