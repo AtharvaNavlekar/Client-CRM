@@ -31,8 +31,14 @@ import {
   isManagedPreviewRuntime,
   isStrictProductionRuntime,
   isVerifiedPreviewHost,
-  resolveServerPort
+  resolveServerPort,
+  resolveVerifiedPreviewOriginForRequest
 } from '../server/security/runtimeEnvironment';
+import { createAuthCsrfGuard } from '../server/middleware/authCsrf';
+import {
+  isDevelopmentProvisioningAllowed,
+  recoverSyntheticDevPasswords
+} from '../server/db/provisionDev';
 import { browserPolicy } from '../server/security/browserPolicy';
 import { resolveSigningSecret } from '../server/security/authConfig';
 import { requireMetricsAuth } from '../server/auth';
@@ -1044,4 +1050,190 @@ test('H03: staging browser policies remain production-strength and iframe parent
   for (const PUBLIC_APP_ORIGIN of ['https://aistudio.google.com','https://ai.studio','https://synthetic.scf.usercontent.goog']) {
     assert.throws(()=>browserPolicy({NODE_ENV:'development',K_SERVICE:'ais-dev-synthetic',PUBLIC_APP_ORIGIN}),/Iframe parent/);
   }
+});
+
+test('DP-HOTFIX-002: AI Studio local proxy preview CSRF and Partitioned refresh cookies remain fail-closed', async () => {
+  const aisDevEnv = {
+    NODE_ENV: 'development',
+    K_SERVICE: 'ais-dev-demo-123',
+    APP_URL: 'https://ais-dev-demo-123-abc.asia-southeast1.run.app'
+  };
+  const aisPreEnv = {
+    NODE_ENV: 'production',
+    K_SERVICE: 'ais-pre-demo-123',
+    SHARED_APP_URL: 'https://ais-pre-demo-123-abc.asia-southeast1.run.app'
+  };
+  const strictProdEnv = {
+    NODE_ENV: 'production',
+    PUBLIC_APP_ORIGIN: 'https://crm.dialpulse.io'
+  };
+  const devHost = new URL(aisDevEnv.APP_URL).host;
+  const preHost = new URL(aisPreEnv.SHARED_APP_URL).host;
+
+  // 1. Proxied AI Studio preview (Host: localhost:3000 + verified X-Forwarded-Host + HTTPS) succeeds
+  assert.equal(
+    resolveVerifiedPreviewOriginForRequest({
+      reqSecure: true,
+      host: 'localhost:3000',
+      forwardedHost: devHost,
+      env: aisDevEnv
+    }),
+    aisDevEnv.APP_URL
+  );
+  assert.equal(
+    resolveVerifiedPreviewOriginForRequest({
+      reqSecure: true,
+      host: 'localhost:3000',
+      forwardedHost: preHost,
+      env: aisPreEnv
+    }),
+    aisPreEnv.SHARED_APP_URL
+  );
+
+  // 2. Refresh cookie emits SameSite=None; Secure; Partitioned ONLY for verified HTTPS preview
+  const proxiedPreviewCookie = buildRefreshCookieOptions({
+    reqSecure: true,
+    host: 'localhost:3000',
+    forwardedHost: devHost,
+    env: aisDevEnv,
+    maxAgeMs: 60_000
+  });
+  assert.equal(proxiedPreviewCookie.httpOnly, true);
+  assert.equal(proxiedPreviewCookie.secure, true);
+  assert.equal(proxiedPreviewCookie.sameSite, 'none');
+  assert.equal(proxiedPreviewCookie.partitioned, true);
+
+  // 3. Spoofed / smuggled X-Forwarded-Host, plain HTTP, non-loopback Host, and strict prod MUST stay fail-closed
+  for (const badCase of [
+    { reqSecure: true, host: 'localhost:3000', forwardedHost: 'evil.example.test', env: aisDevEnv },
+    { reqSecure: true, host: 'localhost:3000', forwardedHost: 'ais-dev-other.run.app', env: aisDevEnv },
+    { reqSecure: true, host: 'localhost:3000', forwardedHost: `${devHost}, evil.example.test`, env: aisDevEnv },
+    { reqSecure: false, host: 'localhost:3000', forwardedHost: devHost, env: aisDevEnv },
+    { reqSecure: true, host: 'evil.example.test', forwardedHost: devHost, env: aisDevEnv },
+    { reqSecure: true, host: 'localhost:3000', forwardedHost: devHost, env: strictProdEnv }
+  ]) {
+    assert.equal(resolveVerifiedPreviewOriginForRequest(badCase), null);
+    const cookie = buildRefreshCookieOptions(badCase);
+    assert.equal(cookie.sameSite, 'strict');
+    assert.equal(cookie.partitioned, undefined);
+  }
+
+  // 4. Auth CSRF guard accepts verified proxied preview origin and rejects cross-origin/parent/spoofed requests
+  const invokeGuard = (
+    guard: ReturnType<typeof createAuthCsrfGuard>,
+    reqOverrides: {
+      method?: string;
+      path?: string;
+      secure?: boolean;
+      protocol?: string;
+      headers: Record<string, string | undefined>;
+    }
+  ) => {
+    let calledNext = false;
+    let statusCode = 200;
+    let body: any = null;
+    const lowerHeaders: Record<string, string | undefined> = {};
+    for (const [k, v] of Object.entries(reqOverrides.headers)) {
+      lowerHeaders[k.toLowerCase()] = v;
+    }
+    const req: any = {
+      method: reqOverrides.method ?? 'POST',
+      path: reqOverrides.path ?? '/login',
+      secure: reqOverrides.secure ?? true,
+      protocol: reqOverrides.protocol ?? 'https',
+      get: (name: string) => lowerHeaders[name.toLowerCase()]
+    };
+    const res: any = {
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(payload: any) {
+        body = payload;
+        return this;
+      }
+    };
+    guard(req, res, () => {
+      calledNext = true;
+    });
+    return { calledNext, statusCode, body };
+  };
+
+  const previewGuard = createAuthCsrfGuard(undefined, aisDevEnv);
+  const allowed = invokeGuard(previewGuard, {
+    headers: {
+      host: 'localhost:3000',
+      'x-forwarded-host': devHost,
+      origin: aisDevEnv.APP_URL,
+      referer: `${aisDevEnv.APP_URL}/`,
+      'sec-fetch-site': 'same-origin',
+      'content-type': 'application/json'
+    }
+  });
+  assert.equal(allowed.calledNext, true);
+
+  for (const deniedHeaders of [
+    // Parent iframe origin MUST be rejected
+    {
+      host: 'localhost:3000',
+      'x-forwarded-host': devHost,
+      origin: 'https://aistudio.google.com',
+      'sec-fetch-site': 'same-origin',
+      'content-type': 'application/json'
+    },
+    // Spoofed X-Forwarded-Host + matching attacker Origin MUST be rejected
+    {
+      host: 'localhost:3000',
+      'x-forwarded-host': 'ais-dev-attacker.run.app',
+      origin: 'https://ais-dev-attacker.run.app',
+      'sec-fetch-site': 'same-origin',
+      'content-type': 'application/json'
+    },
+    // Mismatched Referer MUST be rejected even if Origin matches
+    {
+      host: 'localhost:3000',
+      'x-forwarded-host': devHost,
+      origin: aisDevEnv.APP_URL,
+      referer: 'https://evil.example.test/phish',
+      'sec-fetch-site': 'same-origin',
+      'content-type': 'application/json'
+    },
+    // Cross-site Sec-Fetch-Site MUST be rejected
+    {
+      host: 'localhost:3000',
+      'x-forwarded-host': devHost,
+      origin: aisDevEnv.APP_URL,
+      'sec-fetch-site': 'cross-site',
+      'content-type': 'application/json'
+    }
+  ]) {
+    const denied = invokeGuard(previewGuard, { headers: deniedHeaders });
+    assert.equal(denied.calledNext, false);
+    assert.equal(denied.statusCode, 403);
+    assert.equal(denied.body?.code, 'CSRF_REJECTED');
+  }
+
+  // Strict production guard MUST NEVER accept X-Forwarded-Host preview origins
+  const prodGuard = createAuthCsrfGuard(strictProdEnv.PUBLIC_APP_ORIGIN, strictProdEnv);
+  const deniedProd = invokeGuard(prodGuard, {
+    headers: {
+      host: 'localhost:3000',
+      'x-forwarded-host': devHost,
+      origin: aisDevEnv.APP_URL,
+      'sec-fetch-site': 'same-origin',
+      'content-type': 'application/json'
+    }
+  });
+  assert.equal(deniedProd.calledNext, false);
+  assert.equal(deniedProd.statusCode, 403);
+
+  // 5. Production and staging MUST refuse development provisioning and synthetic password recovery
+  assert.equal(isDevelopmentProvisioningAllowed({ NODE_ENV: 'production' }).allowed, false);
+  assert.equal(isDevelopmentProvisioningAllowed({ NODE_ENV: 'production', ENABLE_DEV_PROVISIONING: 'true' }).allowed, false);
+  assert.equal(isDevelopmentProvisioningAllowed({ NODE_ENV: 'development', APP_ENV: 'staging' }).allowed, false);
+  assert.equal(isDevelopmentProvisioningAllowed({ NODE_ENV: 'development', SKIP_DEV_PROVISIONING: 'true' }).allowed, false);
+  assert.equal(isDevelopmentProvisioningAllowed(aisDevEnv).allowed, true);
+  await assert.rejects(() => recoverSyntheticDevPasswords({ NODE_ENV: 'production' }), /PROVISION REFUSED/);
+  await assert.rejects(() => recoverSyntheticDevPasswords({ NODE_ENV: 'development', APP_ENV: 'staging' }), /PROVISION REFUSED/);
+  await assert.rejects(() => recoverSyntheticDevPasswords({ NODE_ENV: 'development', SKIP_DEV_PROVISIONING: 'true' }), /PROVISION REFUSED/);
 });

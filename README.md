@@ -118,7 +118,7 @@ The following scripts are defined in `package.json`:
 *   **Local State Only**: Runtime database files (`data/db.json`), backups, exports, and generated logs are local to your environment and must **never** be committed to Git.
 *   **Production Safety**: When `NODE_ENV=production`, the application boots in a secured, fail-closed state. No default users, demo leads, or test configurations are inserted into the database.
 *   **Bootstrap Admin**: To provision the first platform administrator in a production environment, run `npm run bootstrap-admin <email> <password> [name]`. Predictable passwords like `password123` are strictly forbidden.
-*   **Development Seeding**: Running the app locally (`npm run dev`) automatically injects development dummy data into `data/db.json` for rapid testing and UI mockups.
+*   **Development Seeding & Preview Access**: Running the app locally (`npm run dev`) or in an isolated AI Studio preview automatically provisions synthetic test accounts via `server/db/provisionDev.ts` (never in production or staging). See [docs/DEVELOPMENT-ACCESS.md](docs/DEVELOPMENT-ACCESS.md) for synthetic account emails, secure `DIALPULSE_DEV_DEMO_PASSWORD` configuration, and preview session behavior.
 
 ## Current Status & Limitations
 

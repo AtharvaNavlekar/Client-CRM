@@ -1,4 +1,5 @@
 import type { RequestHandler } from 'express';
+import { resolveVerifiedPreviewOriginForRequest } from '../security/runtimeEnvironment';
 
 function canonicalOrigin(value: string): string {
   const url = new URL(value);
@@ -11,7 +12,10 @@ function canonicalOrigin(value: string): string {
 // a CSRF defense. Reject browser cross-site AND same-site sibling origins,
 // including opaque origins. CLI clients without browser context remain
 // compatible, but login/refresh still require non-simple JSON content type.
-export function createAuthCsrfGuard(configuredOrigin = process.env.PUBLIC_APP_ORIGIN): RequestHandler {
+export function createAuthCsrfGuard(
+  configuredOrigin = process.env.PUBLIC_APP_ORIGIN,
+  env: NodeJS.ProcessEnv = process.env
+): RequestHandler {
   const fixedOrigin = configuredOrigin?.trim() ? canonicalOrigin(configuredOrigin.trim()) : undefined;
   return (req, res, next) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
@@ -23,10 +27,23 @@ export function createAuthCsrfGuard(configuredOrigin = process.env.PUBLIC_APP_OR
     const referer = req.get('referer');
     if (origin !== undefined || referer !== undefined) {
       try {
-        // Use the actual Host header, not an untrusted X-Forwarded-Host.
-        // Express protocol follows the application's configured proxy trust.
+        // Never trust an arbitrary X-Forwarded-Host header.
+        // Only recognize a server-verified AI Studio preview origin from trusted
+        // APP_URL / SHARED_APP_URL env vars when behind the local preview proxy
+        // over HTTPS (`Host: localhost:3000` + exact verified `X-Forwarded-Host`).
         const host = req.get('host');
-        const expected = fixedOrigin || (host ? canonicalOrigin(`${req.protocol}://${host}`) : undefined);
+        const verifiedPreviewOrigin = fixedOrigin
+          ? null
+          : resolveVerifiedPreviewOriginForRequest({
+              reqSecure: req.secure,
+              host,
+              forwardedHost: req.get('x-forwarded-host'),
+              env
+            });
+        const expected =
+          fixedOrigin ||
+          verifiedPreviewOrigin ||
+          (host ? canonicalOrigin(`${req.protocol}://${host}`) : undefined);
         if (!expected) return deny();
         if (origin !== undefined && origin !== expected) return deny();
         if (referer !== undefined && new URL(referer).origin !== expected) return deny();

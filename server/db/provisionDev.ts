@@ -1,4 +1,5 @@
-import { hashPasswordAsync } from '../security/passwords';
+import { and, eq } from 'drizzle-orm';
+import { hashPasswordAsync, isBcryptPasswordInput, verifyLoginPassword } from '../security/passwords';
 import { db } from './client';
 import { classifyRuntimeEnvironment, isManagedPreviewRuntime, isStrictProductionRuntime } from '../security/runtimeEnvironment';
 import * as schema from './schema';
@@ -10,38 +11,124 @@ import {
 } from '../seed/development';
 import { DEFAULT_ROLE_PERMISSIONS } from '../seed/defaultRolePermissions';
 
+export function isDevelopmentProvisioningAllowed(
+  env: NodeJS.ProcessEnv = process.env
+): { allowed: boolean; reason?: string } {
+  if (env.SKIP_DEV_PROVISIONING === 'true') {
+    return { allowed: false, reason: 'SKIP_DEV_PROVISIONING=true' };
+  }
+
+  const runtime = classifyRuntimeEnvironment(env);
+  if (isStrictProductionRuntime(env) || runtime === 'staging') {
+    return {
+      allowed: false,
+      reason: `Development provisioning is strictly prohibited in ${runtime} mode`
+    };
+  }
+
+  const isDev = env.NODE_ENV === 'development' || !env.NODE_ENV;
+  const isPreview = isManagedPreviewRuntime(env);
+  const devFlag = env.ENABLE_DEV_PROVISIONING === 'true';
+
+  if (!isDev && !isPreview && !devFlag) {
+    return {
+      allowed: false,
+      reason: 'Development provisioning is disabled in non-development environments'
+    };
+  }
+
+  return { allowed: true };
+}
+
+function resolveDevelopmentDemoPassword(env: NodeJS.ProcessEnv = process.env): {
+  password: string;
+  explicitlyConfigured: boolean;
+} {
+  const configured = env.DIALPULSE_DEV_DEMO_PASSWORD;
+  if (configured !== undefined && configured.length > 0) {
+    if (!isBcryptPasswordInput(configured)) {
+      throw new Error(
+        '[PROVISION CONFIG ERROR] DIALPULSE_DEV_DEMO_PASSWORD must be a non-empty UTF-8 string up to 72 bytes.'
+      );
+    }
+    return { password: configured, explicitlyConfigured: true };
+  }
+  return { password: 'password123', explicitlyConfigured: false };
+}
+
+/**
+ * Narrowly scoped development-only password recovery for synthetic seed accounts.
+ * Updates ONLY rows whose BOTH `id` AND `email` exactly match `INITIAL_USERS`.
+ * Refuses to execute in production, staging, or when development provisioning is disabled.
+ * Never touches real customer accounts, invited users, or production administrators.
+ */
+export async function recoverSyntheticDevPasswords(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<{ checked: number; updated: number }> {
+  const check = isDevelopmentProvisioningAllowed(env);
+  if (!check.allowed) {
+    throw new Error(`[PROVISION REFUSED] ${check.reason || 'Development recovery not allowed'}`);
+  }
+
+  const { password } = resolveDevelopmentDemoPassword(env);
+  const newHash = await hashPasswordAsync(password);
+  let checked = 0;
+  let updated = 0;
+
+  for (const syntheticUser of INITIAL_USERS) {
+    const normalizedEmail = syntheticUser.email.trim().toLowerCase();
+    const existingRows = await db
+      .select({ id: schema.users.id, email: schema.users.email, passwordHash: schema.users.passwordHash })
+      .from(schema.users)
+      .where(and(eq(schema.users.id, syntheticUser.id), eq(schema.users.email, normalizedEmail)))
+      .limit(1);
+
+    const existing = existingRows[0];
+    if (!existing) continue;
+    checked++;
+
+    const alreadyMatches = await verifyLoginPassword(password, existing.passwordHash);
+    if (!alreadyMatches) {
+      await db
+        .update(schema.users)
+        .set({ passwordHash: newHash })
+        .where(and(eq(schema.users.id, syntheticUser.id), eq(schema.users.email, normalizedEmail)));
+      updated++;
+    }
+  }
+
+  if (updated > 0) {
+    console.log(`[PROVISION] Synchronized development password hash for ${updated} synthetic account(s).`);
+  }
+
+  return { checked, updated };
+}
+
 /**
  * Idempotent development-only database provisioner.
  * Guarantees that tenants, teams, permissions, and demo users exist in PostgreSQL
  * for local development and testing without overwriting runtime workspace mutations on restart.
  *
  * STRICT SAFETY RULE:
- * This provisioner is completely disabled in production environments.
+ * This provisioner is completely disabled in production and staging environments.
  */
-export async function provisionDevelopmentData(): Promise<void> {
-  const isDev = process.env.NODE_ENV === 'development' || !process.env.NODE_ENV;
-  const isPreview = isManagedPreviewRuntime();
-  const devFlag = process.env.ENABLE_DEV_PROVISIONING === 'true';
-
-  if (process.env.SKIP_DEV_PROVISIONING === 'true') {
-    console.log('[PROVISION] Skipped via SKIP_DEV_PROVISIONING=true.');
-    return;
-  }
-
-  if (!isDev && !isPreview && !devFlag) {
-    console.log('[PROVISION] Skipped: Development provisioning is disabled in non-development environments.');
-    return;
-  }
-
-  if (isStrictProductionRuntime() || classifyRuntimeEnvironment() === 'staging') {
-    console.error('[PROVISION CRITICAL ERROR] Refusing to run development provisioning in production or staging mode!');
+export async function provisionDevelopmentData(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+  const check = isDevelopmentProvisioningAllowed(env);
+  if (!check.allowed) {
+    const runtime = classifyRuntimeEnvironment(env);
+    if (isStrictProductionRuntime(env) || runtime === 'staging') {
+      console.error('[PROVISION CRITICAL ERROR] Refusing to run development provisioning in production or staging mode!');
+    } else {
+      console.log(`[PROVISION] Skipped: ${check.reason}.`);
+    }
     return;
   }
 
   console.log('[PROVISION] Running idempotent development provisioning into PostgreSQL...');
 
-  // Configurable demo password with 'password123' compatibility for dev
-  const demoPassword = process.env.DIALPULSE_DEV_DEMO_PASSWORD || 'password123';
+  const { password: demoPassword, explicitlyConfigured } = resolveDevelopmentDemoPassword(env);
   const demoPasswordHash = await hashPasswordAsync(demoPassword);
 
   // 1. Provision Tenants (Non-destructive: never overwrites runtime changes)
@@ -110,6 +197,12 @@ export async function provisionDevelopmentData(): Promise<void> {
       teamId: u.teamId || null,
       managesTeamIds: u.managesTeamIds || null
     }).onConflictDoNothing();
+  }
+
+  // If an explicit development password is configured or synthetic recovery is requested,
+  // re-sync ONLY known synthetic seed accounts so persistent dev DBs reflect the configured password.
+  if (explicitlyConfigured || env.DIALPULSE_DEV_RECOVER_SYNTHETIC_PASSWORDS === 'true') {
+    await recoverSyntheticDevPasswords(env);
   }
 
   // 5. Provision Sample Leads only if leads table is completely empty

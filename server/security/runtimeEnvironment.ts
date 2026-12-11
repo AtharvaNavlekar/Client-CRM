@@ -123,6 +123,13 @@ export function resolveTrustedPreviewOrigins(
   return [...results];
 }
 
+const LOOPBACK_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i;
+
+export function isLoopbackHost(requestHost: string | undefined): boolean {
+  if (!requestHost) return false;
+  return LOOPBACK_HOST_RE.test(requestHost.trim());
+}
+
 /**
  * Verifies that an incoming request Host header strictly matches a platform-verified
  * HTTPS preview origin (`APP_URL` / `SHARED_APP_URL`). Prevents forged
@@ -134,8 +141,9 @@ export function isVerifiedPreviewHost(
   env: NodeJS.ProcessEnv = process.env
 ): boolean {
   if (!isAiStudioPreview(env) || !requestHost) return false;
-  const normalizedHost = requestHost.trim().toLowerCase();
-  if (!normalizedHost) return false;
+  const trimmed = requestHost.trim();
+  if (!trimmed || /[\s,]/.test(trimmed)) return false;
+  const normalizedHost = trimmed.toLowerCase();
   for (const origin of resolveTrustedPreviewOrigins(env)) {
     try {
       if (new URL(origin).host.toLowerCase() === normalizedHost) {
@@ -148,33 +156,72 @@ export function isVerifiedPreviewHost(
   return false;
 }
 
+/**
+ * Resolves the exact platform-verified HTTPS preview origin (`https://<host>`)
+ * ONLY when running inside a verified AI Studio preview over HTTPS (`reqSecure`),
+ * and either:
+ * 1. The request `Host` itself matches a platform-verified preview host, OR
+ * 2. The local AI Studio reverse proxy rewrote `Host` to loopback (`localhost:3000`)
+ *    and placed the exact platform-verified preview host in `X-Forwarded-Host`.
+ *
+ * Returns `null` in production, staging, local dev, plain HTTP, or whenever the
+ * host does not strictly match `APP_URL` / `SHARED_APP_URL`. Never trusts arbitrary
+ * `X-Forwarded-Host` values.
+ */
+export function resolveVerifiedPreviewOriginForRequest(params: {
+  reqSecure: boolean;
+  host?: string;
+  forwardedHost?: string;
+  env?: NodeJS.ProcessEnv;
+}): string | null {
+  const env = params.env ?? process.env;
+  if (!isAiStudioPreview(env) || !params.reqSecure) return null;
+
+  if (isVerifiedPreviewHost(params.host, env)) {
+    return `https://${params.host!.trim().toLowerCase()}`;
+  }
+
+  if (isLoopbackHost(params.host) && isVerifiedPreviewHost(params.forwardedHost, env)) {
+    return `https://${params.forwardedHost!.trim().toLowerCase()}`;
+  }
+
+  return null;
+}
+
 export interface RefreshCookieOptions {
   httpOnly: true;
   secure: boolean;
   sameSite: 'strict' | 'none';
   path: '/api/auth';
+  partitioned?: true;
   maxAge?: number;
 }
 
 /**
  * Builds HttpOnly refresh cookie attributes.
- * `SameSite=None; Secure` is emitted ONLY when ALL three conditions hold:
+ * `SameSite=None; Secure; Partitioned` is emitted ONLY when ALL conditions hold:
  * 1. The runtime is classified via trusted platform env as an AI Studio preview.
  * 2. Express determined the request arrived over HTTPS (`reqSecure === true`).
- * 3. The request Host strictly matches a verified HTTPS preview origin.
+ * 3. Either `Host` strictly matches a verified HTTPS preview origin, OR local
+ *    loopback proxy `Host` is paired with an exact verified `X-Forwarded-Host`.
  * Strict production and local development ALWAYS enforce `SameSite=Strict`.
  */
 export function buildRefreshCookieOptions(params: {
   reqSecure: boolean;
   host?: string;
+  forwardedHost?: string;
   env?: NodeJS.ProcessEnv;
   maxAgeMs?: number;
 }): RefreshCookieOptions {
   const env = params.env ?? process.env;
-  const previewHttps =
-    isAiStudioPreview(env) &&
-    params.reqSecure &&
-    isVerifiedPreviewHost(params.host, env);
+  const previewHttps = Boolean(
+    resolveVerifiedPreviewOriginForRequest({
+      reqSecure: params.reqSecure,
+      host: params.host,
+      forwardedHost: params.forwardedHost,
+      env
+    })
+  );
   const strictProd = isStrictProductionRuntime(env) || classifyRuntimeEnvironment(env) === 'staging';
 
   const options: RefreshCookieOptions = {
@@ -183,6 +230,10 @@ export function buildRefreshCookieOptions(params: {
     sameSite: previewHttps ? 'none' : 'strict',
     path: '/api/auth'
   };
+
+  if (previewHttps) {
+    options.partitioned = true;
+  }
 
   if (typeof params.maxAgeMs === 'number' && Number.isFinite(params.maxAgeMs) && params.maxAgeMs > 0) {
     options.maxAge = Math.floor(params.maxAgeMs);

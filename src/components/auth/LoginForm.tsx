@@ -97,8 +97,8 @@ export const LoginForm: React.FC<LoginFormProps> = ({ view, setView }) => {
         )}
 
         {error && (
-          <div className="flex items-start space-x-2.5 p-3.5 mb-5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs text-left animate-in fade-in motion-reduce:animate-none">
-            <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-rose-600" />
+          <div role="alert" aria-live="assertive" className="flex items-start space-x-2.5 p-3.5 mb-5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs text-left animate-in fade-in motion-reduce:animate-none">
+            <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-rose-600" aria-hidden="true" />
             <span>{error}</span>
           </div>
         )}

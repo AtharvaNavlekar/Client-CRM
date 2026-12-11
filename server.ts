@@ -350,6 +350,7 @@ export async function configureApp(
     buildRefreshCookieOptions({
       reqSecure: req.secure,
       host: req.get('host'),
+      forwardedHost: req.get('x-forwarded-host'),
       maxAgeMs
     });
   targetApp.disable('x-powered-by');
