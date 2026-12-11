@@ -1,43 +1,44 @@
-# DialPulse Client CRM — Acceptance Evidence (`DP-UX-012` & `DP-UX-013`)
+# DialPulse Client CRM — Acceptance Evidence (`DP-UX-014` Final Engineering Closure)
 
-> **Repository & Commit Reconciliation:**
-> - **Latest Remote Commit Verified on GitHub Actions:** `4decb15117142b3786d6a936fc2b2979bc0a6a33` (`main`, `2026-12-10T18:45:52Z`).
-> - **Container Workspace Note:** `.git` is stripped inside the hosted AI Studio container; remote workflow states were retrieved directly via the GitHub Actions REST API for `AtharvaNavlekar/Client-CRM`.
-> - **Post-Baseline Changes (`DP-UX-013`):** Targeted fixes in `LeadsListView.tsx`, `BulkImportModal.tsx`, `SupportView.tsx`, `tests/frontend-ux-hardening.test.ts`, and `tests/browser-ux-acceptance.test.ts` plus governance docs have been verified locally and require a fresh GitHub Actions CI + SAST run once pushed.
+> **Tested Implementation Commit vs. Documentation-Only Closure:**
+> - **Final CI-Verified Implementation Commit (Frozen Baseline):** `8cb16a9a124513181f624bddfb94a16baabd199c` (`main`, `2026-12-11T16:23:34Z`, `"feat(leads): add RBAC checks and CSV formula injection protection"`).
+> - **Documentation-Only Closure (`DP-UX-014`):** Reconciles final remote CI/SAST evidence, consolidates the human acceptance handover checklist, and formalizes the frontend engineering freeze with **zero runtime, component, server, test, or dependency changes** after `8cb16a9a124513181f624bddfb94a16baabd199c`.
 
 ---
 
-## 1. Remote GitHub Actions CI & SAST Evidence (Commit `4decb15117142b3786d6a936fc2b2979bc0a6a33`)
+## 1. Final Remote GitHub Actions CI & SAST Evidence (`8cb16a9a124513181f624bddfb94a16baabd199c`)
 
-| Workflow & Run ID | Job Name & Job ID | Status / Conclusion | Timestamp (UTC) | Verified Checks |
+Retrieved directly via the GitHub Actions REST API for `AtharvaNavlekar/Client-CRM`:
+
+| Workflow & Run ID | Job Name & Job ID | Status / Conclusion | Timestamp (UTC) | Verified Engineering & Security Scope |
 |---|---|---|---|---|
-| **CI** [`48620066168`](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48620066168) | `Core Regression (PostgreSQL, Redis-Unavailable Fail-Closed)` (`149415582802`) | `completed` / **`success`** | `2026-12-10T18:46:00Z`–`18:50:21Z` | Frozen Bun `1.4.5` install, PostgreSQL 16 migrate/seed, `test:recovery` backup/restore rehearsal, `lint` + `build`, Drizzle schema check, external Postgres readiness, pinned OWASP ZAP passive scan (`DP_ZAP_BASELINE=true`), all 18 canonical test suites (`DP_BROWSER_E2E=true`), `test:browser:ux`, BullMQ fail-closed exit when Redis unavailable. |
-| **CI** [`48620066168`](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48620066168) | `Redis & BullMQ Integration + Security Verification` (`149415582437`) | `completed` / **`success`** | `2026-12-10T18:46:00Z`–`18:46:48Z` | Frozen Bun install, Postgres + Redis 7 + BullMQ worker readiness, `test:integration:redis` (`R01–R19`), `test:rate-limit`, `test:security` (`SECURITY_TEST_REQUIRE_REDIS=true`). |
-| **CI** [`48620066168`](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48620066168) | `Supply chain and repository security` (`149415583091`) | `completed` / **`success`** | `2026-12-10T18:46:01Z`–`18:46:16Z` | `security:scan` (source + reachable history), frozen Bun install (`--ignore-scripts`), `arch:map`, mandatory high/critical `security:audit`, advisory triage (`--audit-level=low`). |
-| **SAST** [`48620066258`](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48620066258) | `CodeQL SAST (JavaScript and TypeScript)` (`149415581749`) | `completed` / **`success`** | `2026-12-10T18:46:00Z`–`18:48:37Z` | Pinned CodeQL engine, synthetic SARIF gate test, complete SARIF + severe-findings gate passed, scanner output cleaned. |
+| **CI** [`48824445610`](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48824445610) | `Core Regression (PostgreSQL, Redis-Unavailable Fail-Closed)` (`150121732725`) | `completed` / **`success`** | `2026-12-11T16:23:45Z`–`16:28:01Z` | Frozen Bun `1.4.5` lockfile (`bun install --frozen-lockfile`), PostgreSQL 16 migrations & seed, synthetic backup & isolated restore rehearsal (`test:recovery`), TypeScript `lint` + production `build`, locked Chromium install, patched Drizzle migration check, external PostgreSQL readiness (`databaseDriver=postgresql`, `redis=IN_MEMORY_FALLBACK`), pinned OWASP ZAP passive scanner (`DP_ZAP_BASELINE=true`), all 18 canonical regression + DP-CRM-001 + Chromium (`DP_BROWSER_E2E=true`) + Redis-unavailable (`R20`) tests, `test:browser:ux` (`18/18` Chromium E2E, `31` rendered DOM `axe-core` scans, `0` violations, 10-viewport Light/Dark reflow), and BullMQ worker fail-closed exit when Redis unavailable. |
+| **CI** [`48824445610`](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48824445610) | `Redis & BullMQ Integration + Security Verification` (`150121732700`) | `completed` / **`success`** | `2026-12-11T16:23:45Z`–`16:24:32Z` | Frozen Bun `1.4.5` lockfile, PostgreSQL 16 migrations & seed, production client & server bundles, live API + BullMQ worker readiness (`database=UP`, `redis=UP`, `rateLimitStore=redis`), live Redis/BullMQ suite (`R01–R19`), distributed Redis rate-limiting suite, full security test harness (`SECURITY_TEST_REQUIRE_REDIS=true`, `39/39` + BullMQ job enqueue/status). |
+| **CI** [`48824445610`](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48824445610) | `Supply chain and repository security` (`150121732081`) | `completed` / **`success`** | `2026-12-11T16:23:45Z`–`16:24:00Z` | Tracked source & reachable history scan (`security:scan`), frozen Bun lockfile (`--ignore-scripts`), local architecture index (`arch:map`), mandatory high/critical dependency audit (`security:audit`), full low-level advisory triage (`bun audit --audit-level=low`). |
+| **SAST** [`48824445800`](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48824445800) | `CodeQL SAST (JavaScript and TypeScript)` (`150121733494`) | `completed` / **`success`** | `2026-12-11T16:23:46Z`–`16:26:19Z` | Pinned CodeQL engine, source analysis without publishing raw findings, synthetic SARIF gate self-test, complete SARIF + severe-findings gate passed (`0` severe findings), sensitive scanner output removed. |
 
 ---
 
-## 2. Local Automated Verification Evidence (Post `DP-UX-013` Consistency Fixes)
+## 2. Detailed Verification Summary by Control Domain
 
-| Gate | Command | Exit Code | Measured Result & Evidence |
-|---|---|---|---|
-| Frozen Dependency Lockfile | `bun install --frozen-lockfile` | `0` | Bun `1.4.5`; `Checked 366 installs across 448 packages (no changes)`. |
-| Supply-Chain Vulnerability Audit | `bun audit --audit-level=high` | `0` | `No vulnerabilities found (checked 412 packages)`. |
-| TypeScript Strict Typecheck | `npm run lint` (`tsc --noEmit`) | `0` | Zero TypeScript errors across `src/`, `server/`, and `tests/`. |
-| Production Client & Server Build | `npm run build` | `0` | `11.92s`, `2,326` modules, `0` warnings. Main `index.js`: `250.84 kB` (`47.99 kB` gzip); `vendor-react.js`: `430.77 kB` (`129.42 kB` gzip); `vendor-icons.js`: `43.32 kB` (`8.56 kB` gzip); **total cold-load initial JS = `724.93 kB` raw / `185.97 kB` gzip** (`-10.2%` gzip vs `207.07 kB` pre-split); `vendor-charts.js`: `417.98 kB` (`121.68 kB` gzip, lazy `/reports` only); `dist/server.cjs`: `507.5 kB`. |
-| Frontend UX, Contrast, Integrity & CSV/RBAC Suite | `npx tsx tests/frontend-ux-hardening.test.ts` | `0` | **PASS (12/12)** — Includes new Test #12 verifying CSV formula neutralization (`^[=+\-@\t\r]`) across `LeadsListView`, `ActivityLogsView`, `LeaderboardView`, RBAC `leads:export`/`leads:import` gating, and zero legacy `telecrm_sample_leads_india.csv` filenames. |
-| Real Chromium E2E, `axe-core` WCAG 2.2 AA, 10-Viewport & CDP Lab Suite | `npx tsx tests/browser-ux-acceptance.test.ts` (`npm run test:browser:ux`) | `0` | **PASS (18/18)** — Includes Telecaller RBAC check hiding `Export Filtered CSV`/`Import Leads CSV` (`A4`), genuinely executed Support Create Ticket dialog (`B5` `#btn-new-ticket`), live HTTP 403 `QUIET_HOURS` inline alert (`B4`), **`31` distinct rendered DOM `axe-core` scans**, **`36` unique WCAG 2.2 AA rules passed**, **`837` total pass instances**, **`0` critical / `0` serious / `0` moderate / `0` minor violations**, **`24` incomplete items across `3` unique rules** (`aria-prohibited-attr`, `aria-valid-attr-value`, `color-contrast` tracked for human review), `1,147` inapplicable instances, and **`0` horizontal overflow across all 10 viewports (`320px`–`2560px`) in Light & Dark modes**. |
-| Automotive Finance Loan Products (`DP-CRM-002-A`) | `npx tsx tests/loan-products.test.ts` | `0` | **PASS (16/16)** — CRUD, RBAC, tenant isolation, loop-bound validation preserved. |
-| Security Test Harness (`DP-SEC-001`) | `npm run test:security` | `0` | **PASS (39/39)** — Verified cleanly against fresh production build & rate-limit state (`0` vulnerabilities). |
+| Control Domain | Evidence Source | Measured Outcome |
+|---|---|---|
+| **External PostgreSQL 16 Regression** | CI `48824445610` / Job `150121732725` | **PASS** — All 18 canonical test suites (including `mfa.test.ts`, `tenant-integrity`, `tenant-rls`, `tenant-runtime`, `loan-products` 16/16, `frontend-ux-hardening` 12/12) + `test:recovery` backup/restore passed against `postgres:16-alpine`. |
+| **Redis 7 & BullMQ Verification** | CI `48824445610` / Jobs `150121732700` & `150121732725` | **PASS** — Both Redis-enabled (`R01–R19`, distributed rate-limiting, live BullMQ worker job enqueue/status) and Redis-unavailable fail-closed (`R20` + worker non-zero exit) behaviors verified. |
+| **Chromium Browser Acceptance** | CI `48824445610` / Job `150121732725` + local `test:browser:ux` | **PASS (18/18)** — Auth, MFA guard, Telecaller RBAC (Reports + hidden CSV export/import), History API Back/Forward/Reload/Not Found/`/platform`, `/` search, Add Lead CRUD + focus trap, Kanban keyboard movement, Call Console quiet-hours alert, Support Create Ticket (`#btn-new-ticket`), truthful Messages/Compliance, Loan Products, 10-viewport Light/Dark reflow (`0` overflow). |
+| **Automated Accessibility (`axe-core` WCAG 2.2 AA)** | CI `48824445610` / Job `150121732725` + local `test:browser:ux` | **PASS (Automated Scope Only)** — `31` distinct rendered DOM scans, `36` unique passing WCAG 2.2 AA rules, `837` total pass instances, `0` critical/serious/moderate/minor violations, `1,147` inapplicable, and **`24` incomplete items across `3` unique rules** (`aria-prohibited-attr`, `aria-valid-attr-value`, `color-contrast`) handed over for human inspection in `MANUAL-QA-CHECKLIST.md`. |
+| **OWASP ZAP Passive DAST Disposition** | CI `48824445610` / Job `150121732725` (`verifyPassiveDast`) | **PASS (`0` High Findings)** — Pinned `ghcr.io/zaproxy/zaproxy@sha256:291e3fde81b6f4d6ee840e1d01d92bbe28eb153a263183c34b2caa6981651e3d` scanned credential-free loopback HTTPS production fixture; raw scanner artifacts are not published; medium/low informational notices remain subject to private reviewer triage rather than waiver. |
+| **CodeQL SAST** | SAST `48824445800` / Job `150121733494` | **PASS** — Complete SARIF verified; zero severe/high findings; synthetic SARIF gate self-test passed. |
+| **Dependency & Supply-Chain Security** | CI `48824445610` / Job `150121732081` + local Bun `1.4.5` | **PASS** — `bun install --frozen-lockfile` (`0` drift across 448 packages), `bun audit --audit-level=high` (`0` vulnerabilities across 412 packages), `security:scan` history scan clean. |
+| **Production Bundle & CDP Lab Profile** | `npm run build` + `PERFORMANCE-BASELINE.md` | **PASS** — `0` errors, `0` warnings; main `index.js` `250.84 kB` (`47.99 kB` gzip); total cold-load initial JS `724.93 kB` raw / `185.97 kB` gzip (`-10.2%` gzip vs `207.07 kB` pre-split); `vendor-charts` `121.68 kB` gzip deferred to `/reports`; loopback prod `LCP=568ms`, `CLS=0.0017`, `TBT=30ms`. |
 
 ---
 
-## 3. Remaining External & Manual Acceptance Gates (Pending)
+## 3. Remaining Human & Governance Acceptance Gates (Pending — Zero Engineering Blockers Remaining)
 
-| Gate ID | Requirement / Gate | Status | Governing Artifact |
+| Gate ID | Requirement / Gate | Status | Handover Document |
 |---|---|---|---|
-| `EXT-CI-01` | Re-run GitHub Actions CI + CodeQL SAST after pushing `DP-UX-013` consistency fixes & docs | **Pending Push** | `.github/workflows/ci.yml`, `RELEASE-SIGNOFF.md` |
-| `EXT-QA-02` | `UX-REQ-034` — Human manual assistive-technology QA (13 categories + 24 `axe-core` `incomplete` items) | **Pending Human Execution** | `MANUAL-QA-CHECKLIST.md` |
-| `EXT-QA-03` | `UX-REQ-028` — Moderated real-user usability research (`>= 8` participants across 5 roles) & business UAT | **Pending Human Execution** | `USER-RESEARCH.md`, `USER-ACCEPTANCE-TESTING.md` |
-| `EXT-PO-04` | `UX-REQ-035` — Product Owner decision on proposed external provider integration scope exclusion | **Pending PO Approval** | `SCOPE-EXCLUSION-RECORD.md` |
+| `HUM-QA-01` | `UX-REQ-034` — Complete all 13 manual accessibility QA categories (NVDA, VoiceOver, TalkBack, keyboard-only, 200% zoom, 320px reflow, WCAG 1.4.12 text spacing, focus visibility, dialog focus containment, SR announcements, accessible auth, charts/tables, mobile nav) + review all 24 `axe-core` `incomplete` findings | **PENDING HUMAN EXECUTION** | `MANUAL-QA-CHECKLIST.md` |
+| `HUM-UR-02` | `UX-REQ-028` — Conduct moderated real-user usability sessions (`>= 8` participants across 5 roles with synthetic CRM data, task timings, SUS scores, findings) + Business UAT | **PENDING HUMAN EXECUTION** | `USER-RESEARCH.md`, `USER-ACCEPTANCE-TESTING.md` |
+| `GOV-PO-03` | `UX-REQ-035` (`DP-UX-EXC-001`) — Product Owner approval of scope exclusion transferring live carrier SIP/CNAM, telephony infrastructure, Meta WhatsApp Cloud API, provider credential management & external webhook reconciliation to DialPulse Integration Service / Workspace development backlog; Client CRM retains authorized API consumption, communication interfaces, permission enforcement, truthful status presentation & error handling | **APPROVED BY PO (2026-12-11)** *(Does not waive `UX-REQ-028`, `UX-REQ-034`, remote CI verification, security acceptance, or production release gates)* | `SCOPE-EXCLUSION-RECORD.md` |
+| `GOV-REL-04` | Multi-stakeholder production release sign-off (approved frontend delivery scope: 34 requirements; 35 historical registered) | **HOLD / PENDING** | `RELEASE-SIGNOFF.md` |

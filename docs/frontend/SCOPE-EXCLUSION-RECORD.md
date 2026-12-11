@@ -2,8 +2,8 @@
 
 - **Record ID:** `DP-UX-EXC-001`
 - **Requirement ID:** `UX-REQ-035`
-- **Status:** `PROPOSED — PENDING PRODUCT OWNER APPROVAL`
-- **Historical Denominator Policy:** The original `DP-UX` requirement register retains **35 total registered requirements** for full historical traceability. If Product Owner approval is granted below, the approved `DP-UX` frontend delivery scope will be reported separately as **34 requirements**, while `UX-REQ-035` remains recorded as an approved exclusion and is **never counted as implemented or verified**.
+- **Status:** `APPROVED BY PRODUCT OWNER (2026-12-11)`
+- **Historical Denominator Policy:** The original `DP-UX` requirement register retains all **35 historical requirements** for full traceability. With Product Owner approval granted on `2026-12-11`, the approved Client CRM frontend delivery scope is reported separately as **34 requirements**, while `UX-REQ-035` is recorded as an **Approved Scope Exclusion** and is **never counted as implemented or verified**.
 
 ---
 
@@ -25,8 +25,8 @@ To avoid duplicating external provider infrastructure inside Client CRM and pres
 
 | Responsibility | Owner | Scope Status |
 |---|---|---|
-| Live carrier SIP/CNAM trunks, telephony media, Meta WhatsApp Cloud API transport, provider credential vaults, external webhook ingestion & reconciliation | **DialPulse Integration Service** (External Provider Integration Workstream) | **Proposed Exclusion from `DP-UX` (`UX-REQ-035`)** |
-| Authorized API consumption of CRM/integration endpoints (`/api/calls`, `/api/messages`, `/api/compliance/rules`), accessible communication UIs (`CallConsoleModal`, `WhatsAppView`, `TrustComplianceView`), **truthful status presentation** (`"DialPulse Call Logger (Simulated Audio)"`, `"Carrier CNAM not connected"`, simulated/sandbox queue notices), and accessible error handling (`role="alert"` for quiet hours, DND, frequency caps, and backend failures) | **DialPulse Client CRM** (`DP-UX` Frontend Hardening Workstream) | **Retained & Verified (`UX-REQ-017`, `UX-REQ-018`, `UX-REQ-021`)** |
+| Live carrier SIP/CNAM integration, telephony infrastructure, Meta WhatsApp Cloud API, provider credential management & external webhook reconciliation | **DialPulse Integration Service / Workspace Development Backlog** (Transferred via `DP-UX-EXC-001`) | **Approved Scope Exclusion from `DP-UX` (`UX-REQ-035`)** |
+| Authorized API consumption of CRM/integration endpoints (`/api/calls`, `/api/messages`, `/api/compliance/rules`), communication interfaces (`CallConsoleModal`, `WhatsAppView`, `TrustComplianceView`), permission enforcement, **truthful status presentation** (`"DialPulse Call Logger (Simulated Audio)"`, `"Carrier CNAM not connected"`, simulated/sandbox queue notices), and error handling (`role="alert"` for quiet hours, DND, frequency caps, and backend failures) | **DialPulse Client CRM** (`DP-UX` Frontend Hardening Workstream) | **Retained & Verified (`UX-REQ-017`, `UX-REQ-018`, `UX-REQ-021`, `UX-REQ-022`)** |
 
 ---
 
@@ -40,10 +40,10 @@ To avoid duplicating external provider infrastructure inside Client CRM and pres
 
 ## 4. Requirement Accounting Impact (Preserving 35-Requirement Traceability)
 
-| Accounting View | Total | Implemented | Verified (Automated) | Pending Manual QA / Research | Proposed Exclusion |
+| Accounting View | Total | Implemented | Verified (Automated) | Pending Human Acceptance | Approved Exclusion |
 |---|---:|---:|---:|---:|---:|
-| **Original Full Register (Historical Denominator)** | **35** | **34** | **32** | **2** (`UX-REQ-028`, `UX-REQ-034`) | **1** (`UX-REQ-035` — Pending PO) |
-| **Approved Frontend Scope (Only If PO Approves Exclusion)** | **34** | **34** | **32** | **2** (`UX-REQ-028`, `UX-REQ-034`) | *(1 tracked separately in Exclusion Log)* |
+| **Original Full Register (Historical Denominator)** | **35** | **34** | **32** | **2** (`UX-REQ-028`, `UX-REQ-034`) | **1** (`UX-REQ-035` — `DP-UX-EXC-001`) |
+| **Approved Frontend Delivery Scope (Reported Separately)** | **34** | **34** | **32** | **2** (`UX-REQ-028`, `UX-REQ-034`) | *(Excluded item tracked separately; never counted as implemented or verified)* |
 
 ---
 
@@ -52,9 +52,9 @@ To avoid duplicating external provider infrastructure inside Client CRM and pres
 | Field | Value |
 |---|---|
 | **Proposed By** | DialPulse Client CRM Engineering (`DP-UX-013`) |
-| **Decision Required From** | Product Owner |
-| **Decision** | `[ ] APPROVED (Exclude UX-REQ-035 to DialPulse Integration Service)`  `[ ] REJECTED (Retain in DP-UX scope)`  `[x] PENDING` |
-| **Product Owner Name** | *(Pending)* |
-| **Date** | *(Pending)* |
-| **Target Follow-On Workstream / Ticket** | *(To be assigned by Product Owner upon approval)* |
-| **Notes / Conditions** | *(Pending)* |
+| **Decision Authority** | Product Owner of DialPulse |
+| **Decision** | `[x] APPROVED (Exclude UX-REQ-035 to DialPulse Integration Service / Workspace Development Backlog)`  `[ ] REJECTED`  `[ ] PENDING` |
+| **Product Owner** | Product Owner of DialPulse (`atharvanavlekar@gmail.com`) |
+| **Date** | `2026-12-11` |
+| **Target Follow-On Backlog** | **DialPulse Integration Service / Workspace Development Backlog** |
+| **Non-Waiver Conditions** | Formal approval of `DP-UX-EXC-001` does **NOT** waive `UX-REQ-028` (real user research & UAT), `UX-REQ-034` (human manual accessibility QA), remote CI verification, security acceptance, or production release gates. |
