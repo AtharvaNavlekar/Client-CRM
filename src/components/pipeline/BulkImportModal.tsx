@@ -64,10 +64,11 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', 'telecrm_sample_leads_india.csv');
+    link.setAttribute('download', 'dialpulse_sample_leads_india.csv');
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const handleLoadSample = () => {

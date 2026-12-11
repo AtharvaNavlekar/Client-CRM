@@ -332,6 +332,23 @@ runTest('11. CSS includes skip-to-main utility, focus-not-obscured scroll margin
   assert.ok(css.includes('prefers-reduced-motion: reduce'), 'src/index.css must honor prefers-reduced-motion');
 });
 
+runTest('12. CSV exports neutralize spreadsheet formulas and gate lead export/import behind RBAC policy', () => {
+  const leadsList = readRel('src/components/leads/LeadsListView.tsx');
+  assert.ok(leadsList.includes("can('leads:export')"), 'LeadsListView must gate CSV export behind leads:export policy');
+  assert.ok(leadsList.includes("can('leads:import')"), 'LeadsListView must gate CSV import behind leads:import policy');
+  assert.ok(leadsList.includes('/^[=+\\-@\\t\\r]/'), 'LeadsListView CSV export must neutralize spreadsheet formula prefixes');
+
+  const activityLogs = readRel('src/components/audit/ActivityLogsView.tsx');
+  assert.ok(activityLogs.includes('/^[=+\\-@\\t\\r]/'), 'ActivityLogsView CSV export must neutralize spreadsheet formula prefixes');
+
+  const leaderboard = readRel('src/components/leaderboard/LeaderboardView.tsx');
+  assert.ok(leaderboard.includes('/^[=+\\-@\\t\\r]/'), 'LeaderboardView CSV export must neutralize spreadsheet formula prefixes');
+
+  const bulkImport = readRel('src/components/pipeline/BulkImportModal.tsx');
+  assert.ok(!bulkImport.includes('telecrm_sample_leads_india.csv'), 'BulkImportModal must not use legacy telecrm filename');
+  assert.ok(bulkImport.includes('URL.revokeObjectURL'), 'BulkImportModal must revoke Blob URLs after download');
+});
+
 const failed = results.filter((r) => !r.passed);
 console.log(`\nSummary: ${results.length - failed.length}/${results.length} passed.\n`);
 if (failed.length > 0) {

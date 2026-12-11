@@ -1,46 +1,43 @@
-# DialPulse Client CRM — Acceptance Evidence (DP-UX-012)
+# DialPulse Client CRM — Acceptance Evidence (`DP-UX-012` & `DP-UX-013`)
 
-> **Environment Note (Git Metadata):** The hosted AI Studio container strips `.git` from `/app/applet`, so `git status` / `git diff` cannot be executed locally. Recovery verification was therefore performed via full source-tree audit, strict TypeScript typechecking, production build inspection, frozen lockfile verification, and live end-to-end Chromium execution.
+> **Repository & Commit Reconciliation:**
+> - **Latest Remote Commit Verified on GitHub Actions:** `4decb15117142b3786d6a936fc2b2979bc0a6a33` (`main`, `2026-12-10T18:45:52Z`).
+> - **Container Workspace Note:** `.git` is stripped inside the hosted AI Studio container; remote workflow states were retrieved directly via the GitHub Actions REST API for `AtharvaNavlekar/Client-CRM`.
+> - **Post-Baseline Changes (`DP-UX-013`):** Targeted fixes in `LeadsListView.tsx`, `BulkImportModal.tsx`, `SupportView.tsx`, `tests/frontend-ux-hardening.test.ts`, and `tests/browser-ux-acceptance.test.ts` plus governance docs have been verified locally and require a fresh GitHub Actions CI + SAST run once pushed.
 
 ---
 
-## 1. Automated Verification Evidence (Independently Executed in DP-UX-012)
+## 1. Remote GitHub Actions CI & SAST Evidence (Commit `4decb15117142b3786d6a936fc2b2979bc0a6a33`)
+
+| Workflow & Run ID | Job Name & Job ID | Status / Conclusion | Timestamp (UTC) | Verified Checks |
+|---|---|---|---|---|
+| **CI** [`48620066168`](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48620066168) | `Core Regression (PostgreSQL, Redis-Unavailable Fail-Closed)` (`149415582802`) | `completed` / **`success`** | `2026-12-10T18:46:00Z`–`18:50:21Z` | Frozen Bun `1.4.5` install, PostgreSQL 16 migrate/seed, `test:recovery` backup/restore rehearsal, `lint` + `build`, Drizzle schema check, external Postgres readiness, pinned OWASP ZAP passive scan (`DP_ZAP_BASELINE=true`), all 18 canonical test suites (`DP_BROWSER_E2E=true`), `test:browser:ux`, BullMQ fail-closed exit when Redis unavailable. |
+| **CI** [`48620066168`](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48620066168) | `Redis & BullMQ Integration + Security Verification` (`149415582437`) | `completed` / **`success`** | `2026-12-10T18:46:00Z`–`18:46:48Z` | Frozen Bun install, Postgres + Redis 7 + BullMQ worker readiness, `test:integration:redis` (`R01–R19`), `test:rate-limit`, `test:security` (`SECURITY_TEST_REQUIRE_REDIS=true`). |
+| **CI** [`48620066168`](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48620066168) | `Supply chain and repository security` (`149415583091`) | `completed` / **`success`** | `2026-12-10T18:46:01Z`–`18:46:16Z` | `security:scan` (source + reachable history), frozen Bun install (`--ignore-scripts`), `arch:map`, mandatory high/critical `security:audit`, advisory triage (`--audit-level=low`). |
+| **SAST** [`48620066258`](https://github.com/AtharvaNavlekar/Client-CRM/actions/runs/48620066258) | `CodeQL SAST (JavaScript and TypeScript)` (`149415581749`) | `completed` / **`success`** | `2026-12-10T18:46:00Z`–`18:48:37Z` | Pinned CodeQL engine, synthetic SARIF gate test, complete SARIF + severe-findings gate passed, scanner output cleaned. |
+
+---
+
+## 2. Local Automated Verification Evidence (Post `DP-UX-013` Consistency Fixes)
 
 | Gate | Command | Exit Code | Measured Result & Evidence |
 |---|---|---|---|
-| Frozen Dependency Lockfile | `bun install --frozen-lockfile` | `0` | Bun `1.4.5` (matches `.github/workflows/ci.yml`); `Checked 366 installs across 448 packages (no changes)`. |
+| Frozen Dependency Lockfile | `bun install --frozen-lockfile` | `0` | Bun `1.4.5`; `Checked 366 installs across 448 packages (no changes)`. |
 | Supply-Chain Vulnerability Audit | `bun audit --audit-level=high` | `0` | `No vulnerabilities found (checked 412 packages)`. |
 | TypeScript Strict Typecheck | `npm run lint` (`tsc --noEmit`) | `0` | Zero TypeScript errors across `src/`, `server/`, and `tests/`. |
-| Production Client & Server Build | `npm run build` | `0` | Zero warnings (`10.83s`, 2,326 modules). Main `index.js`: `250.42 kB` (`47.83 kB` gzip, down 77% gzip); `vendor-react.js`: `430.77 kB` (`129.42 kB` gzip); `vendor-charts.js`: `417.98 kB` (`121.68 kB` gzip, lazy `/reports` only); `dist/server.cjs`: `507.5 kB`. |
-| Real Chromium Browser E2E, `axe-core` WCAG 2.2 AA, 10-Viewport Responsive & CDP Lab Suite | `npx tsx tests/browser-ux-acceptance.test.ts` (registered as `npm run test:browser:ux`) | `0` | **18/18 real Chromium checks PASSED** using `/ms-playwright/chrome-headless-shell-linux64/chrome-headless-shell`. Includes: login, invalid credentials, owner/MFA guard, telecaller Reports RBAC, History API Back/Forward/Reload/Not Found/`/platform` guard, `/` shortcut, Add Lead modal focus trap + CRUD, Kanban keyboard stage move, Call Console compliance-guarded feedback (HTTP 403 `QUIET_HOURS` inline `role="alert"`), Support dialog Escape close, truthful Messages/Compliance/Loan Products checks, **811 `axe-core` WCAG 2.2 AA passes with `0` critical / `0` serious / `0` moderate / `0` minor violations** across Login + 13 routes Light & Dark + open modals + Mobile Drawer at `390x844`, and **0 horizontal overflow across all 10 viewports (`320`–`2560px`) in Light & Dark modes**. |
-| Production Bundle Chromium CDP Lab Profile | Loopback gzipped `dist/` static server + Chromium CDP `Performance.enable` | `0` | `LCP = 568 ms` (`<= 2500 ms`), `CLS = 0.0017` (`<= 0.1`), `TBT = 30 ms` (`<= 200 ms`), `DCL = 185 ms`, `Load = 186 ms`, `8` initial requests (`3` JS chunks), `182.34 KB` initial gzipped JS transfer, `24.96 KB` gzipped CSS, `4.14 MB` JS heap. |
-| Frontend UX, Contrast & Integrity Suite | `npx tsx tests/frontend-ux-hardening.test.ts` | `0` | **PASS** — Routing, RBAC guards, WCAG AA token math, zero native browser dialogs, zero simulated status strings, A11y/lazy contracts. |
-| Automotive Finance Loan Products Suite (`DP-CRM-002-A`) | `npx tsx tests/loan-products.test.ts` | `0` | **PASS (16/16)** — CRUD, RBAC, tenant isolation, loop-bound validation preserved. |
-| Production UI Serving & SPA Fallback Suite | `npx tsx tests/production-ui.test.ts` | `0` | **PASS** — CSP headers, History API SPA fallback, `/api/*` non-interception verified. |
-| Canonical Regression Suites (Local PGlite-Compatible) | `lead-import`, `auth-security-config`, `browser-session`, `api-security`, `communications-security`, `hardening-security`, `request-receipts`, `auth-and-compliance`, `lead-profile`, `regression-fixes`, `dp-crm-001` | `0` | **14 of 18** `npm test` files PASS in local container; 4 PostgreSQL-service suites (`mfa.test.ts` #2, `tenant-integrity`, `tenant-rls`, `tenant-runtime`) require external PostgreSQL `127.0.0.1:5432` provided by GitHub Actions `core-regression`. |
-| Security Test Harness (`DP-SEC-001`) | `npm run test:security` (`tsx security-tests/run-all.ts`) | `0` | **PASS (39/39)** — RBAC, JWT, XSS/injection, CORS/CSP, concurrency, rate limiting, outreach compliance, fail-closed jobs, health endpoints. |
-| AI Studio Preview & SPA Routing Probes | `curl` against `http://127.0.0.1:3000` (`/`, `/leads`, `/dashboard`, `/loan-products`, `/health/ready`, `/api/nonexistent-probe`) | `0` | HTML `200` for SPA routes, JSON `200` for `/health/ready`, JSON `404` for `/api/nonexistent-probe` (SPA fallback never intercepts `/api/*`). |
+| Production Client & Server Build | `npm run build` | `0` | `11.92s`, `2,326` modules, `0` warnings. Main `index.js`: `250.84 kB` (`47.99 kB` gzip); `vendor-react.js`: `430.77 kB` (`129.42 kB` gzip); `vendor-icons.js`: `43.32 kB` (`8.56 kB` gzip); **total cold-load initial JS = `724.93 kB` raw / `185.97 kB` gzip** (`-10.2%` gzip vs `207.07 kB` pre-split); `vendor-charts.js`: `417.98 kB` (`121.68 kB` gzip, lazy `/reports` only); `dist/server.cjs`: `507.5 kB`. |
+| Frontend UX, Contrast, Integrity & CSV/RBAC Suite | `npx tsx tests/frontend-ux-hardening.test.ts` | `0` | **PASS (12/12)** — Includes new Test #12 verifying CSV formula neutralization (`^[=+\-@\t\r]`) across `LeadsListView`, `ActivityLogsView`, `LeaderboardView`, RBAC `leads:export`/`leads:import` gating, and zero legacy `telecrm_sample_leads_india.csv` filenames. |
+| Real Chromium E2E, `axe-core` WCAG 2.2 AA, 10-Viewport & CDP Lab Suite | `npx tsx tests/browser-ux-acceptance.test.ts` (`npm run test:browser:ux`) | `0` | **PASS (18/18)** — Includes Telecaller RBAC check hiding `Export Filtered CSV`/`Import Leads CSV` (`A4`), genuinely executed Support Create Ticket dialog (`B5` `#btn-new-ticket`), live HTTP 403 `QUIET_HOURS` inline alert (`B4`), **`31` distinct rendered DOM `axe-core` scans**, **`36` unique WCAG 2.2 AA rules passed**, **`837` total pass instances**, **`0` critical / `0` serious / `0` moderate / `0` minor violations**, **`24` incomplete items across `3` unique rules** (`aria-prohibited-attr`, `aria-valid-attr-value`, `color-contrast` tracked for human review), `1,147` inapplicable instances, and **`0` horizontal overflow across all 10 viewports (`320px`–`2560px`) in Light & Dark modes**. |
+| Automotive Finance Loan Products (`DP-CRM-002-A`) | `npx tsx tests/loan-products.test.ts` | `0` | **PASS (16/16)** — CRUD, RBAC, tenant isolation, loop-bound validation preserved. |
+| Security Test Harness (`DP-SEC-001`) | `npm run test:security` | `0` | **PASS (39/39)** — Verified cleanly against fresh production build & rate-limit state (`0` vulnerabilities). |
 
 ---
 
-## 2. Real Defects Discovered & Remediated During DP-UX-012 Independent Verification
+## 3. Remaining External & Manual Acceptance Gates (Pending)
 
-1. **Mobile TopBar Overlap at 390px (`Button.tsx` + `TopBar.tsx`):** Tailwind v4 CSS utility ordering caused `Button`'s base `inline-flex` to override `hidden xl:inline-flex`, keeping `#btn-quick-call` and `#btn-bulk-import` visible on 390px mobile and blocking clicks on `#btn-open-sidebar`. Fixed via explicit display-utility detection in `Button.tsx` and responsive wrappers + `min-w-0 flex-1` search container in `TopBar.tsx`.
-2. **CI `browser-ui.ts` Selector Regression (`TopBar.tsx`):** `role="menuitem"` on `Sign Out` broke `tests/fixtures/browser-ui.ts` (`getByRole('button', { name: 'Sign Out', exact: true })`). Fixed by keeping `Sign Out` as a native `<button>` inside `role="dialog" aria-label="User account menu"`.
-3. **Leftover Demo Role-Switch Buttons (`ReportsView.tsx`):** Removed `"Switch to Team Lead"` and `"Switch to Owner"` buttons in the telecaller restricted view and verified via Chromium test `A4`.
-4. **60 Rendered DOM `axe-core` WCAG 2.2 AA Violations (13 Critical + 47 Serious -> 0/0/0/0):**
-   - **Critical (13 -> 0):** Added `aria-label` to `LeadsListView` pagination prev/next buttons, `DashboardView` activity-range `<Select>`, 9 unlabeled inputs in `TrustComplianceView`, 6 pipeline stage inputs + `role="tab"`/`aria-selected` in `SettingsView`, and `htmlFor` + `role="alert"` in `AddLeadModal` & `CallConsoleModal`.
-   - **Serious (47 -> 0):** Fixed `label-content-name-mismatch` on `Sidebar` collapse toggle and `TopBar` `#btn-user-role-dropdown` (using `sr-only` text while preserving `browser-ui.ts` selector matching); upgraded low-contrast `bg-emerald-600`, `text-slate-400`, `text-teal-600`, `text-amber-600`, and bare dark-mode `text-[#475569]` / `text-slate-500` across `avatarColors.ts`, `KanbanBoard.tsx`, `LeadCard.tsx`, `CallsView.tsx`, `WhatsAppView.tsx`, `ReportsView.tsx`, `SupportView.tsx`, `ActivityLogsView.tsx`, `SettingsView.tsx`, `AuthBrand.tsx`, and `LoginForm.tsx`.
-
----
-
-## 3. Remaining External / Manual Acceptance Gates (Honestly Pending)
-
-Passing automated `axe-core`, security tests, and CDP lab checks **does NOT establish 100% WCAG compliance, zero vulnerabilities, or production release readiness on its own.** The following mandatory gates remain **Pending External Acceptance**:
-
-| Gate ID | Gate Description | Why Pending | Required Next Action |
+| Gate ID | Requirement / Gate | Status | Governing Artifact |
 |---|---|---|---|
-| EXT-QA-01 | Remote GitHub Actions CI run (`core-regression` with external PostgreSQL 16 + ZAP + `test:browser:ux`, `redis-integration`, `supply-chain`, CodeQL) | Container lacks `.git` / remote push access and external PostgreSQL/Redis services. | Push branch / open PR and verify all 4 GitHub Actions workflows + CodeQL pass. |
-| EXT-QA-02 | Human assistive technology manual QA (`UX-REQ-034`): NVDA (Windows), VoiceOver (macOS/iOS), TalkBack (Android), keyboard-only full workflow pass, 200% browser zoom, WCAG 1.4.12 text spacing | Requires real human screen-reader and assistive-device evaluation; automated `axe-core` catches ~30–40% of accessibility defects. | Execute concrete manual QA checklist in `ACCESSIBILITY-STANDARD.md`. |
-| EXT-QA-03 | Real user research & moderated usability validation (`UX-REQ-028`): 5–8 participants across 3+ sales/manager roles | `USER-RESEARCH.md` personas and metrics are provisional unvalidated hypotheses. | Run discovery & usability sessions using `USER-RESEARCH.md` scripts and update metrics with observed field data. |
-| EXT-QA-04 | Product Owner approval of `UX-REQ-035` proposed scope exclusion (live carrier SIP/CNAM & Meta Cloud API webhook credentials) | External third-party telecom/Meta credentials are out of scope for frontend hardening. | Obtain formal PO sign-off to defer `UX-REQ-035` to backend/telephony phase. |
+| `EXT-CI-01` | Re-run GitHub Actions CI + CodeQL SAST after pushing `DP-UX-013` consistency fixes & docs | **Pending Push** | `.github/workflows/ci.yml`, `RELEASE-SIGNOFF.md` |
+| `EXT-QA-02` | `UX-REQ-034` — Human manual assistive-technology QA (13 categories + 24 `axe-core` `incomplete` items) | **Pending Human Execution** | `MANUAL-QA-CHECKLIST.md` |
+| `EXT-QA-03` | `UX-REQ-028` — Moderated real-user usability research (`>= 8` participants across 5 roles) & business UAT | **Pending Human Execution** | `USER-RESEARCH.md`, `USER-ACCEPTANCE-TESTING.md` |
+| `EXT-PO-04` | `UX-REQ-035` — Product Owner decision on proposed external provider integration scope exclusion | **Pending PO Approval** | `SCOPE-EXCLUSION-RECORD.md` |

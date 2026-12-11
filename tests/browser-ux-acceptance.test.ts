@@ -48,6 +48,9 @@ async function runAxeScan(
 ): Promise<{
   violations: AxeViolationSummary[];
   passes: number;
+  passingRuleIds: string[];
+  incompleteRuleIds: string[];
+  inapplicable: number;
 }> {
   const hasAxe = await page.evaluate(() => Boolean((window as any).axe));
   if (!hasAxe) {
@@ -79,6 +82,9 @@ async function runAxeScan(
   return {
     violations,
     passes: (results.passes || []).length,
+    passingRuleIds: (results.passes || []).map((p: any) => String(p.id)),
+    incompleteRuleIds: (results.incomplete || []).map((i: any) => String(i.id)),
+    inapplicable: (results.inapplicable || []).length,
   };
 }
 
@@ -134,8 +140,23 @@ async function main() {
 
   let browser: Browser | null = null;
   const allViolations: AxeViolationSummary[] = [];
+  let totalAxeScans = 0;
   let totalAxePasses = 0;
+  let totalAxeIncomplete = 0;
+  let totalAxeInapplicable = 0;
+  const uniquePassingRules = new Set<string>();
+  const uniqueIncompleteRules = new Set<string>();
   let passedChecks = 0;
+
+  const recordAxeScan = (scan: Awaited<ReturnType<typeof runAxeScan>>) => {
+    totalAxeScans += 1;
+    allViolations.push(...scan.violations);
+    totalAxePasses += scan.passes;
+    totalAxeIncomplete += scan.incompleteRuleIds.length;
+    totalAxeInapplicable += scan.inapplicable;
+    for (const id of scan.passingRuleIds) uniquePassingRules.add(id);
+    for (const id of scan.incompleteRuleIds) uniqueIncompleteRules.add(id);
+  };
 
   const check = async (name: string, fn: () => Promise<void>) => {
     await fn();
@@ -161,8 +182,7 @@ async function main() {
       await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
       await page.locator('#login-email-input').waitFor({ state: 'visible' });
       const scan = await runAxeScan(page, '/login', 'light', '1280x900');
-      allViolations.push(...scan.violations);
-      totalAxePasses += scan.passes;
+      recordAxeScan(scan);
     });
 
     await check('A2. Invalid login displays clear error feedback and stays unauthenticated', async () => {
@@ -190,9 +210,17 @@ async function main() {
       }
     });
 
-    await check('A4. Telecaller login enforces Reports RBAC without legacy role-switch demo buttons', async () => {
+    await check('A4. Telecaller login enforces Reports RBAC without legacy role-switch demo buttons & hides restricted CSV export/import', async () => {
       await loginAs(page, 'amit@telecrm.in');
       await page.locator('#app-sidebar').waitFor({ state: 'visible' });
+      await waitForRouteReady(page);
+
+      // Verify Telecaller cannot access restricted CSV export/import actions in Leads overflow menu
+      await page.locator('#btn-more-actions').click();
+      assert.equal(await page.getByRole('menuitem', { name: 'Export Filtered CSV' }).count(), 0, 'Telecaller must not see Export Filtered CSV');
+      assert.equal(await page.getByRole('menuitem', { name: 'Import Leads CSV' }).count(), 0, 'Telecaller must not see Import Leads CSV');
+      await page.locator('#btn-more-actions').click();
+
       await page.locator('#sidebar-nav-reports').click();
       await page.getByRole('heading', { name: 'Executive Reports Restricted' }).waitFor({ state: 'visible' });
       assert.equal(await page.getByRole('button', { name: 'Switch to Owner' }).count(), 0, 'Demo role-switch button must not exist');
@@ -265,8 +293,7 @@ async function main() {
       await page.locator('#modal-add-lead').waitFor({ state: 'visible' });
       // Scan open Add Lead dialog with axe-core
       const dialogScan = await runAxeScan(page, '/leads#add-lead-modal', 'light', '1280x900');
-      allViolations.push(...dialogScan.violations);
-      totalAxePasses += dialogScan.passes;
+      recordAxeScan(dialogScan);
 
       // Press Escape closes modal
       await page.keyboard.press('Escape');
@@ -320,8 +347,7 @@ async function main() {
       await page.locator('#btn-end-call').click();
       await page.locator('#btn-save-call-disposition').waitFor({ state: 'visible' });
       const callModalScan = await runAxeScan(page, '/call-console#disposition', 'light', '1280x900');
-      allViolations.push(...callModalScan.violations);
-      totalAxePasses += callModalScan.passes;
+      recordAxeScan(callModalScan);
 
       await page.locator('#textarea-call-notes').fill('Browser E2E verification disposition');
       const [callRes] = await Promise.all([
@@ -346,17 +372,15 @@ async function main() {
     await check('B5. Support Create Ticket dialog opens with accessible focus containment and closes on Escape', async () => {
       await page.locator('#sidebar-nav-support').click();
       await waitForRouteReady(page);
-      const createBtn = page.getByRole('button', { name: /New Ticket|Raise Ticket|Create/i }).first();
-      if (await createBtn.isVisible()) {
-        await createBtn.click();
-        const dialog = page.locator('[role="dialog"]').first();
-        await dialog.waitFor({ state: 'visible' });
-        const scan = await runAxeScan(page, '/support#new-ticket-dialog', 'light', '1280x900');
-        allViolations.push(...scan.violations);
-        totalAxePasses += scan.passes;
-        await page.keyboard.press('Escape');
-        await dialog.waitFor({ state: 'hidden' });
-      }
+      const createBtn = page.locator('#btn-new-ticket');
+      await createBtn.waitFor({ state: 'visible', timeout: 8000 });
+      await createBtn.click();
+      const dialog = page.locator('[role="dialog"]').first();
+      await dialog.waitFor({ state: 'visible' });
+      const scan = await runAxeScan(page, '/support#new-ticket-dialog', 'light', '1280x900');
+      recordAxeScan(scan);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
     });
 
     await check('B6. Messages & Compliance disclose truthful simulation/unconnected carrier state', async () => {
@@ -405,8 +429,7 @@ async function main() {
         await page.locator(`#sidebar-nav-${r.nav}`).click();
         await waitForRouteReady(page);
         const scan = await runAxeScan(page, r.path, 'light', '1280x900');
-        allViolations.push(...scan.violations);
-        totalAxePasses += scan.passes;
+        recordAxeScan(scan);
       }
     });
 
@@ -416,8 +439,7 @@ async function main() {
         await page.locator(`#sidebar-nav-${r.nav}`).click();
         await waitForRouteReady(page);
         const scan = await runAxeScan(page, r.path, 'dark', '1280x900');
-        allViolations.push(...scan.violations);
-        totalAxePasses += scan.passes;
+        recordAxeScan(scan);
       }
       await setTheme(page, 'light');
     });
@@ -428,8 +450,7 @@ async function main() {
       await page.locator('#btn-open-sidebar').click();
       await page.waitForTimeout(250);
       const drawerScan = await runAxeScan(page, '/mobile-drawer', 'light', '390x844');
-      allViolations.push(...drawerScan.violations);
-      totalAxePasses += drawerScan.passes;
+      recordAxeScan(drawerScan);
       await page.keyboard.press('Escape');
       await page.waitForTimeout(200);
       await page.setViewportSize({ width: 1280, height: 900 });
@@ -560,8 +581,12 @@ async function main() {
     }
 
     console.log('\n=== AXE-CORE RENDERED DOM SUMMARY ===');
-    console.log(`Total axe rule passes across scans : ${totalAxePasses}`);
-    console.log(`Violations by impact               : critical=${byImpact.critical}, serious=${byImpact.serious}, moderate=${byImpact.moderate}, minor=${byImpact.minor}`);
+    console.log(`Distinct rendered DOM scans executed : ${totalAxeScans}`);
+    console.log(`Unique WCAG 2.2 AA rules passed      : ${uniquePassingRules.size}`);
+    console.log(`Total rule pass instances across all : ${totalAxePasses}`);
+    console.log(`Incomplete (manual review) instances : ${totalAxeIncomplete} (${uniqueIncompleteRules.size} unique rules: ${Array.from(uniqueIncompleteRules).sort().join(', ') || 'none'})`);
+    console.log(`Inapplicable rule instances          : ${totalAxeInapplicable}`);
+    console.log(`Violations by impact                 : critical=${byImpact.critical}, serious=${byImpact.serious}, moderate=${byImpact.moderate}, minor=${byImpact.minor}`);
     if (allViolations.length > 0) {
       console.log('\nDetailed violations found:');
       for (const v of allViolations) {

@@ -35,6 +35,7 @@ import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
 import { useIsMobile } from '../../utils/useBreakpoint';
 import { LeadCardList } from './LeadCardList';
 import { MobileFilterSheet } from './MobileFilterSheet';
+import { usePolicy } from '../../context/AuthContext';
 
 interface LeadsListViewProps {
   leads: Lead[];
@@ -76,6 +77,10 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   onOpenAddLead,
   onOpenImport
 }) => {
+  const { can } = usePolicy();
+  const canExportLeads = can('leads:export');
+  const canImportLeads = can('leads:import') || can('REASSIGN');
+
   const effectiveStageOptions = useMemo(() => {
     if (pipelineStages.length > 0) {
       return [...pipelineStages]
@@ -390,29 +395,35 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
     setCurrentPage(1);
   };
 
-  // CSV Export with real fields
+  // CSV Export with real fields, RBAC check, and spreadsheet formula neutralization
   const handleExportCsv = () => {
     setIsMoreMenuOpen(false);
+    if (!canExportLeads) return;
+    const sanitizeCsvCell = (value: unknown): string => {
+      const str = String(value ?? '');
+      const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const headers = ['ID', 'Name', 'Phone', 'Email', 'Company', 'Stage', 'Assignee', 'Source', 'Value', 'Rating', 'Created'];
     const rows = filteredLeads.map((l) => {
       const rating = (l.customFields?.rating as number) ?? (l as any).rating ?? 0;
       const company = l.industry || (l as any).companyOrProject || '';
       const assignee = l.assignedRepName || (l as any).assignee || '';
       return [
-        l.id,
-        `"${(l.name || '').replace(/"/g, '""')}"`,
-        `"${l.phone || ''}"`,
-        `"${l.email || ''}"`,
-        `"${company.replace(/"/g, '""')}"`,
-        `"${l.stage || ''}"`,
-        `"${assignee}"`,
-        `"${l.source || ''}"`,
-        l.value || 0,
-        rating,
-        `"${l.createdDate || ''}"`
+        sanitizeCsvCell(l.id),
+        sanitizeCsvCell(l.name || ''),
+        sanitizeCsvCell(l.phone || ''),
+        sanitizeCsvCell(l.email || ''),
+        sanitizeCsvCell(company),
+        sanitizeCsvCell(l.stage || ''),
+        sanitizeCsvCell(assignee),
+        sanitizeCsvCell(l.source || ''),
+        sanitizeCsvCell(l.value || 0),
+        sanitizeCsvCell(rating),
+        sanitizeCsvCell(l.createdDate || '')
       ];
     });
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const csvContent = [headers.map(sanitizeCsvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -586,40 +597,50 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
                 type="button"
                 id="btn-more-actions"
                 onClick={() => setIsMoreMenuOpen(!isMoreMenuOpen)}
+                aria-label="More lead actions"
+                aria-expanded={isMoreMenuOpen}
+                aria-haspopup="menu"
                 className="min-h-[44px] w-11 rounded-full border border-[#E2E8F0]/60 dark:border-[#334155]/60 bg-[#F1F5F4] dark:bg-[#161A19] text-[#475569] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-white hover:bg-[#E2E8F0] dark:hover:bg-[#1E293B] flex items-center justify-center transition-colors"
                 title="More Actions"
               >
-                <MoreHorizontal className="w-5 h-5" />
+                <MoreHorizontal className="w-5 h-5" aria-hidden="true" />
               </button>
 
               {isMoreMenuOpen && (
-                <div className="absolute right-0 mt-2 w-48 max-w-[calc(100vw-1.5rem)] bg-[#F8FAF9] dark:bg-[#161A19] rounded-2xl shadow-xl border border-[#E2E8F0]/60 dark:border-[#334155]/60 p-2 z-30 space-y-1">
-                  <button
-                    type="button"
-                    onClick={handleExportCsv}
-                    className="w-full text-left px-3 py-2 text-xs rounded-xl flex items-center space-x-2 text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] transition-colors"
-                  >
-                    <Download className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" />
-                    <span>Export Filtered CSV</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleOpenImportModal}
-                    className="w-full text-left px-3 py-2 text-xs rounded-xl flex items-center space-x-2 text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] transition-colors"
-                  >
-                    <Upload className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" />
-                    <span>Import Leads CSV</span>
-                  </button>
+                <div role="menu" aria-label="Lead list actions" className="absolute right-0 mt-2 w-48 max-w-[calc(100vw-1.5rem)] bg-[#F8FAF9] dark:bg-[#161A19] rounded-2xl shadow-xl border border-[#E2E8F0]/60 dark:border-[#334155]/60 p-2 z-30 space-y-1">
+                  {canExportLeads && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleExportCsv}
+                      className="w-full text-left px-3 py-2 text-xs rounded-xl flex items-center space-x-2 text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] transition-colors"
+                    >
+                      <Download className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                      <span>Export Filtered CSV</span>
+                    </button>
+                  )}
+                  {canImportLeads && onOpenImport && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleOpenImportModal}
+                      className="w-full text-left px-3 py-2 text-xs rounded-xl flex items-center space-x-2 text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] transition-colors"
+                    >
+                      <Upload className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                      <span>Import Leads CSV</span>
+                    </button>
+                  )}
                   {onRefresh && (
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={() => {
                         setIsMoreMenuOpen(false);
                         onRefresh();
                       }}
                       className="w-full text-left px-3 py-2 text-xs rounded-xl flex items-center space-x-2 text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] transition-colors"
                     >
-                      <RefreshCw className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" />
+                      <RefreshCw className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
                       <span>Refresh Leads</span>
                     </button>
                   )}
@@ -844,7 +865,7 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
                 Add First Lead
               </button>
             )}
-            {onOpenImport && (
+            {canImportLeads && onOpenImport && (
               <button
                 type="button"
                 onClick={onOpenImport}

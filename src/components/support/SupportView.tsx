@@ -248,7 +248,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
             })}
 
             {tickets.length === 0 && (
-              <div className="p-8 text-center text-xs text-slate-400">
+              <div className="p-8 text-center text-xs text-slate-600 dark:text-slate-300">
                 No tickets open. Click "New Support Ticket" to report an issue.
               </div>
             )}
@@ -328,7 +328,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
               ))}
 
               {selectedTicket.replies.length === 0 && (
-                <div className="py-8 text-center text-xs text-slate-400">
+                <div className="py-8 text-center text-xs text-slate-600 dark:text-slate-300">
                   No replies yet. Type an update below to respond within the 4-hour SLA.
                 </div>
               )}
@@ -355,8 +355,8 @@ export const SupportView: React.FC<SupportViewProps> = ({
             </form>
           </div>
         ) : (
-          <div className={`${mobileShowDetail ? 'flex' : 'hidden lg:flex'} lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 flex-col items-center justify-center text-slate-400 text-center`}>
-            <LifeBuoy className="w-10 h-10 mb-2 opacity-50" />
+          <div className={`${mobileShowDetail ? 'flex' : 'hidden lg:flex'} lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 flex-col items-center justify-center text-slate-600 dark:text-slate-300 text-center`}>
+            <LifeBuoy className="w-10 h-10 mb-2 opacity-60" aria-hidden="true" />
             <p className="text-xs">Select a ticket to view SLA details and conversation thread</p>
           </div>
         )}
@@ -397,6 +397,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
               <MaterialDropdown
                 value={newPriority}
                 onChange={(val) => setNewPriority(val as TicketPriority)}
+                ariaLabel="Ticket priority"
                 variant="form"
                 options={[
                   { value: 'High', label: 'High (Urgent Deals)' },
@@ -413,6 +414,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
               <MaterialDropdown
                 value={newLeadId}
                 onChange={(val) => setNewLeadId(val)}
+                ariaLabel="Link to lead"
                 variant="form"
                 options={[
                   { value: '', label: 'None (General Issue)' },
