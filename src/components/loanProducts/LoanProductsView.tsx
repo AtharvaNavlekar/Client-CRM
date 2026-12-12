@@ -309,7 +309,12 @@ export const LoanProductsView: React.FC = () => {
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Loan products catalog table"
+            className="overflow-x-auto"
+          >
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAF9] dark:bg-[#111514] text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8]">

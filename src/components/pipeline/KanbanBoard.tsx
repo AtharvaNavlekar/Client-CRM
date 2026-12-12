@@ -105,6 +105,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
   const [internalSource, setInternalSource] = useState('all');
   const [internalRep, setInternalRep] = useState('all');
   const [stageFilter, setStageFilter] = useState<string>('all');
+  const [mobileStageTab, setMobileStageTab] = useState<string>('all');
 
   const currentSource = selectedSource !== undefined ? selectedSource : internalSource;
   const currentRep = selectedRep !== undefined ? selectedRep : internalRep;
@@ -348,7 +349,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
 
       {/* 2. Unified Filter & Search Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#161A19] p-3 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0 w-full">
+        <div className="flex flex-wrap items-center gap-2.5 basis-full lg:basis-auto lg:flex-1 min-w-0">
           {/* Search Input */}
           <div className="relative w-full sm:w-64">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -474,12 +475,61 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
         </div>
       )}
 
+      {/* Mobile Stage Switcher (UX-008 & UX-009: lets mobile reps focus a single stage without awkward horizontal board dragging) */}
+      {viewMode === 'board' && (
+        <div
+          role="tablist"
+          aria-label="Filter pipeline stage on mobile"
+          tabIndex={0}
+          className="flex md:hidden items-center gap-1.5 overflow-x-auto no-scrollbar pb-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileStageTab === 'all'}
+            onClick={() => setMobileStageTab('all')}
+            className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border ${
+              mobileStageTab === 'all'
+                ? 'bg-[#00695C] text-white border-[#00695C]'
+                : 'bg-white dark:bg-[#171D1B] text-[#52605C] dark:text-[#AFBBB7] border-[#D8E0DD] dark:border-[#34403C]'
+            }`}
+          >
+            All ({filteredLeads.length})
+          </button>
+          {STAGES.map((st) => {
+            const count = getStageLeads(st.id).length;
+            const active = mobileStageTab === st.id;
+            return (
+              <button
+                key={st.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setMobileStageTab(st.id)}
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border ${
+                  active
+                    ? 'bg-[#00695C] text-white border-[#00695C]'
+                    : 'bg-white dark:bg-[#171D1B] text-[#52605C] dark:text-[#AFBBB7] border-[#D8E0DD] dark:border-[#34403C]'
+                }`}
+              >
+                {st.title} ({count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* 3. Main View Area: Board or Table */}
       {viewMode === 'board' ? (
-        /* KANBAN BOARD VIEW */
-        <div className="flex-1 overflow-x-auto snap-x snap-mandatory pb-4">
+        /* KANBAN BOARD VIEW (UX-003: keyboard-focusable horizontal scroll container) */
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="Sales pipeline kanban board"
+          className="flex-1 overflow-x-auto snap-x snap-mandatory pb-4"
+        >
           <div className="flex gap-3 sm:gap-4 min-w-max h-full items-start">
-            {STAGES.map((stage) => {
+            {STAGES.filter((st) => mobileStageTab === 'all' || st.id === mobileStageTab).map((stage) => {
               const stageLeads = getStageLeads(stage.id);
               const stageValue = stageLeads.reduce((acc, curr) => acc + (curr.value || 0), 0);
               const isTarget = dragOverStage === stage.id;
@@ -561,8 +611,13 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
         </div>
       ) : (
         /* STRUCTURED TABLE VIEW */
-        <div className="bg-white dark:bg-[#161A19] rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
-          <div className="overflow-x-auto">
+        <div className="bg-white dark:bg-[#171D1B] rounded-2xl border border-[#D8E0DD] dark:border-[#34403C] overflow-hidden shadow-xs">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Sales pipeline table"
+            className="overflow-x-auto"
+          >
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase tracking-wider text-[10px]">
                 <tr>

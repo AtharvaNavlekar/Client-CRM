@@ -74,11 +74,11 @@ export const CallsView: React.FC<CallsViewProps> = ({
               <PhoneCall className="w-5 h-5 text-[#80D5C4]" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9] tracking-tight m3-title-medium">
+              <h1 className="text-lg sm:text-xl font-bold text-[#18211F] dark:text-[#F1F5F3] tracking-tight font-heading">
                 Telecalling Console &amp; Logs
-              </h2>
-              <p className="text-xs text-[#475569] dark:text-[#94A3B8] m3-body-small">
-                Outbound shifts, talktime analytics, and scheduled customer callbacks
+              </h1>
+              <p className="text-xs text-[#52605C] dark:text-[#AFBBB7] m3-body-small">
+                Call disposition logging, talktime records, and scheduled callbacks · Carrier SIP dialing is managed separately by Integration Service
               </p>
             </div>
           </div>
@@ -223,8 +223,13 @@ export const CallsView: React.FC<CallsViewProps> = ({
           </span>
         </div>
 
-        {/* Table */}
-        <div className="overflow-x-auto">
+        {/* Table (UX-003: keyboard-focusable horizontal scroll container) */}
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="Call history log table"
+          className="overflow-x-auto"
+        >
           <table className="w-full min-w-[700px] text-left text-xs tabular-nums">
             <thead className="bg-[#F1F5F4]/60 dark:bg-[#1E293B]/60 text-[#475569] dark:text-[#CBD5E1] font-medium border-b border-[#E2E8F0]/30 dark:border-[#334155]/30">
               <tr>

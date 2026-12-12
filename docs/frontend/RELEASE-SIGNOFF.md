@@ -37,6 +37,7 @@
 ---
 
 ## 3. Engineering Freeze & Release Governance Rules
-- **Production deployment is prohibited** while `RG-06` (`UX-REQ-034`), `RG-07` (`UX-REQ-028`), or any stakeholder release approval remains `PENDING`.
+- **Production deployment is prohibited** while `RG-06` (`UX-REQ-034`), `RG-07` (`UX-REQ-028`), fresh remote CI/SAST verification for `DP-UX-015`, or any stakeholder release approval remains `PENDING`.
 - **Automated results (`RG-01`–`RG-05`) never substitute** for human assistive-technology testing (`UX-REQ-034`) or real user research (`UX-REQ-028`).
-- **Frozen Frontend Rule:** Only verified defects, approved requirements, or failed human acceptance test findings may reopen code changes after `8cb16a9a124513181f624bddfb94a16baabd199c`; any code change resets `RG-01`–`RG-05` requiring fresh CI + SAST runs.
+- **Post-Freeze Remediation (`DP-UX-015`):** Approved dashboard UX remediation (`UX-DASH-001`–`UX-DASH-017`) passed all local suites (`14/14` dashboard remediation, `18/18` Chromium E2E / `31` `axe-core` scans `0` violations, `39/39` security, `16/16` loan products, `11/11` hardening security, `6/6` session, `tsc --noEmit`, `vite build`, untouched `bun.lock`) and requires fresh remote GitHub Actions CI + CodeQL SAST evidence on the synchronized commit before Engineering Lead & Release Manager sign-off.
+

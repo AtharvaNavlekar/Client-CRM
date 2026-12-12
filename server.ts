@@ -1,4 +1,10 @@
 import { normalizeImportedLead } from './src/utils/leadImport';
+import {
+  ALLOWED_DASHBOARD_PERIODS,
+  computeDashboardSummary,
+  DashboardPeriodId,
+  resolveDashboardPeriod
+} from './src/utils/dashboardMetrics';
 import { bulkLeadUpdateError } from './server/jobs/types';
 import {
   validateApiEnvelope,
@@ -674,6 +680,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   targetApp.use('/api/messages', enforceImpersonationForRawData);
   targetApp.use('/api/tickets', enforceImpersonationForRawData);
   targetApp.use('/api/teams', enforceImpersonationForRawData);
+  targetApp.use('/api/dashboard', enforceImpersonationForRawData);
   targetApp.use('/api/reports', enforceImpersonationForRawData);
   targetApp.use('/api/settings', enforceImpersonationForRawData);
   targetApp.use('/api/jobs', enforceImpersonationForRawData);
@@ -2562,6 +2569,179 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (scope === 'DENY') return res.status(403).json({ code: 'FORBIDDEN', error: 'Report access denied' });
     const stats = await calculateReports(tenantId, scope, context);
     res.json(stats);
+  }));
+
+  // 10b. Enterprise Dashboard Decision Summary (strictly tenant-scoped, RBAC-enforced, period-consistent)
+  targetApp.get('/api/dashboard/summary', tenantRoute(async (req, res) => {
+    const context = req.securityContext!;
+    const tenantId = context.tenantId;
+    if (!tenantId) {
+      return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
+    }
+    if (context.isPlatformStaff && !context.impersonating) {
+      return res.status(403).json({ code: 'FORBIDDEN', error: 'Tenant workspace access required' });
+    }
+    if (!(await can(context, 'leads:read'))) {
+      return res.status(403).json({ code: 'FORBIDDEN', error: 'Dashboard access denied' });
+    }
+    const scope = await getScope(context);
+    if (scope === 'DENY') {
+      return res.status(403).json({ code: 'FORBIDDEN', error: 'Dashboard scope denied' });
+    }
+
+    const rawQuery = (req.query || {}) as Record<string, unknown>;
+    assertAllowedKeys(rawQuery, new Set(['period', 'startDate', 'endDate']), 'dashboard summary query');
+
+    const rawPeriod = rawQuery.period === undefined ? 'this_month' : rawQuery.period;
+    if (typeof rawPeriod !== 'string' || !ALLOWED_DASHBOARD_PERIODS.has(rawPeriod)) {
+      return res.status(400).json({
+        code: 'VALIDATION_ERROR',
+        error: 'Invalid reporting period. Allowed values: today, yesterday, last_7_days, last_30_days, this_month, previous_month, this_quarter, custom.'
+      });
+    }
+    const periodId = rawPeriod as DashboardPeriodId;
+
+    const rawStart = rawQuery.startDate;
+    const rawEnd = rawQuery.endDate;
+    if ((rawStart !== undefined && typeof rawStart !== 'string') || (rawEnd !== undefined && typeof rawEnd !== 'string')) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'startDate and endDate must be YYYY-MM-DD strings.' });
+    }
+    if (periodId !== 'custom' && (rawStart !== undefined || rawEnd !== undefined)) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'startDate and endDate are only permitted when period=custom.' });
+    }
+
+    const [tenantRow] = await db
+      .select({ id: schema.tenants.id, name: schema.tenants.name, timezone: schema.tenants.timezone })
+      .from(schema.tenants)
+      .where(eq(schema.tenants.id, tenantId))
+      .limit(1);
+
+    const tenantTimezone = tenantRow?.timezone || 'Asia/Kolkata';
+    const resolvedPeriod = resolveDashboardPeriod(periodId, {
+      timezone: tenantTimezone,
+      customStartDate: typeof rawStart === 'string' ? rawStart : undefined,
+      customEndDate: typeof rawEnd === 'string' ? rawEnd : undefined
+    });
+    if (resolvedPeriod.ok === false) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: resolvedPeriod.error });
+    }
+
+    // Build strictly scoped Drizzle predicates per domain
+    const leadConditions = [eq(schema.leads.tenantId, tenantId)];
+    const callConditions = [eq(schema.calls.tenantId, tenantId)];
+    const userConditions = [eq(schema.users.tenantId, tenantId), eq(schema.users.isPlatformStaff, false)];
+    const teamConditions = [eq(schema.teams.tenantId, tenantId)];
+
+    if (scope === 'SELF') {
+      leadConditions.push(eq(schema.leads.assignedRepId, context.actorUserId));
+      callConditions.push(eq(schema.calls.repId, context.actorUserId));
+      userConditions.push(eq(schema.users.id, context.actorUserId));
+      if (context.actorTeamId) {
+        teamConditions.push(eq(schema.teams.id, context.actorTeamId));
+      }
+    } else if (scope === 'TEAM' && context.actorTeamId) {
+      leadConditions.push(eq(schema.leads.teamId, context.actorTeamId));
+      callConditions.push(eq(schema.calls.teamId, context.actorTeamId));
+      userConditions.push(eq(schema.users.teamId, context.actorTeamId));
+      teamConditions.push(eq(schema.teams.id, context.actorTeamId));
+    } else if (scope === 'ALL_TEAMS' && context.actorManagesTeamIds?.length) {
+      leadConditions.push(inArray(schema.leads.teamId, context.actorManagesTeamIds));
+      callConditions.push(inArray(schema.calls.teamId, context.actorManagesTeamIds));
+      userConditions.push(inArray(schema.users.teamId, context.actorManagesTeamIds));
+      teamConditions.push(inArray(schema.teams.id, context.actorManagesTeamIds));
+    } else if (!['COMPANY', 'SYSTEM'].includes(scope) && !(context.isPlatformStaff && context.impersonating)) {
+      return res.status(403).json({ code: 'FORBIDDEN', error: 'Dashboard scope denied' });
+    }
+
+    const normalizedRole = normalizeRoleName(String(context.actorRole || ''));
+    const isTenantAdmin = !context.isPlatformStaff && !context.impersonating && ['owner', 'it', 'cto'].includes(normalizedRole);
+    const ticketAccess = await ticketScope(req);
+
+    const [
+      scopedLeadsRaw,
+      scopedCallsRaw,
+      scopedUsersRaw,
+      scopedTeamsRaw,
+      scopedTicketsRaw,
+      pipelineStagesCfg,
+      customFieldsCfg,
+      complianceRulesCfg,
+      loanProductRows,
+      auditCountRows
+    ] = await Promise.all([
+      db.select().from(schema.leads).where(and(...leadConditions)).orderBy(desc(schema.leads.createdDate)),
+      db.select().from(schema.calls).where(and(...callConditions)).orderBy(desc(schema.calls.timestamp)),
+      db.select({
+        id: schema.users.id,
+        tenantId: schema.users.tenantId,
+        name: schema.users.name,
+        email: schema.users.email,
+        role: schema.users.role,
+        teamId: schema.users.teamId,
+        managesTeamIds: schema.users.managesTeamIds
+      }).from(schema.users).where(and(...userConditions)),
+      db.select({ id: schema.teams.id }).from(schema.teams).where(and(...teamConditions)),
+      ticketAccess
+        ? db.select().from(schema.tickets).where(and(...ticketAccess.conditions)).orderBy(desc(schema.tickets.createdDate)).limit(100)
+        : Promise.resolve([]),
+      tenantConfigService.getPipelineStages(tenantId),
+      tenantConfigService.getCustomFields(tenantId),
+      compliancePolicyRepository.getEffectivePolicy(tenantId).catch(() => null),
+      !context.isPlatformStaff && !context.impersonating
+        ? db.select({ status: schema.loanProducts.status }).from(schema.loanProducts).where(eq(schema.loanProducts.tenantId, tenantId))
+        : Promise.resolve(null),
+      isTenantAdmin
+        ? db.select({ count: sql<number>`count(*)::int` }).from(schema.auditLogs).where(eq(schema.auditLogs.tenantId, tenantId))
+        : Promise.resolve(null)
+    ]);
+
+    const normalizedLeads = scopedLeadsRaw.map(normalizeImportedLead);
+    const visibleLeadIds = normalizedLeads.map((l) => l.id);
+
+    const scopedMessagesRaw = visibleLeadIds.length > 0
+      ? await db
+          .select()
+          .from(schema.messages)
+          .where(and(eq(schema.messages.tenantId, tenantId), inArray(schema.messages.leadId, visibleLeadIds)))
+          .orderBy(desc(schema.messages.timestamp))
+      : [];
+
+    let loanProductsCounts: { active: number; inactive: number } | null = null;
+    if (Array.isArray(loanProductRows)) {
+      const canSeeInactive = normalizedRole !== 'telecaller';
+      let active = 0;
+      let inactive = 0;
+      for (const row of loanProductRows) {
+        if (row.status === 'active') active += 1;
+        else if (canSeeInactive) inactive += 1;
+      }
+      loanProductsCounts = { active, inactive };
+    }
+
+    const summary = computeDashboardSummary({
+      tenantId,
+      tenantName: tenantRow?.name || tenantId,
+      timezone: tenantTimezone,
+      actorRole: normalizedRole,
+      actorScope: scope,
+      actorUserId: context.actorUserId,
+      actorName: req.user?.name || context.actorUserId,
+      period: resolvedPeriod.range,
+      leads: normalizedLeads as any,
+      calls: scopedCallsRaw as any,
+      messages: scopedMessagesRaw as any,
+      tickets: scopedTicketsRaw.map((t) => ({ ...t, replies: [] })) as any,
+      users: scopedUsersRaw as any,
+      teamsCount: scopedTeamsRaw.length,
+      pipelineStages: pipelineStagesCfg,
+      customFieldsCount: customFieldsCfg.length,
+      complianceRules: complianceRulesCfg,
+      loanProductsCounts,
+      recentAuditEventsCount: auditCountRows ? Number(auditCountRows[0]?.count ?? 0) : null
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(summary);
   }));
 
   // 11. Audit Logs (Business actions)

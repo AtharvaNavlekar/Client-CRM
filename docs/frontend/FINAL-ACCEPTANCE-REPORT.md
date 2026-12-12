@@ -79,3 +79,13 @@ Effective immediately upon commit `8cb16a9a124513181f624bddfb94a16baabd199c`:
 2. **Prohibited during freeze:** UI redesigns, unsolicited features, requirement expansion, dependency/lockfile churn, or security control relaxation.
 3. **Preserved invariants:** Material Design 3 branding (`#00695C`), `DP-SEC-001` (`39/39`), `DP-CRM-002-A` (`16/16`), `DP-HOTFIX-001` preview compatibility, PostgreSQL/Drizzle, Redis/BullMQ, and frozen Bun `1.4.5` lockfile reproducibility.
 4. **Permitted changes only:** Targeted patches for verified defects, approved Product Owner requirements, or genuine failures recorded during human `UX-REQ-028` / `UX-REQ-034` acceptance testing (each requiring full regression + CI re-verification).
+
+---
+
+## 5. Approved Post-Freeze Remediation Addendum (`DP-UX-015`)
+
+Following screenshot-based executive dashboard critique, approved remediation workstream **`DP-UX-015`** (`UX-DASH-001`–`UX-DASH-017`) was executed under the permitted-remediation policy while preserving all `DP-SEC-001`, `DP-HOTFIX-001`, `DP-HOTFIX-002`, `DP-CRM-002-A`, `DP-UX-EXC-001`, MD3 `#00695C`, and frozen `bun.lock` invariants:
+- **Delivered Artifacts:** `server.ts` (`GET /api/dashboard/summary`), `src/utils/dashboardMetrics.ts`, `src/components/dashboard/DashboardView.tsx`, `src/components/layout/Sidebar.tsx`, `src/components/layout/TopBar.tsx`, `src/components/auth/AccountSecurity.tsx`, `src/components/settings/SettingsView.tsx`, `src/components/leads/LeadsListView.tsx`, `src/components/leaderboard/LeaderboardView.tsx`, `src/App.tsx`, `tests/dashboard-remediation.test.ts`, and `docs/frontend/DASHBOARD-*.md` + 27 before/after Chromium screenshots.
+- **Local Verification Results (All Passing):** `14/14` dashboard remediation, `12/12` frontend hardening, `18/18` Chromium E2E (`31` `axe-core` scans, `36` unique rules, `835` pass instances, `0` violations), `39/39` security, `16/16` loan products, `11/11` hardening security, `6/6` browser session, `tsc --noEmit` (`0` errors), and `vite build` (`0` errors).
+- **Governance Rule Enforced:** Because `DP-UX-015` modifies application and server code after `8cb16a9a124513181f624bddfb94a16baabd199c`, `RG-01`–`RG-05` require fresh remote GitHub Actions CI + CodeQL SAST runs after repository synchronization, and production release remains **`HOLD`** until remote CI/SAST, `UX-REQ-028`, `UX-REQ-034`, and all stakeholder sign-offs complete.
+

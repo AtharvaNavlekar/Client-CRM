@@ -559,7 +559,12 @@ export const ActivityLogsView: React.FC = () => {
                                   <span>Full Audit Event Metadata (JSON)</span>
                                   <span className="font-mono text-[10px]">ID: {log.id}</span>
                                 </div>
-                                <pre className="p-3 rounded-2xl bg-white dark:bg-[#111514] border border-[#E2E8F0]/40 dark:border-[#334155]/40 text-[11px] font-mono text-[#00695C] dark:text-[#80D5C4] overflow-x-auto leading-relaxed">
+                                <pre
+                                  tabIndex={0}
+                                  role="region"
+                                  aria-label="Audit event JSON payload"
+                                  className="p-3 rounded-2xl bg-white dark:bg-[#111514] border border-[#E2E8F0]/40 dark:border-[#334155]/40 text-[11px] font-mono text-[#00695C] dark:text-[#80D5C4] overflow-x-auto leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+                                >
                                   {JSON.stringify(log, null, 2)}
                                 </pre>
                               </div>

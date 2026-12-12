@@ -218,7 +218,8 @@ export const PlatformDashboardView: React.FC = () => {
       <div
         role="tablist"
         aria-label="Platform control plane sections"
-        className="flex overflow-x-auto no-scrollbar gap-2 border-b border-[#CBD5E1] dark:border-[#334155] pb-2"
+        tabIndex={0}
+        className="flex overflow-x-auto no-scrollbar gap-2 border-b border-[#CBD5E1] dark:border-[#334155] pb-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] rounded-lg"
       >
         {TABS.map((tab) => {
           const Icon = tab.icon;
@@ -246,7 +247,12 @@ export const PlatformDashboardView: React.FC = () => {
       <div className="mt-6">
         {activeTab === 'tenants' && (
           <div className="bg-white dark:bg-[#161A19] rounded-xl shadow-xs border border-[#CBD5E1] dark:border-[#334155] overflow-hidden">
-            <div className="overflow-x-auto">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Tenant workspaces table"
+              className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+            >
               <table className="w-full min-w-[680px] text-sm text-left tabular-nums">
                 <thead className="bg-[#F1F5F4] dark:bg-[#1E293B] text-[#475569] dark:text-[#94A3B8] font-medium">
                   <tr>
@@ -431,7 +437,12 @@ export const PlatformDashboardView: React.FC = () => {
             </div>
             <div className="bg-white dark:bg-[#161A19] rounded-xl shadow-xs border border-[#CBD5E1] dark:border-[#334155] overflow-hidden p-4 sm:p-6">
               <h2 className="text-lg font-semibold text-[#0F172A] dark:text-[#F1F5F9] mb-4">Invoices</h2>
-              <div className="overflow-x-auto">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Tenant invoices table"
+                className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+              >
                 <table className="w-full min-w-[560px] text-sm text-left tabular-nums">
                   <thead className="bg-[#F1F5F4] dark:bg-[#1E293B] text-[#475569] dark:text-[#94A3B8] font-medium">
                     <tr>

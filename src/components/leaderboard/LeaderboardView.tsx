@@ -353,6 +353,14 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       <div className="w-full lg:w-[58%] border-b lg:border-b-0 lg:border-r border-[#CBD5E1]/60 dark:border-[#334155]/60 flex flex-col lg:h-full bg-[#F8FAF9] dark:bg-[#161A19] lg:shrink-0">
         {/* Top Controls Toolbar */}
         <div className="p-3.5 sm:p-4 border-b border-[#CBD5E1]/60 dark:border-[#334155]/60 space-y-3 bg-[#F8FAF9] dark:bg-[#161A19]">
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="text-base sm:text-lg font-bold tracking-tight text-[#18211F] dark:text-[#F1F5F3] font-heading">
+              Team Leaderboard
+            </h1>
+            <span className="text-[11px] font-medium text-[#52605C] dark:text-[#AFBBB7] tabular-nums">
+              {computedMembers.length} rep{computedMembers.length === 1 ? '' : 's'}
+            </span>
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             {/* Period Tabs */}
             <div
@@ -502,7 +510,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
                             : member.rank === 2
                             ? 'bg-[#E2E8F0] text-[#0F172A]'
                             : member.rank === 3
-                            ? 'bg-[#FDE68A]/70 text-[#78350F]'
+                            ? 'bg-[#FDE68A] text-[#78350F] dark:bg-[#78350F] dark:text-[#FEF3C7]'
                             : 'text-[#475569] dark:text-[#94A3B8]'
                         }`}
                       >

@@ -27,35 +27,35 @@
   --color-error-container: #FFDAD6;
   --color-on-error-container: #410002;
 
-  /* Background & Surface - High-Contrast Editorial Light Palette */
+  /* Background & Surface - DPC-UXR-002 High-Contrast Enterprise Light Palette */
   --color-background: #FFFFFF;
-  --color-on-background: #0F172A;
-  --color-surface: #F8FAF9;
-  --color-on-surface: #0F172A;
-  --color-surface-variant: #F1F5F4;
-  --color-on-surface-variant: #475569;
+  --color-on-background: #18211F;
+  --color-surface: #F7F9F8;
+  --color-on-surface: #18211F;
+  --color-surface-variant: #F1F5F3;
+  --color-on-surface-variant: #52605C;
 
   /* Outline - WCAG AA >= 3:1 UI contrast */
   --color-outline: #64748B;
-  --color-outline-variant: #CBD5E1;
+  --color-outline-variant: #D8E0DD;
 
   /* Surface Containers */
   --color-surface-container-lowest: #FFFFFF;
-  --color-surface-container-low: #F8FAF9;
-  --color-surface-container: #F1F5F4;
-  --color-surface-container-high: #E2E8F0;
-  --color-surface-container-highest: #CBD5E1;
+  --color-surface-container-low: #F7F9F8;
+  --color-surface-container: #F1F5F3;
+  --color-surface-container-high: #E5ECE9;
+  --color-surface-container-highest: #D8E0DD;
 
   /* Inverse */
-  --color-inverse-surface: #0F172A;
-  --color-inverse-on-surface: #FFFFFF;
+  --color-inverse-surface: #101513;
+  --color-inverse-on-surface: #F1F5F3;
   --color-inverse-primary: #80D5C4;
 
   /* Additional Domain Specific */
   --color-navy: #1E293B;
   --color-navy-hover: #0F172A;
 
-  /* Semantic - WCAG AA >= 4.5:1 on white */
+  /* Semantic - WCAG AA >= 4.5:1 on surface */
   --color-success: #047857;
   --color-warning: #B45309;
   --color-info: #0369A1;
@@ -112,20 +112,20 @@
     --md-sys-color-error-container: #FFDAD6;
     --md-sys-color-on-error-container: #410002;
 
-    /* DialPulse Visual Identity - Surfaces (Light) */
+    /* DialPulse Visual Identity - Surfaces (Light, DPC-UXR-002) */
     --md-sys-color-background: #FFFFFF;
-    --md-sys-color-surface: #F8FAF9;
-    --md-sys-color-surface-variant: #F1F5F4;
-    --md-sys-color-on-surface: #0F172A;
-    --md-sys-color-on-surface-variant: #475569;
+    --md-sys-color-surface: #F7F9F8;
+    --md-sys-color-surface-variant: #F1F5F3;
+    --md-sys-color-on-surface: #18211F;
+    --md-sys-color-on-surface-variant: #52605C;
     --md-sys-color-outline: #64748B;
-    --md-sys-color-outline-variant: #CBD5E1;
+    --md-sys-color-outline-variant: #D8E0DD;
 
     --md-sys-color-surface-container-lowest: #FFFFFF;
-    --md-sys-color-surface-container-low: #F8FAF9;
-    --md-sys-color-surface-container: #F1F5F4;
-    --md-sys-color-surface-container-high: #E2E8F0;
-    --md-sys-color-surface-container-highest: #CBD5E1;
+    --md-sys-color-surface-container-low: #F7F9F8;
+    --md-sys-color-surface-container: #F1F5F3;
+    --md-sys-color-surface-container-high: #E5ECE9;
+    --md-sys-color-surface-container-highest: #D8E0DD;
 
     --md-sys-color-navy: #1E293B;
 
@@ -152,10 +152,10 @@
     --md-sys-color-primary-container: #004F46;
     --md-sys-color-on-primary-container: #A3F2E4;
 
-    --md-sys-color-secondary: #94A3B8;
-    --md-sys-color-on-secondary: #0F172A;
-    --md-sys-color-secondary-container: #1E293B;
-    --md-sys-color-on-secondary-container: #E2E8F0;
+    --md-sys-color-secondary: #AFBBB7;
+    --md-sys-color-on-secondary: #101513;
+    --md-sys-color-secondary-container: #202825;
+    --md-sys-color-on-secondary-container: #E5ECE9;
 
     --md-sys-color-tertiary: #A6C8FF;
     --md-sys-color-on-tertiary: #003062;
@@ -182,20 +182,20 @@
     --md-sys-color-error-container: #93000A;
     --md-sys-color-on-error-container: #FFDAD6;
 
-    /* DialPulse Visual Identity - Surfaces (Dark) */
-    --md-sys-color-background: #0B0F0E;
-    --md-sys-color-surface: #111514;
-    --md-sys-color-surface-variant: #1B2120;
-    --md-sys-color-on-surface: #F1F5F9;
-    --md-sys-color-on-surface-variant: #94A3B8;
-    --md-sys-color-outline: #7E8FA6;
-    --md-sys-color-outline-variant: #334155;
+    /* DialPulse Visual Identity - Surfaces (Dark, DPC-UXR-002) */
+    --md-sys-color-background: #0B100E;
+    --md-sys-color-surface: #101513;
+    --md-sys-color-surface-variant: #202825;
+    --md-sys-color-on-surface: #F1F5F3;
+    --md-sys-color-on-surface-variant: #AFBBB7;
+    --md-sys-color-outline: #7E8F8A;
+    --md-sys-color-outline-variant: #34403C;
 
-    --md-sys-color-surface-container-lowest: #070A09;
-    --md-sys-color-surface-container-low: #111514;
-    --md-sys-color-surface-container: #181E1D;
-    --md-sys-color-surface-container-high: #202726;
-    --md-sys-color-surface-container-highest: #293230;
+    --md-sys-color-surface-container-lowest: #0B100E;
+    --md-sys-color-surface-container-low: #171D1B;
+    --md-sys-color-surface-container: #1C2321;
+    --md-sys-color-surface-container-high: #202825;
+    --md-sys-color-surface-container-highest: #293330;
 
     --md-sys-color-navy: #0F172A;
     --md-sys-focus-ring-color: #80D5C4;
@@ -627,3 +627,24 @@
     transform: none !important;
   }
 }
+
+/* Windows High Contrast / Forced Colors Mode safeguards (WCAG 2.2 AA) */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  [role="progressbar"] {
+    forced-color-adjust: auto;
+  }
+
+  [role="progressbar"] > div {
+    background-color: Highlight !important;
+  }
+}
+

@@ -52,5 +52,11 @@
 - **Approved Frontend Delivery Scope (Reported Separately):** `34`
 - **Engineering Implementation Completed:** `34 / 34` approved frontend scope (`34 / 35` historical register)
 - **Automated Verification Completed (Local + Remote CI `48824445610` & SAST `48824445800`):** `32 / 34` approved frontend scope (`32 / 35` historical register)
-- **Human Acceptance Pending (Not Waived):** `2` (`UX-REQ-028`, `UX-REQ-034`)
+- **Pending Human Acceptance (Not Waived):** `2` (`UX-REQ-028`, `UX-REQ-034`)
 - **Approved Scope Exclusions:** `1` (`UX-REQ-035` via `DP-UX-EXC-001`, approved `2026-12-11` — excluded from implementation and verification counts)
+
+---
+
+## Separate Remediation Register Cross-Reference (`DP-UX-015`)
+- **Dashboard Decision Architecture & Human UX Remediation (`UX-DASH-001`–`UX-DASH-017`):** Tracked separately in `docs/frontend/DASHBOARD-ACCEPTANCE-EVIDENCE.md`, `DASHBOARD-UX-AUDIT.md`, `DASHBOARD-METRIC-DICTIONARY.md`, and `DASHBOARD-DECISION-ARCHITECTURE.md` (`17 / 17` implemented and verified locally across unit, live RBAC API, Chromium E2E, `31` rendered `axe-core` scans with `0` violations, and `39/39` security + `16/16` loan product regressions; awaiting remote GitHub Actions CI/SAST verification after sync). Original 35 historical / 34 approved `DP-UX` requirement counts remain strictly preserved above.
+

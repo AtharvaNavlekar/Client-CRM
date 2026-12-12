@@ -35,13 +35,29 @@ import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
 import { useIsMobile } from '../../utils/useBreakpoint';
 import { LeadCardList } from './LeadCardList';
 import { MobileFilterSheet } from './MobileFilterSheet';
-import { usePolicy } from '../../context/AuthContext';
+import { useAuth, usePolicy } from '../../context/AuthContext';
+import { SavedViewSelector, type SavedViewOption } from '../ui/SavedViewSelector';
+
+export type LeadSpecialFilterPreset =
+  | 'all'
+  | 'active'
+  | 'overdue'
+  | 'due_today'
+  | 'unassigned'
+  | 'new_uncontacted'
+  | 'compliance_flagged';
+
+type LeadsSavedViewId = 'all' | 'my_new' | 'callbacks_today' | 'uncontacted' | 'high_value';
+
+const LEADS_VIEW_STATE_STORAGE_KEY = 'dialpulse_leads_view_state_v1';
 
 interface LeadsListViewProps {
   leads: Lead[];
   users?: User[];
   pipelineStages?: PipelineStageConfig[];
   initialStageFilter?: string;
+  initialSpecialFilter?: LeadSpecialFilterPreset;
+  onClearSpecialFilter?: () => void;
   externalSearchQuery?: string;
   isLoading?: boolean;
   isRefreshing?: boolean;
@@ -64,6 +80,8 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   users = [],
   pipelineStages = [],
   initialStageFilter,
+  initialSpecialFilter = 'all',
+  onClearSpecialFilter,
   externalSearchQuery,
   isLoading = false,
   isRefreshing = false,
@@ -77,9 +95,20 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   onOpenAddLead,
   onOpenImport
 }) => {
+  const { currentUser } = useAuth();
   const { can } = usePolicy();
   const canExportLeads = can('leads:export');
   const canImportLeads = can('leads:import') || can('REASSIGN');
+
+  const persistedState = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = window.sessionStorage.getItem(LEADS_VIEW_STATE_STORAGE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }, []);
 
   const effectiveStageOptions = useMemo(() => {
     if (pipelineStages.length > 0) {
@@ -89,16 +118,42 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
     }
     return PIPELINE_STAGES.map((st) => ({ value: st, label: st }));
   }, [pipelineStages]);
+
+  // Saved operational view preset (UX-007)
+  const [savedView, setSavedView] = useState<LeadsSavedViewId>(
+    () => (persistedState?.savedView as LeadsSavedViewId) || 'all'
+  );
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(
+    () => Boolean(persistedState?.showAdvancedFilters)
+  );
+
   // Search & Field Picker
-  const [searchField, setSearchField] = useState<'name' | 'phone' | 'email' | 'company'>('name');
-  const [searchQuery, setSearchQuery] = useState(externalSearchQuery || '');
+  const [searchField, setSearchField] = useState<'name' | 'phone' | 'email' | 'company'>(
+    () => persistedState?.searchField || 'name'
+  );
+  const [searchQuery, setSearchQuery] = useState(
+    () => externalSearchQuery || persistedState?.searchQuery || ''
+  );
 
   // Filter Chips: Stage, Assignee, Source, Date, Compliance
-  const [stageFilter, setStageFilter] = useState<string>(initialStageFilter || 'all');
-  const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
-  const [sourceFilter, setSourceFilter] = useState<string>('all');
-  const [dateFilter, setDateFilter] = useState<string>('all');
-  const [complianceFilter, setComplianceFilter] = useState<'all' | 'capped' | 'at_risk' | 'whatsapp_only' | 'paused_opted_out'>('all');
+  const [stageFilter, setStageFilter] = useState<string>(
+    () => initialStageFilter || persistedState?.stageFilter || 'all'
+  );
+  const [assigneeFilter, setAssigneeFilter] = useState<string>(
+    () => persistedState?.assigneeFilter || 'all'
+  );
+  const [sourceFilter, setSourceFilter] = useState<string>(
+    () => persistedState?.sourceFilter || 'all'
+  );
+  const [dateFilter, setDateFilter] = useState<string>(
+    () => persistedState?.dateFilter || 'all'
+  );
+  const [complianceFilter, setComplianceFilter] = useState<
+    'all' | 'capped' | 'at_risk' | 'whatsapp_only' | 'paused_opted_out'
+  >(() => persistedState?.complianceFilter || 'all');
+  const [specialFilter, setSpecialFilter] = useState<LeadSpecialFilterPreset>(
+    initialSpecialFilter || 'all'
+  );
 
   useEffect(() => {
     if (initialStageFilter !== undefined) {
@@ -108,22 +163,75 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   }, [initialStageFilter]);
 
   useEffect(() => {
-    if (externalSearchQuery !== undefined) {
+    setSpecialFilter(initialSpecialFilter || 'all');
+    if (initialSpecialFilter && initialSpecialFilter !== 'all') {
+      setSavedView('all');
+    }
+    setCurrentPage(1);
+  }, [initialSpecialFilter]);
+
+  useEffect(() => {
+    if (externalSearchQuery !== undefined && externalSearchQuery !== '') {
       setSearchQuery(externalSearchQuery);
       setCurrentPage(1);
     }
   }, [externalSearchQuery]);
 
   // Sorting
-  const [sortField, setSortField] = useState<SortField>('createdDate');
-  const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
+  const [sortField, setSortField] = useState<SortField>(
+    () => persistedState?.sortField || 'createdDate'
+  );
+  const [sortOrder, setSortOrder] = useState<SortOrder>(
+    () => persistedState?.sortOrder || 'desc'
+  );
 
   // Row Selection
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   // Pagination (20 per page)
   const [pageSize] = useState(20);
-  const [currentPage, setCurrentPage] = useState(1);
+  const [currentPage, setCurrentPage] = useState<number>(
+    () => Number(persistedState?.currentPage) || 1
+  );
+
+  // Persist operational view context across LeadProfileView round-trips (DPC-UXR-004)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.sessionStorage.setItem(
+        LEADS_VIEW_STATE_STORAGE_KEY,
+        JSON.stringify({
+          savedView,
+          showAdvancedFilters,
+          searchField,
+          searchQuery,
+          stageFilter,
+          assigneeFilter,
+          sourceFilter,
+          dateFilter,
+          complianceFilter,
+          sortField,
+          sortOrder,
+          currentPage,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    savedView,
+    showAdvancedFilters,
+    searchField,
+    searchQuery,
+    stageFilter,
+    assigneeFilter,
+    sourceFilter,
+    dateFilter,
+    complianceFilter,
+    sortField,
+    sortOrder,
+    currentPage,
+  ]);
 
   // Column Visibility Config
   const [visibleColumns, setVisibleColumns] = useState({
@@ -234,9 +342,84 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
         if (!lead.preferences?.isPaused30Days && !lead.preferences?.isOptedOut) return false;
       }
 
+      // Operational preset filter handed off from Dashboard
+      if (specialFilter !== 'all') {
+        const lowerStage = (lead.stage || '').trim().toLowerCase();
+        const isClosed = lowerStage === 'won' || lowerStage === 'lost';
+        const now = Date.now();
+        const endOfDay = new Date();
+        endOfDay.setHours(23, 59, 59, 999);
+        const cbMs = lead.callbackReminder ? Date.parse(lead.callbackReminder) : NaN;
+
+        if (specialFilter === 'active' && isClosed) return false;
+        if (specialFilter === 'overdue' && (isClosed || !Number.isFinite(cbMs) || cbMs >= now)) return false;
+        if (specialFilter === 'due_today' && (isClosed || !Number.isFinite(cbMs) || cbMs < now || cbMs > endOfDay.getTime())) return false;
+        if (specialFilter === 'unassigned' && (isClosed || Boolean(lead.assignedRepId && lead.assignedRepId.trim()))) return false;
+        if (specialFilter === 'new_uncontacted' && lowerStage !== 'new') return false;
+        if (specialFilter === 'compliance_flagged') {
+          const flagged = lead.fatigueStatus === 'capped' || Boolean(lead.preferences?.isOptedOut) || Boolean(lead.preferences?.isPaused30Days);
+          if (!flagged) return false;
+        }
+      }
+
+      // Saved Operational View Preset (UX-007)
+      if (savedView !== 'all') {
+        const lowerStage = (lead.stage || '').trim().toLowerCase();
+        const isClosed = lowerStage === 'won' || lowerStage === 'lost';
+        const endOfDay = new Date();
+        endOfDay.setHours(23, 59, 59, 999);
+        const cbMs = lead.callbackReminder ? Date.parse(lead.callbackReminder) : NaN;
+
+        if (savedView === 'my_new') {
+          const isMine =
+            !currentUser ||
+            lead.assignedRepId === currentUser.id ||
+            lead.assignedRepName === currentUser.name;
+          if (lowerStage !== 'new' || !isMine) return false;
+        } else if (savedView === 'callbacks_today') {
+          if (isClosed || !Number.isFinite(cbMs) || cbMs > endOfDay.getTime()) return false;
+        } else if (savedView === 'uncontacted') {
+          if (lowerStage !== 'new') return false;
+        } else if (savedView === 'high_value') {
+          if ((Number(lead.value) || 0) < 1500000) return false;
+        }
+      }
+
       return true;
     });
-  }, [leads, searchQuery, searchField, stageFilter, assigneeFilter, sourceFilter, dateFilter, complianceFilter]);
+  }, [leads, searchQuery, searchField, stageFilter, assigneeFilter, sourceFilter, dateFilter, complianceFilter, specialFilter, savedView, currentUser]);
+
+  const savedViewOptions: SavedViewOption<LeadsSavedViewId>[] = useMemo(() => {
+    const endOfDay = new Date();
+    endOfDay.setHours(23, 59, 59, 999);
+    const endMs = endOfDay.getTime();
+    let myNewCount = 0;
+    let callbacksCount = 0;
+    let uncontactedCount = 0;
+    let highValueCount = 0;
+    for (const l of leads) {
+      const lower = (l.stage || '').trim().toLowerCase();
+      const closed = lower === 'won' || lower === 'lost';
+      if (lower === 'new') {
+        uncontactedCount += 1;
+        if (!currentUser || l.assignedRepId === currentUser.id || l.assignedRepName === currentUser.name) {
+          myNewCount += 1;
+        }
+      }
+      if (!closed && l.callbackReminder) {
+        const cbMs = Date.parse(l.callbackReminder);
+        if (Number.isFinite(cbMs) && cbMs <= endMs) callbacksCount += 1;
+      }
+      if ((Number(l.value) || 0) >= 1500000) highValueCount += 1;
+    }
+    return [
+      { id: 'all', label: 'All Leads', count: leads.length },
+      { id: 'my_new', label: 'My New Leads', count: myNewCount },
+      { id: 'callbacks_today', label: 'Callbacks Due', count: callbacksCount },
+      { id: 'uncontacted', label: 'Uncontacted', count: uncontactedCount },
+      { id: 'high_value', label: 'High Value', count: highValueCount },
+    ];
+  }, [leads, currentUser]);
 
   // Sorted Leads
   const sortedLeads = useMemo(() => {
@@ -386,6 +569,7 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   ].filter(Boolean).length;
 
   const handleResetAllFilters = () => {
+    setSavedView('all');
     setStageFilter('all');
     setAssigneeFilter('all');
     setSourceFilter('all');
@@ -443,12 +627,90 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-[#F8FAF9] dark:bg-[#111514] overflow-hidden">
+    <div className="flex-1 flex flex-col h-full bg-[#F7F9F8] dark:bg-[#101513] overflow-hidden">
+      {/* Page Heading & Saved Operational Views (UX-007 & UX-017) */}
+      <div className="bg-white dark:bg-[#171D1B] border-b border-[#D8E0DD] dark:border-[#34403C] px-3 sm:px-5 pt-3 pb-2 shrink-0 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-baseline gap-2.5 min-w-0">
+            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-[#18211F] dark:text-[#F1F5F3] font-heading">
+              Leads
+            </h1>
+            <span className="text-xs text-[#52605C] dark:text-[#AFBBB7] tabular-nums">
+              {totalCount} matching · {leads.length} total
+            </span>
+          </div>
+          {!isMobile && (
+            <button
+              type="button"
+              id="btn-toggle-desktop-filters"
+              aria-expanded={showAdvancedFilters || activeFilterCount > 0}
+              onClick={() => setShowAdvancedFilters((prev) => !prev)}
+              className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                showAdvancedFilters || activeFilterCount > 0
+                  ? 'bg-[#CCE8E1]/60 dark:bg-[#004F46]/60 border-[#00695C]/30 text-[#003830] dark:text-[#A3F2E4]'
+                  : 'bg-[#F7F9F8] dark:bg-[#202825] border-[#D8E0DD] dark:border-[#34403C] text-[#18211F] dark:text-[#F1F5F3] hover:bg-[#F1F5F3]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Filters</span>
+              {activeFilterCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-[#00695C] text-white text-[10px] font-mono tabular-nums">
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+        <SavedViewSelector
+          views={savedViewOptions}
+          activeView={savedView}
+          onSelect={(next) => {
+            setSavedView(next);
+            setCurrentPage(1);
+          }}
+          ariaLabel="Saved lead views"
+        />
+      </div>
+
       {/* Top Toolbar */}
-      <div className={`bg-[#F8FAF9] dark:bg-[#111514] border-b border-[#E2E8F0]/40 dark:border-[#334155]/40 shrink-0 ${isMobile ? 'p-3 space-y-2.5' : 'p-4 space-y-3.5'}`}>
+      <div className={`bg-[#F7F9F8] dark:bg-[#101513] border-b border-[#D8E0DD]/70 dark:border-[#34403C]/70 shrink-0 ${isMobile ? 'p-3 space-y-2.5' : 'px-5 py-3 space-y-2.5'}`}>
+        {specialFilter !== 'all' && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#CCE8E1]/50 dark:bg-[#004F46]/40 border border-[#00695C]/30 text-xs text-[#00201B] dark:text-[#A3F2E4]"
+          >
+            <span className="font-medium">
+              Filtered view:{' '}
+              <strong>
+                {specialFilter === 'active'
+                  ? 'Active pipeline leads'
+                  : specialFilter === 'overdue'
+                  ? 'Overdue follow-ups'
+                  : specialFilter === 'due_today'
+                  ? 'Follow-ups due today'
+                  : specialFilter === 'unassigned'
+                  ? 'Unassigned leads'
+                  : specialFilter === 'new_uncontacted'
+                  ? 'New leads awaiting contact'
+                  : 'Compliance exceptions'}
+              </strong>{' '}
+              ({filteredLeads.length} matching)
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSpecialFilter('all');
+                onClearSpecialFilter?.();
+              }}
+              className="px-2.5 py-1 rounded-md bg-white/80 dark:bg-[#161A19] text-[#00695C] dark:text-[#80D5C4] font-semibold hover:bg-white dark:hover:bg-[#1B2120] transition-colors"
+            >
+              Clear filter
+            </button>
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
           {/* Left: Search with Field-Picker - Material Design 3 Pill Bar */}
-          <div className="flex items-center space-x-2 flex-1 min-w-0 w-full lg:w-auto lg:min-w-[260px] max-w-lg">
+          <div className="flex items-center space-x-2 basis-full lg:basis-auto lg:flex-1 min-w-0 lg:min-w-[260px] lg:max-w-lg">
             <div className="relative flex-1 flex items-center min-w-0 bg-[#F1F5F4] dark:bg-[#161A19] rounded-full border border-transparent hover:border-[#E2E8F0] dark:hover:border-[#475569] focus-within:border-[#00695C] focus-within:ring-2 focus-within:ring-[#00695C]/20 transition-all min-h-[46px] px-2">
               <MaterialDropdown
                 value={searchField}
@@ -573,15 +835,15 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
               </div>
             )}
 
-            {/* Mobile Filter Button */}
+            {/* Mobile Filter Button (UX-002: accessible name starts with visible label "Filters") */}
             {isMobile && (
               <button
                 type="button"
                 onClick={() => setIsMobileFilterOpen(true)}
-                className="min-h-[44px] px-3 rounded-full border border-[#E2E8F0]/60 dark:border-[#334155]/60 bg-[#F1F5F4] dark:bg-[#161A19] text-[#475569] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-white text-xs flex items-center space-x-1.5 transition-colors relative"
-                aria-label="Open filter controls"
+                className="min-h-[44px] px-3 rounded-full border border-[#D8E0DD] dark:border-[#34403C] bg-[#F1F5F3] dark:bg-[#171D1B] text-[#52605C] dark:text-[#AFBBB7] hover:text-[#18211F] dark:hover:text-white text-xs flex items-center space-x-1.5 transition-colors relative"
+                aria-label={activeFilterCount > 0 ? `Filters (${activeFilterCount} active)` : 'Filters'}
               >
-                <Filter className="w-4 h-4" />
+                <Filter className="w-4 h-4" aria-hidden="true" />
                 <span>Filters</span>
                 {activeFilterCount > 0 && (
                   <span className="w-5 h-5 rounded-full bg-[#00695C] text-white text-[10px] font-bold flex items-center justify-center">
@@ -650,9 +912,9 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
           </div>
         </div>
 
-        {/* Desktop Filter Chips & Sorting Row */}
-        {!isMobile && (
-          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+        {/* Desktop Filter Chips Row (UX-007: progressively disclosed when toggled or filters active) */}
+        {!isMobile && (showAdvancedFilters || activeFilterCount > 0) && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             {/* Stage Filter Chip */}
             <div className="inline-flex items-center rounded-full border border-[#E2E8F0]/60 dark:border-[#334155]/60 bg-[#F1F5F4] dark:bg-[#161A19] hover:bg-[#E2E8F0] dark:hover:bg-[#1E293B] px-3.5 py-1.5 min-h-[38px] transition-colors">
               <MaterialDropdown
@@ -771,8 +1033,13 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
                 <span>Sort by:</span>
               </div>
 
-              {/* M3 Segmented Button Group (horizontally scrollable on narrow tablets) */}
-              <div className="overflow-x-auto max-w-full scrollbar-none">
+              {/* M3 Segmented Button Group (horizontally scrollable on narrow tablets, keyboard focusable UX-003) */}
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Sort leads options"
+                className="overflow-x-auto max-w-full scrollbar-none"
+              >
                 <div className="inline-flex w-max items-center p-1 rounded-full bg-[#F1F5F4] dark:bg-[#161A19] border border-[#E2E8F0]/50 dark:border-[#334155]/50">
                   {[
                     { id: 'stage' as SortField, label: 'Stage' },
@@ -878,9 +1145,14 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
         </div>
       )}
 
-      {/* Main Content Area */}
+      {/* Main Content Area (UX-003: keyboard-focusable scroll region) */}
       {!isLoading && leads.length > 0 && (
-        <div className="flex-1 min-h-0 overflow-auto">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="Leads directory list"
+          className="flex-1 min-h-0 overflow-auto"
+        >
           {/* Mobile View: LeadCardList */}
           {isMobile ? (
             <LeadCardList

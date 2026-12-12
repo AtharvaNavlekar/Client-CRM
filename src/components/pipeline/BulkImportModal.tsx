@@ -409,7 +409,12 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
                   Ready to map & import
                 </span>
               </div>
-              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="CSV import preview table"
+                className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+              >
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold border-b border-slate-200 dark:border-slate-700">
                     <tr>

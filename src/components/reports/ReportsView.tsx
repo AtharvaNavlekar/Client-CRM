@@ -53,9 +53,9 @@ export const ReportsView: React.FC = () => {
         <div className="w-14 h-14 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 flex items-center justify-center mx-auto mb-4 border border-amber-300 dark:border-amber-800">
           <Lock className="w-7 h-7" aria-hidden="true" />
         </div>
-        <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 mb-2">
+        <h1 className="text-lg font-bold text-[#18211F] dark:text-[#F1F5F3] mb-2 font-heading">
           Executive Reports Restricted
-        </h2>
+        </h1>
         <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mb-4">
           Access to team calling analytics, per-rep conversion rates, and company performance reports
           is reserved for <strong>Team Leads</strong>, <strong>TL Heads</strong>, <strong>IT Admins</strong>, and <strong>Executive</strong> roles.
@@ -85,11 +85,11 @@ export const ReportsView: React.FC = () => {
               <BarChart3 className="w-4 h-4 text-teal-300" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Sales & Telecalling Analytics Dashboard
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Real-time conversion metrics computed from stored leads, calls, and WhatsApp interactions
+              <h1 className="text-lg sm:text-xl font-bold text-[#18211F] dark:text-[#F1F5F3] font-heading">
+                Sales &amp; Telecalling Analytics
+              </h1>
+              <p className="text-xs text-[#52605C] dark:text-[#AFBBB7]">
+                Conversion metrics computed from stored leads, call logs, and messaging records
               </p>
             </div>
           </div>
@@ -171,65 +171,85 @@ export const ReportsView: React.FC = () => {
           </div>
 
           <div className="h-56 sm:h-64 w-full min-w-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={stats.callsPerRep} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
-                <XAxis dataKey="repName" tick={{ fontSize: 11 }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#1E293B',
-                    borderRadius: '12px',
-                    color: '#fff',
-                    border: 'none',
-                    fontSize: '12px'
-                  }}
-                />
-                <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
-                <Bar dataKey="totalCalls" name="Total Calls" fill="#1E293B" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="convertedCalls" name="Converted Deals" fill="#00695C" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            {!stats.callsPerRep || stats.callsPerRep.length === 0 || stats.callsPerRep.every((r) => (r.totalCalls || 0) === 0 && (r.convertedCalls || 0) === 0) ? (
+              <div className="h-full flex flex-col items-center justify-center text-center px-4 rounded-xl bg-[#F7F9F8] dark:bg-[#101513] border border-dashed border-[#D8E0DD] dark:border-[#34403C]">
+                <BarChart3 className="w-6 h-6 text-[#52605C] dark:text-[#AFBBB7] mb-2" aria-hidden="true" />
+                <p className="text-xs font-semibold text-[#18211F] dark:text-[#F1F5F3]">No rep call activity recorded yet</p>
+                <p className="text-[11px] text-[#52605C] dark:text-[#AFBBB7] mt-1 max-w-xs">
+                  Log outbound calls from Leads or Telecalling Console to compare rep activity and conversions.
+                </p>
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={stats.callsPerRep} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
+                  <XAxis dataKey="repName" tick={{ fontSize: 11 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#1E293B',
+                      borderRadius: '12px',
+                      color: '#fff',
+                      border: 'none',
+                      fontSize: '12px'
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
+                  <Bar dataKey="totalCalls" name="Total Calls" fill="#1E293B" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="convertedCalls" name="Converted Deals" fill="#00695C" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
 
         {/* Chart 2: Line Chart of Leads by Stage Over Time */}
-        <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col min-w-0">
+        <div className="bg-white dark:bg-[#171D1B] p-4 sm:p-5 rounded-2xl border border-[#D8E0DD] dark:border-[#34403C] shadow-xs flex flex-col min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div className="min-w-0">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              <h2 className="text-sm font-bold text-[#18211F] dark:text-[#F1F5F3]">
                 Pipeline Growth Over Time (Last 7 Days)
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              </h2>
+              <p className="text-[11px] text-[#52605C] dark:text-[#AFBBB7]">
                 Daily volume of new leads entering stages
               </p>
             </div>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#F1F5F3] dark:bg-[#202825] text-[#52605C] dark:text-[#AFBBB7] whitespace-nowrap shrink-0">
               Daily Trend
             </span>
           </div>
 
           <div className="h-56 sm:h-64 w-full min-w-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={stats.leadsOverTime} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
-                <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#1E293B',
-                    borderRadius: '12px',
-                    color: '#fff',
-                    border: 'none',
-                    fontSize: '12px'
-                  }}
-                />
-                <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
-                <Line type="monotone" dataKey="Total" stroke="#1E293B" strokeWidth={2.5} dot={{ r: 3 }} />
-                <Line type="monotone" dataKey="Won" stroke="#00695C" strokeWidth={2} dot={{ r: 3 }} />
-                <Line type="monotone" dataKey="Contacted" stroke="#6366f1" strokeWidth={2} dot={{ r: 3 }} />
-              </LineChart>
-            </ResponsiveContainer>
+            {!stats.leadsOverTime || stats.leadsOverTime.length === 0 || stats.leadsOverTime.every((d) => (d.Total || 0) === 0 && (d.Won || 0) === 0 && (d.Contacted || 0) === 0) ? (
+              <div className="h-full flex flex-col items-center justify-center text-center px-4 rounded-xl bg-[#F7F9F8] dark:bg-[#101513] border border-dashed border-[#D8E0DD] dark:border-[#34403C]">
+                <TrendingUp className="w-6 h-6 text-[#52605C] dark:text-[#AFBBB7] mb-2" aria-hidden="true" />
+                <p className="text-xs font-semibold text-[#18211F] dark:text-[#F1F5F3]">No new leads created in the last 7 days</p>
+                <p className="text-[11px] text-[#52605C] dark:text-[#AFBBB7] mt-1 max-w-xs">
+                  Add or import leads to populate the 7-day stage inflow trendline.
+                </p>
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={stats.leadsOverTime} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
+                  <XAxis dataKey="date" tick={{ fontSize: 11 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#1E293B',
+                      borderRadius: '12px',
+                      color: '#fff',
+                      border: 'none',
+                      fontSize: '12px'
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
+                  <Line type="monotone" dataKey="Total" stroke="#1E293B" strokeWidth={2.5} dot={{ r: 3 }} />
+                  <Line type="monotone" dataKey="Won" stroke="#00695C" strokeWidth={2} dot={{ r: 3 }} />
+                  <Line type="monotone" dataKey="Contacted" stroke="#6366f1" strokeWidth={2} dot={{ r: 3 }} />
+                </LineChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
       </div>
@@ -297,7 +317,12 @@ export const ReportsView: React.FC = () => {
             </span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Sales rep leaderboard table"
+            className="overflow-x-auto"
+          >
             <table className="w-full min-w-[680px] text-left text-xs border-collapse tabular-nums">
               <thead>
                 <tr className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 font-semibold border-b border-slate-200 dark:border-slate-800">

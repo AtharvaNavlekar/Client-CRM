@@ -3,7 +3,7 @@ import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { BottomNavBar } from './components/layout/BottomNavBar';
-import { LeadsListView } from './components/leads/LeadsListView';
+import { LeadsListView, type LeadSpecialFilterPreset } from './components/leads/LeadsListView';
 import { LoginModal } from './components/auth/LoginModal';
 import { LoadingState } from './components/ui/LoadingState';
 import { AlertCircle, X, ShieldAlert, Compass } from 'lucide-react';
@@ -211,11 +211,13 @@ const AppContent: React.FC<{ key?: string }> = () => {
   const [dataError, setDataError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastSuccessfulRefreshAt, setLastSuccessfulRefreshAt] = useState<string | null>(null);
 
   // Global Search & Lead Filter state (debounced for smooth rendering)
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState<string>('');
   const [leadStageFilter, setLeadStageFilter] = useState<string | undefined>(undefined);
+  const [leadSpecialFilter, setLeadSpecialFilter] = useState<LeadSpecialFilterPreset>('all');
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -289,6 +291,7 @@ const AppContent: React.FC<{ key?: string }> = () => {
         ).length;
         setOpenTicketsCount(activeTickets);
       }
+      setLastSuccessfulRefreshAt(new Date().toISOString());
     } catch (err: any) {
       console.error('Failed to load CRM data:', err);
       setDataError(err?.message || 'Unable to load workspace records. Please try again.');
@@ -399,10 +402,17 @@ const AppContent: React.FC<{ key?: string }> = () => {
     setSelectedLeadForDetail(lead);
   };
 
-  // Count callbacks due from real data
-  const callbacksDueCount = leads.filter(
-    (l) => l.callbackReminder || l.stage === 'Follow-up'
-  ).length;
+  // Count genuinely scheduled active callbacks due (overdue or due today) from real timestamps
+  const callbacksDueCount = leads.filter((l) => {
+    const lowerStage = (l.stage || '').trim().toLowerCase();
+    if (lowerStage === 'won' || lowerStage === 'lost') return false;
+    if (!l.callbackReminder) return false;
+    const ms = Date.parse(l.callbackReminder);
+    if (!Number.isFinite(ms)) return false;
+    const endOfToday = new Date();
+    endOfToday.setHours(23, 59, 59, 999);
+    return ms <= endOfToday.getTime();
+  }).length;
 
   if (isLoading) {
     return (
@@ -447,10 +457,15 @@ const AppContent: React.FC<{ key?: string }> = () => {
   }
 
   const hasAccessToCurrentView = canAccessView(currentView, securityContext, can);
+  const isInternalSplitPaneView =
+    Boolean(selectedLeadForDetail) ||
+    (!isNotFoundRoute &&
+      hasAccessToCurrentView &&
+      (currentView === 'leads' || currentView === 'whatsapp' || currentView === 'activity'));
 
   return (
     <div
-      className="flex h-[100dvh] w-full overflow-hidden bg-[#F8FAF9] dark:bg-[#111514] font-body text-[#0F172A] dark:text-[#F1F5F9] antialiased selection:bg-[#00695C] selection:text-white relative"
+      className="flex h-[100dvh] w-full overflow-hidden bg-[#F7F9F8] dark:bg-[#101513] font-body text-[#18211F] dark:text-[#F1F5F3] antialiased selection:bg-[#00695C] selection:text-white relative"
     >
       {/* WCAG 2.4.1 Skip Navigation Link */}
       <a href="#main-content" className="skip-to-main">
@@ -503,9 +518,10 @@ const AppContent: React.FC<{ key?: string }> = () => {
             }}
             onRefreshData={handleRefreshAll}
             isRefreshing={isRefreshing}
+            hideRefreshButton={currentView === 'dashboard'}
+            canQuickCall={leads.length > 0}
           />
 
-          <AccountSecurity key={currentUser.id} />
           <ImpersonationBanner />
 
           {actionError && (
@@ -529,11 +545,13 @@ const AppContent: React.FC<{ key?: string }> = () => {
             </div>
           )}
 
-          {/* View Router */}
+          {/* View Router: single unified scroll container for document views (UX-005), split-pane lock only where child panes scroll */}
           <main
             id="main-content"
             tabIndex={-1}
-            className="flex-1 min-h-0 overflow-hidden relative flex flex-col focus:outline-none"
+            className={`flex-1 min-h-0 relative flex flex-col focus:outline-none ${
+              isInternalSplitPaneView ? 'overflow-hidden' : 'overflow-y-auto'
+            }`}
           >
             {selectedLeadForDetail ? (
               <Suspense
@@ -616,6 +634,8 @@ const AppContent: React.FC<{ key?: string }> = () => {
                     users={users}
                     pipelineStages={pipelineStages}
                     initialStageFilter={leadStageFilter}
+                    initialSpecialFilter={leadSpecialFilter}
+                    onClearSpecialFilter={() => setLeadSpecialFilter('all')}
                     externalSearchQuery={debouncedSearchQuery}
                     isLoading={isLoadingData}
                     isRefreshing={isRefreshing}
@@ -631,31 +651,46 @@ const AppContent: React.FC<{ key?: string }> = () => {
                   />
                 )}
 
-                {/* SCREEN 2: Dashboard */}
+                {/* SCREEN 2: Enterprise Operations Dashboard (UX-005: direct child of scrolling #main-content) */}
                 {currentView === 'dashboard' && (
-                  <DashboardView
-                    leads={leads}
-                    calls={calls}
-                    messages={messages}
-                    isLoading={isLoadingData}
-                    isRefreshing={isRefreshing}
-                    error={dataError}
-                    onRefresh={handleRefreshAll}
-                    onNavigateToLeadsFilter={(filterName) => {
-                      setLeadStageFilter(filterName === 'All' ? 'all' : filterName);
-                      navigateToView('leads');
-                    }}
-                    onNavigateToStage={(stage) => {
-                      setLeadStageFilter(stage);
-                      navigateToView('leads');
-                    }}
-                    onNavigateToCalls={() => navigateToView('calls')}
-                    onNavigateToMessages={() => navigateToView('whatsapp')}
-                    onNavigateToCompliance={() => navigateToView('compliance')}
-                    onOpenAddLead={() => setIsAddLeadOpen(true)}
-                    onSelectLead={handleSelectLeadForDetail}
-                    onStartCall={handleStartCall}
-                  />
+                  <div className="w-full shrink-0">
+                    <DashboardView
+                      leads={leads}
+                      calls={calls}
+                      messages={messages}
+                      pipelineStages={pipelineStages}
+                      isLoading={isLoadingData}
+                      isRefreshing={isRefreshing}
+                      error={dataError}
+                      lastSuccessfulRefreshAt={lastSuccessfulRefreshAt}
+                      onRefresh={handleRefreshAll}
+                      onNavigateToLeadsFilter={(filterName) => {
+                        setLeadSpecialFilter('all');
+                        setLeadStageFilter(filterName === 'All' ? 'all' : filterName);
+                        navigateToView('leads');
+                      }}
+                      onNavigateToLeadsPreset={(preset) => {
+                        setLeadStageFilter('all');
+                        setLeadSpecialFilter(preset);
+                        navigateToView('leads');
+                      }}
+                      onNavigateToStage={(stage) => {
+                        setLeadSpecialFilter('all');
+                        setLeadStageFilter(stage);
+                        navigateToView('leads');
+                      }}
+                      onNavigateToCalls={() => navigateToView('calls')}
+                      onNavigateToMessages={() => navigateToView('whatsapp')}
+                      onNavigateToCompliance={() => navigateToView('compliance')}
+                      onNavigateToSupport={() => navigateToView('support')}
+                      onNavigateToReports={() => navigateToView('reports')}
+                      onNavigateToLoanProducts={() => navigateToView('loan-products')}
+                      onNavigateToSettings={() => navigateToView('settings')}
+                      onNavigateToActivity={() => navigateToView('activity')}
+                      onSelectLead={handleSelectLeadForDetail}
+                      onStartCall={handleStartCall}
+                    />
+                  </div>
                 )}
 
                 {/* SCREEN 3: Leaderboard (Live Data) */}
@@ -691,7 +726,7 @@ const AppContent: React.FC<{ key?: string }> = () => {
 
                 {/* Supplementary CRM Views */}
                 {currentView === 'pipeline' && (
-                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                  <div className="p-3 sm:p-4 lg:p-6 w-full shrink-0">
                     <KanbanBoard
                       leads={leads}
                       users={users}
@@ -720,7 +755,7 @@ const AppContent: React.FC<{ key?: string }> = () => {
                 )}
 
                 {currentView === 'calls' && (
-                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                  <div className="p-3 sm:p-4 lg:p-6 w-full shrink-0">
                     <CallsView
                       calls={calls}
                       leads={leads}
@@ -745,7 +780,7 @@ const AppContent: React.FC<{ key?: string }> = () => {
                 )}
 
                 {currentView === 'support' && (
-                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                  <div className="p-3 sm:p-4 lg:p-6 w-full shrink-0">
                     <SupportView
                       leads={leads}
                       users={users}
@@ -755,7 +790,7 @@ const AppContent: React.FC<{ key?: string }> = () => {
                 )}
 
                 {currentView === 'compliance' && (
-                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                  <div className="p-3 sm:p-4 lg:p-6 w-full shrink-0">
                     <TrustComplianceView
                       leads={leads}
                       calls={calls}
@@ -771,25 +806,25 @@ const AppContent: React.FC<{ key?: string }> = () => {
                 )}
 
                 {currentView === 'settings' && (
-                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                  <div className="p-3 sm:p-4 lg:p-6 w-full shrink-0">
                     <SettingsView onDataReset={handleRefreshAll} onSettingsUpdated={loadSettings} />
                   </div>
                 )}
 
                 {currentView === 'reports' && (
-                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                  <div className="p-3 sm:p-4 lg:p-6 w-full shrink-0">
                     <ReportsView />
                   </div>
                 )}
 
                 {currentView === 'loan-products' && (
-                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                  <div className="p-3 sm:p-4 lg:p-6 w-full shrink-0">
                     <LoanProductsView />
                   </div>
                 )}
 
                 {currentView === 'platform' && (
-                  <div className="p-3 sm:p-4 lg:p-6 flex-1 min-h-0 overflow-y-auto">
+                  <div className="p-3 sm:p-4 lg:p-6 w-full shrink-0">
                     <PlatformDashboardView />
                   </div>
                 )}

@@ -19,6 +19,7 @@ import {
 } from '../types';
 
 import { sessionSnapshot, replaceBrowserSession, applyRefreshedSession, withSessionCookieLock } from './browserSession';
+import type { DashboardPeriodId, DashboardSummaryResponse } from '../utils/dashboardMetrics';
 
 export function getStoredToken(): string | null {
   return sessionSnapshot().token;
@@ -531,6 +532,23 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updates)
     });
+    return res.json();
+  },
+
+  // Dashboard Summary (DP-UX-015: server-authorized, period-consistent)
+  async getDashboardSummary(params?: {
+    period?: DashboardPeriodId;
+    startDate?: string;
+    endDate?: string;
+  }): Promise<DashboardSummaryResponse> {
+    const query = new URLSearchParams();
+    if (params?.period) query.set('period', params.period);
+    if (params?.period === 'custom' && params.startDate && params.endDate) {
+      query.set('startDate', params.startDate);
+      query.set('endDate', params.endDate);
+    }
+    const qs = query.toString();
+    const res = await authFetch(`/api/dashboard/summary${qs ? `?${qs}` : ''}`);
     return res.json();
   },
 

@@ -100,7 +100,7 @@ async function signOut(page: Page) {
   const menuBtn = page.getByRole('button', { name: 'User account and role menu' });
   await menuBtn.waitFor({ state: 'visible', timeout: 10000 });
   await menuBtn.click();
-  const signOutBtn = page.getByRole('button', { name: 'Sign Out', exact: true });
+  const signOutBtn = page.getByRole('menuitem', { name: 'Sign Out', exact: true });
   await signOutBtn.waitFor({ state: 'visible', timeout: 5000 });
   await signOutBtn.click();
   await page.locator('#login-email-input').waitFor({ state: 'visible', timeout: 10000 });
@@ -221,7 +221,13 @@ async function main() {
       assert.equal(await page.getByRole('menuitem', { name: 'Import Leads CSV' }).count(), 0, 'Telecaller must not see Import Leads CSV');
       await page.locator('#btn-more-actions').click();
 
-      await page.locator('#sidebar-nav-reports').click();
+      // UX-DASH-003: Restricted routes must be hidden from telecaller sidebar navigation
+      assert.equal(await page.locator('#sidebar-nav-reports').count(), 0, 'Telecaller must not see Reports in sidebar');
+      assert.equal(await page.locator('#sidebar-nav-activity').count(), 0, 'Telecaller must not see Activity Log in sidebar');
+      assert.equal(await page.locator('#sidebar-nav-settings').count(), 0, 'Telecaller must not see Settings in sidebar');
+
+      // Direct deep-link to /reports still enforces Reports RBAC without legacy role-switch demo buttons
+      await page.goto(`${BASE_URL}/reports`, { waitUntil: 'domcontentloaded' });
       await page.getByRole('heading', { name: 'Executive Reports Restricted' }).waitFor({ state: 'visible' });
       assert.equal(await page.getByRole('button', { name: 'Switch to Owner' }).count(), 0, 'Demo role-switch button must not exist');
       assert.equal(await page.getByRole('button', { name: 'Switch to Team Lead' }).count(), 0, 'Demo role-switch button must not exist');
@@ -423,10 +429,31 @@ async function main() {
       { nav: 'settings', path: '/settings' },
     ];
 
+    // Sign in as owner so all 13 authorized tenant routes (including Activity Log and Settings) render full views
+    await signOut(page);
+    await loginAs(page, 'rahul@telecrm.in');
+    const ownerMfaHeading = page.getByRole('heading', { name: 'Authenticator setup required' });
+    await Promise.race([
+      ownerMfaHeading.waitFor({ state: 'visible', timeout: 10000 }),
+      page.locator('#app-sidebar').waitFor({ state: 'visible', timeout: 10000 }),
+    ]);
+    if (await ownerMfaHeading.isVisible()) {
+      await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+      await page.locator('#login-email-input').waitFor({ state: 'visible' });
+      await loginAs(page, 'priya@telecrm.in');
+      await page.locator('#app-sidebar').waitFor({ state: 'visible' });
+    }
+    await waitForRouteReady(page);
+
     await check('C1. Scan all 13 authenticated tenant routes with axe-core in Light Mode (1280x900)', async () => {
       await setTheme(page, 'light');
       for (const r of routesToAudit) {
-        await page.locator(`#sidebar-nav-${r.nav}`).click();
+        const navBtn = page.locator(`#sidebar-nav-${r.nav}`);
+        if (await navBtn.count() > 0) {
+          await navBtn.click();
+        } else {
+          await page.goto(`${BASE_URL}${r.path}`, { waitUntil: 'domcontentloaded' });
+        }
         await waitForRouteReady(page);
         const scan = await runAxeScan(page, r.path, 'light', '1280x900');
         recordAxeScan(scan);
@@ -436,7 +463,12 @@ async function main() {
     await check('C2. Scan all 13 authenticated tenant routes with axe-core in Dark Mode (1280x900)', async () => {
       await setTheme(page, 'dark');
       for (const r of routesToAudit) {
-        await page.locator(`#sidebar-nav-${r.nav}`).click();
+        const navBtn = page.locator(`#sidebar-nav-${r.nav}`);
+        if (await navBtn.count() > 0) {
+          await navBtn.click();
+        } else {
+          await page.goto(`${BASE_URL}${r.path}`, { waitUntil: 'domcontentloaded' });
+        }
         await waitForRouteReady(page);
         const scan = await runAxeScan(page, r.path, 'dark', '1280x900');
         recordAxeScan(scan);

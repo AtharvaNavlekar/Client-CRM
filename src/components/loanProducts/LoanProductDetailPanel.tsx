@@ -461,7 +461,8 @@ export const LoanProductDetailPanel: React.FC<LoanProductDetailPanelProps> = ({
       <div
         role="tablist"
         aria-label="Loan product sections"
-        className="flex items-center gap-1 px-4 border-b border-[#E2E8F0] dark:border-[#334155] overflow-x-auto bg-[#F8FAF9] dark:bg-[#111514]"
+        tabIndex={0}
+        className="flex items-center gap-1 px-4 border-b border-[#E2E8F0] dark:border-[#334155] overflow-x-auto bg-[#F8FAF9] dark:bg-[#111514] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
       >
         {tabs.map((tab) => {
           const Icon = tab.icon;
@@ -828,7 +829,12 @@ export const LoanProductDetailPanel: React.FC<LoanProductDetailPanelProps> = ({
                 ))}
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Eligibility rules table"
+                className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+              >
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-[#E2E8F0] dark:border-[#334155] text-[#64748B] dark:text-[#94A3B8]">
@@ -1074,7 +1080,12 @@ export const LoanProductDetailPanel: React.FC<LoanProductDetailPanelProps> = ({
                 ))}
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Required document checklist table"
+                className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+              >
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-[#E2E8F0] dark:border-[#334155] text-[#64748B] dark:text-[#94A3B8]">
@@ -1350,7 +1361,12 @@ export const LoanProductDetailPanel: React.FC<LoanProductDetailPanelProps> = ({
                 ))}
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Loan workflow stages table"
+                className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+              >
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-[#E2E8F0] dark:border-[#334155] text-[#64748B] dark:text-[#94A3B8]">
@@ -1431,7 +1447,12 @@ export const LoanProductDetailPanel: React.FC<LoanProductDetailPanelProps> = ({
             ) : revisions.length === 0 ? (
               <p className="text-xs text-[#64748B] py-4">No revisions found.</p>
             ) : (
-              <div className="overflow-x-auto">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="Policy revision history table"
+                className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+              >
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-[#E2E8F0] dark:border-[#334155] text-[#64748B] dark:text-[#94A3B8]">

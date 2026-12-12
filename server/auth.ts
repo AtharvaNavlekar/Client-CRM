@@ -116,7 +116,7 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
   // Public health, login and refresh handlers are registered before this middleware.
   // Never bypass the protected chain based on a request-controlled path.
   const knownPrefixes = [
-    '/api/auth', '/api/leads', '/api/calls', '/api/messages', '/api/tickets',
+    '/api/auth', '/api/dashboard', '/api/leads', '/api/calls', '/api/messages', '/api/tickets',
     '/api/users', '/api/settings', '/api/teams', '/api/reports', '/api/compliance',
     '/api/audit-logs', '/api/audit', '/api/crawler-telemetry', '/api/security',
     '/api/platform', '/api/backups', '/api/reset-data', '/api/jobs',

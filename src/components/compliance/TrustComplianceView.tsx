@@ -54,6 +54,7 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = ({
 
   // Module 1 State: Identity & Calling Numbers (reference configuration; external carrier attestation not connected)
   const [callerIdentity, setCallerIdentity] = useState<CallerIdentityConfig>(DEFAULT_CALLER_IDENTITY);
+  const [logoLoadError, setLogoLoadError] = useState(false);
   const [callReasons, setCallReasons] = useState<CallReasonTag[]>(DEFAULT_CALL_REASONS);
   const [isAddingReason, setIsAddingReason] = useState(false);
   const [newReasonName, setNewReasonName] = useState('');
@@ -391,7 +392,8 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = ({
       <div
         role="tablist"
         aria-label="Trust and Compliance modules"
-        className="flex border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar gap-2"
+        tabIndex={0}
+        className="flex border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] rounded-lg"
       >
         {[
           { id: 'frequency_rules', label: '1. Contact Rules & Quiet Hours', icon: Sliders },
@@ -498,11 +500,24 @@ export const TrustComplianceView: React.FC<TrustComplianceViewProps> = ({
             {/* Logo Preview & Carrier Branding Mock */}
             <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row items-center justify-between gap-4">
               <div className="flex items-center space-x-3">
-                <img
-                  src={callerIdentity.logoUrl}
-                  alt="Caller logo"
-                  className="w-12 h-12 rounded-xl object-cover border border-slate-300 dark:border-slate-600 shadow-xs"
-                />
+                {callerIdentity.logoUrl && !logoLoadError && !callerIdentity.logoUrl.startsWith('/assets/') ? (
+                  <img
+                    src={callerIdentity.logoUrl}
+                    alt={`${callerIdentity.displayName} caller logo`}
+                    onError={() => setLogoLoadError(true)}
+                    className="w-12 h-12 rounded-xl object-cover border border-slate-300 dark:border-slate-600 shadow-xs"
+                  />
+                ) : (
+                  <div
+                    role="img"
+                    aria-label={`${callerIdentity.displayName} brand mark`}
+                    className="w-12 h-12 rounded-xl bg-[#00695C] text-white flex items-center justify-center border border-[#00574B] shadow-xs shrink-0"
+                  >
+                    <svg className="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M22 12h-4l-3 9L9 3l-3 9H2" />
+                    </svg>
+                  </div>
+                )}
                 <div>
                   <div className="text-xs font-bold text-slate-900 dark:text-white">
                     Verified Logo & Caller Card

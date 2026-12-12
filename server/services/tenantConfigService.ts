@@ -380,6 +380,20 @@ export function validateLeadCustomFieldValues(
     }
 
     if (!def) {
+      // Built-in lead priority star rating (0-5) persisted inside lead customFields
+      if (key === 'rating') {
+        const ratingNum = typeof rawValue === 'number' ? rawValue : Number(rawValue);
+        if (
+          (typeof rawValue !== 'number' && (typeof rawValue !== 'string' || !/^[0-5]$/.test(rawValue.trim()))) ||
+          !Number.isInteger(ratingNum) ||
+          ratingNum < 0 ||
+          ratingNum > 5
+        ) {
+          throw new AppError('VALIDATION_ERROR', 400, 'Lead rating must be an integer between 0 and 5.');
+        }
+        merged.set(key, ratingNum);
+        continue;
+      }
       // Preserve/accept historical keys only if already present on the record; reject unknown arbitrary keys
       if (Object.prototype.hasOwnProperty.call(existingValues, key)) {
         merged.set(key, rawValue);

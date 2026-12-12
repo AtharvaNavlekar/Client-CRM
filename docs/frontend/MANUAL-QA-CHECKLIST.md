@@ -2,7 +2,7 @@
 
 - **Requirement ID:** `UX-REQ-034`
 - **Target Standard:** WCAG 2.2 Level AA (Light & Dark Themes)
-- **Status:** `PENDING HUMAN EXECUTION` — Automated `axe-core` checks (`31` scans, `36` unique passing rules, `837` pass instances, `0` violations, `24` incomplete items needing human review) are complete, but **manual assistive technology verification has NOT been executed yet**.
+- **Status:** `PENDING HUMAN EXECUTION` — Automated `axe-core` checks (`31` scans, `36` unique passing rules, `835` pass instances, `0` violations, `24` incomplete items needing human review) are complete after `DP-UX-015`, but **manual assistive technology verification has NOT been executed yet**.
 - **Governance Rule:** Do **not** mark any test case `PASS` without genuine human execution on the listed screen reader, OS, browser, or viewport. Every row must record actual observations, evidence reference (screenshot/video/transcript ID), and reviewer name/date.
 
 ---
@@ -76,7 +76,7 @@
 | **Test Case ID** | `MQA-KB-01` |
 | **Relevant WCAG Criterion** | 2.1.1 Keyboard, 2.1.2 No Keyboard Trap, 2.4.3 Focus Order, 2.5.7 Dragging Movements |
 | **Preconditions** | Desktop browser (`1280x900`); mouse/trackpad disconnected or untouched; signed in as Team Lead. |
-| **Execution Steps** | 1. Tab to Skip link -> press `Enter`. 2. Press `/` -> type search text -> clear search. 3. Tab to Add Lead -> open modal -> create synthetic lead via keyboard. 4. Navigate to `/pipeline` -> focus Kanban stage dropdown -> press `Enter`, `ArrowDown`, `Enter`. 5. Navigate to `/settings` -> move across tabs and form inputs. 6. Open `#btn-user-role-dropdown` -> activate `Sign Out`. |
+| **Execution Steps** | 1. Tab to Skip link -> press `Enter`. 2. Press `/` -> verify `#topbar-search-input` focuses -> open User Account Menu (`#btn-user-account-menu`) -> disable `"/" Lead search shortcut` (`#btn-toggle-slash-shortcut`, WCAG 2.1.4) -> verify `/` no longer steals focus -> re-enable. 3. Toggle compact sidebar (`#btn-toggle-sidebar-compact`) and verify accessible tooltips/labels. 4. Tab to Add Lead -> open modal -> create synthetic lead via keyboard. 5. Navigate to `/pipeline` -> focus Kanban stage dropdown -> press `Enter`, `ArrowDown`, `Enter`. 6. Navigate to `/settings` -> move across all 6 tabs (including `Account Security`). 7. Open `#btn-user-account-menu` -> activate `Sign Out`. |
 | **Expected Result** | Entire CRM workflow completes using only `Tab`, `Shift+Tab`, `Enter`, `Space`, `Arrow` keys, `/`, and `Escape`; tab order follows visual reading order; zero unintended keyboard traps. |
 | **Actual Result** | *(Pending human execution)* |
 | **Pass/Fail** | `[ ] PASS  [ ] FAIL  [ ] BLOCKED` |
@@ -204,7 +204,7 @@
 | **Test Case ID** | `MQA-DATA-01` |
 | **Relevant WCAG Criterion** | 1.1.1 Non-text Content, 1.3.1 Info & Relationships, 1.4.1 Use of Color, 1.4.3 Contrast (Minimum) |
 | **Preconditions** | Signed in as TL Head or Owner; NVDA or VoiceOver active; test Light and Dark themes. |
-| **Execution Steps** | 1. On `/leads`, inspect table headers (`<th scope>` / sortable `<button>` + `aria-sort`), row selection checkboxes, and pagination buttons (`Previous page`, `Page N`, `Next page`). 2. On `/reports`, inspect Recharts visualizations and surrounding KPI summaries/tables with screen reader and in grayscale/color-blind simulation. 3. On `/loan-products` and `/activity`, verify numeric columns, status badges, and CSV export notices do not rely on color alone. |
+| **Execution Steps** | 1. On `/dashboard`, verify Pipeline Intelligence `Bars / Table` switcher + `sr-only` semantic stage table, Activity Trend `Chart / Table` toggle, Callback Schedule tabs, and Team Performance table with screen reader and in grayscale/high-contrast (`forced-colors`) mode. 2. On `/leads`, inspect table headers (`<th scope>` / sortable `<button>` + `aria-sort`), row selection checkboxes, and pagination buttons (`Previous page`, `Page N`, `Next page`). 3. On `/reports`, inspect Recharts visualizations and surrounding KPI summaries/tables without relying solely on hover tooltips or color. 4. On `/loan-products` and `/activity`, verify numeric columns, status badges, and CSV export notices do not rely on color alone. |
 | **Expected Result** | Table headers, sort direction, and pagination controls are announced accurately; `/reports` metrics are understandable via text summaries/labels without relying solely on chart hover tooltips or color; all status indicators pair color with text/icon labels. |
 | **Actual Result** | *(Pending human execution)* |
 | **Pass/Fail** | `[ ] PASS  [ ] FAIL  [ ] BLOCKED` |

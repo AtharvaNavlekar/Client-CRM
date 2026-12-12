@@ -49,16 +49,40 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
   const [customFieldValues, setCustomFieldValues] = useState<Record<string, any>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; phone?: string }>({});
+  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
+
+  const isDirty = Boolean(
+    name.trim() ||
+      (phone.trim() && phone.trim() !== '+91') ||
+      email.trim() ||
+      notes.trim() ||
+      Object.keys(customFieldValues).length > 0
+  );
+
+  const requestClose = () => {
+    if (isSubmitting) return;
+    if (isDirty && !showDiscardConfirm) {
+      setShowDiscardConfirm(true);
+      return;
+    }
+    setShowDiscardConfirm(false);
+    setFieldErrors({});
+    setError('');
+    onClose();
+  };
 
   useEffect(() => {
     if (isOpen) {
       setAssignedRepId(currentUser?.id || users[0]?.id || '');
       setStage(pipelineStages[0]?.id || 'New');
       setError('');
+      setFieldErrors({});
+      setShowDiscardConfirm(false);
     }
   }, [isOpen, currentUser?.id, users, pipelineStages]);
 
-  const modalRef = useModalFocusTrap(isOpen, onClose, '#input-lead-name');
+  const modalRef = useModalFocusTrap(isOpen, requestClose, '#input-lead-name');
 
   if (!isOpen) return null;
 
@@ -78,14 +102,19 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const nextFieldErrors: { name?: string; phone?: string } = {};
     if (!name.trim()) {
-      setError('Lead name is required');
-      return;
+      nextFieldErrors.name = 'Full name is required.';
     }
     if (!phone.trim() || phone.trim() === '+91') {
-      setError('Valid phone number is required');
+      nextFieldErrors.phone = 'Valid mobile number is required.';
+    }
+    if (nextFieldErrors.name || nextFieldErrors.phone) {
+      setFieldErrors(nextFieldErrors);
+      setError(nextFieldErrors.name || nextFieldErrors.phone || 'Please complete required fields.');
       return;
     }
+    setFieldErrors({});
 
     for (const field of customFields) {
       const val = customFieldValues[field.id];
@@ -121,6 +150,7 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
       setEmail('');
       setNotes('');
       setCustomFieldValues({});
+      setShowDiscardConfirm(false);
       onClose();
     } catch (err: any) {
       setError(err.message || 'Failed to create lead');
@@ -130,41 +160,75 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) requestClose();
+      }}
+    >
       <div
         id="modal-add-lead"
         ref={modalRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-add-lead-title"
-        className="bg-white dark:bg-slate-900 w-full max-w-lg max-h-[90dvh] flex flex-col rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden outline-none"
+        className="bg-white dark:bg-[#171D1B] w-full max-w-lg max-h-[90dvh] flex flex-col rounded-2xl shadow-2xl border border-[#D8E0DD] dark:border-[#34403C] overflow-hidden outline-none"
         tabIndex={-1}
       >
         {/* Modal Header */}
         <div className="px-4 sm:px-6 py-4 bg-[#1E293B] text-white flex items-center justify-between shrink-0">
           <div className="flex items-center space-x-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-[#00695C] flex items-center justify-center text-white shrink-0">
-              <UserPlus className="w-4 h-4" />
+              <UserPlus className="w-4 h-4" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h2 id="modal-add-lead-title" className="text-base font-bold truncate">Add New Sales Lead</h2>
-              <p className="text-xs text-slate-300 truncate">Enter customer details for telecalling &amp; WhatsApp outreach</p>
+              <h2 id="modal-add-lead-title" className="text-base font-bold truncate font-heading">Add New Sales Lead</h2>
+              <p className="text-xs text-slate-300 truncate">Enter customer details for telecalling &amp; messaging outreach</p>
             </div>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             aria-label="Close add lead dialog"
             className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white transition-colors shrink-0"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Modal Form */}
-        <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1">
+        {/* Inline Unsaved Changes Guard (no window.confirm) */}
+        {showDiscardConfirm && (
+          <div
+            role="alert"
+            className="px-4 sm:px-6 py-3 bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100"
+          >
+            <span className="font-medium">Discard unsaved lead details? Press Escape again or confirm below.</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowDiscardConfirm(false)}
+                className="min-h-[36px] px-3 py-1 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-[#171D1B] text-amber-900 dark:text-amber-200 font-semibold"
+              >
+                Keep editing
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDiscardConfirm(false);
+                  onClose();
+                }}
+                className="min-h-[36px] px-3 py-1 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold"
+              >
+                Discard &amp; close
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Modal Form (noValidate prevents native popup blocking Escape key) */}
+        <form onSubmit={handleSubmit} noValidate className="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1">
           {error && (
-            <div role="alert" aria-live="assertive" className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 font-medium">
+            <div id="add-lead-error" role="alert" aria-live="assertive" className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 font-medium">
               {error}
             </div>
           )}
@@ -172,40 +236,60 @@ export const AddLeadModal: React.FC<AddLeadModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             {/* Lead Name */}
             <div>
-              <label htmlFor="input-lead-name" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              <label htmlFor="input-lead-name" className="block text-xs font-bold text-[#18211F] dark:text-[#F1F5F3] mb-1">
                 Full Name *
               </label>
               <div className="relative">
-                <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <User className="w-4 h-4 text-[#52605C] dark:text-[#AFBBB7] absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
                 <input
                   id="input-lead-name"
                   type="text"
                   required
+                  aria-invalid={Boolean(fieldErrors.name)}
+                  aria-describedby={fieldErrors.name ? 'input-lead-name-error' : undefined}
                   placeholder="e.g. Vikram Malhotra"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="w-full min-h-[44px] sm:min-h-[38px] pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base sm:text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C]"
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (fieldErrors.name) setFieldErrors((prev) => ({ ...prev, name: undefined }));
+                  }}
+                  className="w-full min-h-[44px] sm:min-h-[40px] pl-9 pr-3 py-2 bg-[#F7F9F8] dark:bg-[#101513] border border-[#D8E0DD] dark:border-[#34403C] rounded-xl text-base sm:text-xs text-[#18211F] dark:text-[#F1F5F3] focus:outline-none focus:ring-2 focus:ring-[#00695C]"
                 />
               </div>
+              {fieldErrors.name && (
+                <p id="input-lead-name-error" className="text-[11px] text-rose-700 dark:text-rose-300 mt-1">
+                  {fieldErrors.name}
+                </p>
+              )}
             </div>
 
             {/* Phone Number */}
             <div>
-              <label htmlFor="input-lead-phone" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              <label htmlFor="input-lead-phone" className="block text-xs font-bold text-[#18211F] dark:text-[#F1F5F3] mb-1">
                 Mobile Number *
               </label>
               <div className="relative">
-                <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                <Phone className="w-4 h-4 text-[#52605C] dark:text-[#AFBBB7] absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
                 <input
                   id="input-lead-phone"
                   type="text"
                   required
+                  aria-invalid={Boolean(fieldErrors.phone)}
+                  aria-describedby={fieldErrors.phone ? 'input-lead-phone-error' : undefined}
                   placeholder="+91 98201 12345"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  className="w-full min-h-[44px] sm:min-h-[38px] pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base sm:text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C]"
+                  onChange={(e) => {
+                    setPhone(e.target.value);
+                    if (fieldErrors.phone) setFieldErrors((prev) => ({ ...prev, phone: undefined }));
+                  }}
+                  className="w-full min-h-[44px] sm:min-h-[40px] pl-9 pr-3 py-2 bg-[#F7F9F8] dark:bg-[#101513] border border-[#D8E0DD] dark:border-[#34403C] rounded-xl text-base sm:text-xs font-mono text-[#18211F] dark:text-[#F1F5F3] focus:outline-none focus:ring-2 focus:ring-[#00695C]"
                 />
               </div>
+              {fieldErrors.phone && (
+                <p id="input-lead-phone-error" className="text-[11px] text-rose-700 dark:text-rose-300 mt-1">
+                  {fieldErrors.phone}
+                </p>
+              )}
             </div>
           </div>
 

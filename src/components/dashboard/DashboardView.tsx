@@ -1,994 +1,1820 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  Users,
-  TrendingUp,
-  PhoneCall,
-  MessageSquare,
-  Clock,
-  ArrowRight,
-  ShieldCheck,
   AlertTriangle,
+  ArrowRight,
   Calendar,
   CheckCircle2,
-  Plus,
-  AlertCircle,
-  RefreshCw
+  Clock,
+  Info,
+  Landmark,
+  Layers,
+  Phone,
+  RefreshCw,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  Sliders,
+  Table2,
+  BarChart2,
+  Users,
+  Activity,
+  FileBarChart2,
+  LifeBuoy,
 } from 'lucide-react';
-import { Lead, Call, Message, ContactFrequencyRules } from '../../types';
+import { Call, Lead, Message, PipelineStageConfig } from '../../types';
 import { api } from '../../services/api';
-import { PIPELINE_STAGES } from '../../constants/pipeline';
-import { PageHeader } from '../ui/PageHeader';
-import { StatCard } from '../ui/StatCard';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../ui/Card';
-import { Button } from '../ui/Button';
-import { StatusBadge, Badge } from '../ui/Badge';
-import { SearchInput } from '../ui/SearchInput';
-import { Select } from '../ui/Select';
-import { EmptyState } from '../ui/EmptyState';
+import { useAuth, usePolicy } from '../../context/AuthContext';
+import type { LeadSpecialFilterPreset } from '../leads/LeadsListView';
+import {
+  DASHBOARD_PERIOD_OPTIONS,
+  DashboardActionItem,
+  DashboardPeriodId,
+  DashboardSummaryResponse,
+  MAX_CUSTOM_RANGE_DAYS,
+  MetricComparison,
+  computeDashboardSummary,
+  formatDurationCompact,
+  formatInrCompact,
+  parseCustomDateYmd,
+  resolveDashboardPeriod,
+} from '../../utils/dashboardMetrics';
 
-export type DashboardTimeRange = 'Today' | 'Yesterday' | 'This week' | 'This month' | 'This quarter';
-
-interface DashboardViewProps {
+export interface DashboardViewProps {
   leads: Lead[];
-  calls?: Call[];
-  messages?: Message[];
+  calls: Call[];
+  messages: Message[];
+  pipelineStages?: PipelineStageConfig[];
   isLoading?: boolean;
   isRefreshing?: boolean;
   error?: string | null;
+  lastSuccessfulRefreshAt?: string | null;
   onRefresh?: () => void;
-  onNavigateToLeadsFilter?: (filterName: string) => void;
+  onNavigateToLeadsFilter?: (filter: string) => void;
+  onNavigateToLeadsPreset?: (preset: LeadSpecialFilterPreset) => void;
   onNavigateToStage?: (stage: string) => void;
   onNavigateToCalls?: () => void;
   onNavigateToMessages?: () => void;
   onNavigateToCompliance?: () => void;
-  onOpenAddLead?: () => void;
+  onNavigateToSupport?: () => void;
+  onNavigateToReports?: () => void;
+  onNavigateToLoanProducts?: () => void;
+  onNavigateToSettings?: () => void;
+  onNavigateToActivity?: () => void;
   onSelectLead?: (lead: Lead) => void;
   onStartCall?: (lead: Lead) => void;
 }
 
+const ROLE_DISPLAY: Record<string, { title: string; subtitle: string; badge: string }> = {
+  owner: {
+    title: 'Executive Operations Dashboard',
+    subtitle: 'Company-wide pipeline exposure, follow-up risk, team output, and workflow health.',
+    badge: 'Owner',
+  },
+  cto: {
+    title: 'Systems & Operations Dashboard',
+    subtitle: 'Workspace configuration readiness, compliance enforcement, and pipeline visibility.',
+    badge: 'CTO',
+  },
+  it: {
+    title: 'IT & Workspace Operations Dashboard',
+    subtitle: 'Access governance, workflow configuration, support escalations, and operational queues.',
+    badge: 'IT Admin',
+  },
+  tl_head: {
+    title: 'Cross-Team Operations Dashboard',
+    subtitle: 'Multi-team workload balance, exception queue, and telesales output across managed teams.',
+    badge: 'TL Head',
+  },
+  tl: {
+    title: 'Team Operations Dashboard',
+    subtitle: 'Branch follow-up priorities, active pipeline stages, and representative execution.',
+    badge: 'Team Lead',
+  },
+  telecaller: {
+    title: 'My Sales Workspace',
+    subtitle: 'Your due callbacks, uncontacted leads, personal pipeline, and call output.',
+    badge: 'Telecaller',
+  },
+};
+
+function formatDateTimeShort(iso: string | null | undefined, timezone: string): string {
+  if (!iso) return 'Not scheduled';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return 'Not scheduled';
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: timezone,
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toLocaleString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+}
+
+function formatTimeOnly(iso: string | null | undefined, timezone: string): string {
+  if (!iso) return 'Not yet synced';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return 'Not yet synced';
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: timezone,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toLocaleTimeString('en-IN');
+  }
+}
+
+function ComparisonLabel({ comparison }: { comparison: MetricComparison }) {
+  if (comparison.status === 'comparable' && comparison.percentChange !== null) {
+    const positive = comparison.percentChange > 0;
+    const negative = comparison.percentChange < 0;
+    return (
+      <span
+        className={`text-[11px] font-medium tabular-nums ${
+          positive
+            ? 'text-emerald-700 dark:text-emerald-300'
+            : negative
+            ? 'text-rose-700 dark:text-rose-300'
+            : 'text-[#475569] dark:text-[#94A3B8]'
+        }`}
+      >
+        {comparison.label}
+      </span>
+    );
+  }
+  return (
+    <span className="text-[11px] text-[#475569] dark:text-[#94A3B8]">
+      {comparison.label}
+    </span>
+  );
+}
+
 export const DashboardView: React.FC<DashboardViewProps> = ({
-  leads = [],
-  calls = [],
-  messages = [],
+  leads,
+  calls,
+  messages,
+  pipelineStages = [],
   isLoading = false,
   isRefreshing = false,
   error = null,
+  lastSuccessfulRefreshAt = null,
   onRefresh,
   onNavigateToLeadsFilter,
+  onNavigateToLeadsPreset,
   onNavigateToStage,
   onNavigateToCalls,
   onNavigateToMessages,
   onNavigateToCompliance,
-  onOpenAddLead,
+  onNavigateToSupport,
+  onNavigateToReports,
+  onNavigateToLoanProducts,
+  onNavigateToSettings,
+  onNavigateToActivity,
   onSelectLead,
-  onStartCall
+  onStartCall,
 }) => {
-  // Time Range & Search States
-  const [activityRange, setActivityRange] = useState<DashboardTimeRange>('This month');
-  const [activitySearch] = useState('');
-  const [followUpSearch, setFollowUpSearch] = useState('');
-  const [complianceRules, setComplianceRules] = useState<ContactFrequencyRules | null>(null);
-  const [complianceError, setComplianceError] = useState(false);
+  const { currentUser, users, securityContext } = useAuth();
+  const { can } = usePolicy();
+
+  const [period, setPeriod] = useState<DashboardPeriodId>('this_month');
+  const [customStartDate, setCustomStartDate] = useState<string>(() => {
+    const d = new Date(Date.now() - 13 * 86_400_000);
+    return d.toISOString().slice(0, 10);
+  });
+  const [customEndDate, setCustomEndDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [appliedCustomRange, setAppliedCustomRange] = useState<{ start: string; end: string } | null>(null);
+  const [customRangeError, setCustomRangeError] = useState<string | null>(null);
+
+  const [summary, setSummary] = useState<DashboardSummaryResponse | null>(null);
+  const [isSummaryLoading, setIsSummaryLoading] = useState<boolean>(true);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [lastSummarySyncedAt, setLastSummarySyncedAt] = useState<string | null>(null);
+  const [refreshAnnouncement, setRefreshAnnouncement] = useState<string>('');
+
+  // UI view toggles
+  const [actionFilter, setActionFilter] = useState<'all' | DashboardActionItem['kind']>('all');
+  const [showAllActions, setShowAllActions] = useState<boolean>(false);
+  const [pipelineDisplayMode, setPipelineDisplayMode] = useState<'visual' | 'table'>('visual');
+  const [trendDisplayMode, setTrendDisplayMode] = useState<'visual' | 'table'>('visual');
+  const [scheduleTab, setScheduleTab] = useState<'overdue' | 'due_today' | 'upcoming'>('overdue');
+
+  const fetchDashboardSummary = useCallback(
+    async (
+      targetPeriod: DashboardPeriodId,
+      customRange?: { start: string; end: string } | null,
+      announce = false
+    ) => {
+      setIsSummaryLoading(true);
+      setSummaryError(null);
+      try {
+        const res = await api.getDashboardSummary({
+          period: targetPeriod,
+          ...(targetPeriod === 'custom' && customRange
+            ? { startDate: customRange.start, endDate: customRange.end }
+            : {}),
+        });
+        setSummary(res);
+        setLastSummarySyncedAt(res.generatedAt || new Date().toISOString());
+        if (announce) {
+          setRefreshAnnouncement('Dashboard metrics refreshed.');
+        }
+      } catch (err: any) {
+        setSummaryError(err?.message || 'Unable to load dashboard summary. Please retry.');
+        if (announce) {
+          setRefreshAnnouncement('Dashboard refresh failed.');
+        }
+      } finally {
+        setIsSummaryLoading(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
-    let cancelled = false;
-    api
-      .getComplianceRules()
-      .then((rules) => {
-        if (!cancelled) setComplianceRules(rules);
-      })
-      .catch(() => {
-        if (!cancelled) setComplianceError(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const complianceLeadCounts = useMemo(() => {
-    let capped = 0;
-    let nearCap = 0;
-    let optedOut = 0;
-    leads.forEach((l) => {
-      if (l.fatigueStatus === 'capped') capped += 1;
-      else if (l.fatigueStatus === 'near_cap') nearCap += 1;
-      if (l.preferences?.isOptedOut || l.preferences?.isPaused30Days) optedOut += 1;
-    });
-    return { capped, nearCap, optedOut };
-  }, [leads]);
-
-  // Currency Formatter
-  const formatCurrency = (amount: number) => {
-    if (amount >= 10000000) {
-      return `₹ ${(amount / 10000000).toFixed(2)} Cr`;
+    if (period === 'custom') {
+      if (appliedCustomRange) {
+        void fetchDashboardSummary('custom', appliedCustomRange);
+      }
+      return;
     }
-    if (amount >= 100000) {
-      return `₹ ${(amount / 100000).toFixed(1)} L`;
+    void fetchDashboardSummary(period, null);
+  }, [period, appliedCustomRange, fetchDashboardSummary]);
+
+  // Select the most relevant follow-up tab automatically when summary updates
+  useEffect(() => {
+    if (!summary) return;
+    if (summary.snapshots.followUps.overdueCount > 0) {
+      setScheduleTab('overdue');
+    } else if (summary.snapshots.followUps.dueTodayCount > 0) {
+      setScheduleTab('due_today');
+    } else {
+      setScheduleTab('upcoming');
     }
-    return `₹ ${amount.toLocaleString('en-IN')}`;
+  }, [summary?.generatedAt]);
+
+  const handleApplyCustomRange = (e: React.FormEvent) => {
+    e.preventDefault();
+    setCustomRangeError(null);
+    const parsedStart = parseCustomDateYmd(customStartDate);
+    const parsedEnd = parseCustomDateYmd(customEndDate);
+    if (!parsedStart || !parsedEnd) {
+      setCustomRangeError('Enter valid start and end dates in YYYY-MM-DD format.');
+      return;
+    }
+    const startMs = Date.UTC(parsedStart.year, parsedStart.month - 1, parsedStart.day);
+    const endMs = Date.UTC(parsedEnd.year, parsedEnd.month - 1, parsedEnd.day);
+    if (startMs > endMs) {
+      setCustomRangeError('Start date must be on or before end date.');
+      return;
+    }
+    const span = Math.floor((endMs - startMs) / 86_400_000) + 1;
+    if (span > MAX_CUSTOM_RANGE_DAYS) {
+      setCustomRangeError(`Custom date range cannot exceed ${MAX_CUSTOM_RANGE_DAYS} days.`);
+      return;
+    }
+    setAppliedCustomRange({ start: customStartDate, end: customEndDate });
   };
 
-  // 1. Calculate Real Lead & Pipeline Metrics from real database leads
-  const pipelineMetrics = useMemo(() => {
-    const totalLeads = leads.length;
-    const totalPipelineValue = leads.reduce((acc, l) => acc + (Number(l.value) || 0), 0);
-    const wonLeads = leads.filter((l) => l.stage === 'Won');
-    const wonRevenue = wonLeads.reduce((acc, l) => acc + (Number(l.value) || 0), 0);
-    const activeLeads = leads.filter(
-      (l) => !['Won', 'Lost'].includes(l.stage)
+  const handleConsolidatedRefresh = () => {
+    onRefresh?.();
+    void fetchDashboardSummary(period, period === 'custom' ? appliedCustomRange : null, true);
+  };
+
+  // Fallback local calculation strictly from authorized props while initial API call loads
+  const fallbackSummary = useMemo<DashboardSummaryResponse | null>(() => {
+    if (summary) return null;
+    const resolved = resolveDashboardPeriod(period === 'custom' ? 'this_month' : period, {
+      timezone: 'Asia/Kolkata',
+    });
+    if (!resolved.ok) return null;
+    return computeDashboardSummary({
+      tenantId: securityContext?.tenantId || 'workspace',
+      tenantName: securityContext?.tenantId === 'tenant-zenith' ? 'Zenith EdTech' : 'Apex Realty & Financial Services',
+      timezone: 'Asia/Kolkata',
+      actorRole: String(currentUser?.role || 'telecaller'),
+      actorScope: 'SCOPED',
+      actorUserId: currentUser?.id || '',
+      actorName: currentUser?.name || '',
+      period: resolved.range,
+      leads,
+      calls,
+      messages,
+      tickets: [],
+      users,
+      teamsCount: 0,
+      pipelineStages,
+      customFieldsCount: 0,
+      complianceRules: null,
+      loanProductsCounts: null,
+      recentAuditEventsCount: null,
+    });
+  }, [summary, period, securityContext, currentUser, leads, calls, messages, users, pipelineStages]);
+
+  const data = summary || fallbackSummary;
+  const effectiveRole = (data?.workspace.actorRole || currentUser?.role || 'telecaller').toLowerCase();
+  const roleMeta = ROLE_DISPLAY[effectiveRole] || ROLE_DISPLAY.telecaller;
+  const isTelecaller = effectiveRole === 'telecaller';
+  const isTechOrAdmin = effectiveRole === 'cto' || effectiveRole === 'it';
+  const isAdmin = effectiveRole === 'owner' || effectiveRole === 'cto' || effectiveRole === 'it';
+  const isManagerOrExec = effectiveRole === 'owner' || effectiveRole === 'tl_head' || effectiveRole === 'tl' || effectiveRole === 'cto' || effectiveRole === 'it';
+  const canCall = can('calls:create') || can('EDIT');
+
+  const leadLookup = useMemo(() => {
+    const map = new Map<string, Lead>();
+    for (const l of leads) map.set(l.id, l);
+    return map;
+  }, [leads]);
+
+  const openLeadById = (leadId: string) => {
+    const match = leadLookup.get(leadId);
+    if (match && onSelectLead) {
+      onSelectLead(match);
+    } else {
+      onNavigateToLeadsFilter?.('All');
+    }
+  };
+
+  const callLeadById = (leadId: string) => {
+    const match = leadLookup.get(leadId);
+    if (match && onStartCall) {
+      onStartCall(match);
+    } else {
+      onNavigateToCalls?.();
+    }
+  };
+
+  const handleActionItemClick = (item: DashboardActionItem) => {
+    if (item.drilldownTarget === 'lead') {
+      openLeadById(item.recordId);
+    } else if (item.drilldownTarget === 'ticket') {
+      onNavigateToSupport?.();
+    } else if (item.drilldownTarget === 'compliance') {
+      onNavigateToCompliance?.();
+    } else if (item.drilldownFilter) {
+      onNavigateToLeadsFilter?.(item.drilldownFilter);
+    }
+  };
+
+  const effectiveLastSynced = lastSummarySyncedAt || lastSuccessfulRefreshAt;
+  const combinedRefreshing = isRefreshing || isSummaryLoading;
+  const combinedError = summaryError || error;
+
+  if (!data && (isLoading || isSummaryLoading)) {
+    return (
+      <div className="p-4 sm:p-6 max-w-[1680px] mx-auto space-y-5" aria-busy="true">
+        <div className="h-14 rounded-xl bg-slate-200/70 dark:bg-slate-800/70 motion-safe:animate-pulse" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div key={idx} className="h-24 rounded-xl bg-slate-200/70 dark:bg-slate-800/70 motion-safe:animate-pulse" />
+          ))}
+        </div>
+        <div className="h-64 rounded-xl bg-slate-200/70 dark:bg-slate-800/70 motion-safe:animate-pulse" />
+      </div>
     );
+  }
 
-    return {
-      totalLeads,
-      totalPipelineValueFormatted: formatCurrency(totalPipelineValue),
-      wonCount: wonLeads.length,
-      wonRevenueFormatted: formatCurrency(wonRevenue),
-      activeCount: activeLeads.length
-    };
-  }, [leads]);
-
-  // 2. Real Stage Breakdown from database leads
-  const stageDistribution = useMemo(() => {
-    const counts: Record<string, { count: number; value: number }> = {};
-    PIPELINE_STAGES.forEach((st) => {
-      counts[st] = { count: 0, value: 0 };
-    });
-
-    leads.forEach((l) => {
-      const stage = l.stage || 'New';
-      if (!counts[stage]) {
-        counts[stage] = { count: 0, value: 0 };
-      }
-      counts[stage].count += 1;
-      counts[stage].value += Number(l.value) || 0;
-    });
-
-    const maxCount = Math.max(...Object.values(counts).map((c) => c.count), 1);
-
-    return {
-      stages: Object.entries(counts).map(([stage, data]) => ({
-        stage,
-        count: data.count,
-        value: data.value,
-        percentage: leads.length ? Math.round((data.count / leads.length) * 100) : 0,
-        relativeWidth: Math.round((data.count / maxCount) * 100)
-      })),
-      total: leads.length
-    };
-  }, [leads]);
-
-  // 3. Real Telesales Rep Performance filtered by exact timeframe (NO synthetic multiplier)
-  const activityRows = useMemo(() => {
-    const now = Date.now();
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-
-    const startOfYesterday = new Date(startOfToday);
-    startOfYesterday.setDate(startOfYesterday.getDate() - 1);
-
-    const oneWeekAgo = now - 7 * 24 * 60 * 60 * 1000;
-    const oneMonthAgo = now - 30 * 24 * 60 * 60 * 1000;
-    const oneQuarterAgo = now - 90 * 24 * 60 * 60 * 1000;
-
-    // Filter calls strictly by selected time range
-    const filteredCalls = calls.filter((c) => {
-      if (!c.timestamp) return true;
-      const callTime = new Date(c.timestamp).getTime();
-
-      switch (activityRange) {
-        case 'Today':
-          return callTime >= startOfToday.getTime();
-        case 'Yesterday':
-          return callTime >= startOfYesterday.getTime() && callTime < startOfToday.getTime();
-        case 'This week':
-          return callTime >= oneWeekAgo;
-        case 'This quarter':
-          return callTime >= oneQuarterAgo;
-        case 'This month':
-        default:
-          return callTime >= oneMonthAgo;
-      }
-    });
-
-    // Group by Rep
-    const repMap = new Map<
-      string,
-      { assignee: string; calls: number; durationSeconds: number; revenue: number }
-    >();
-
-    // Seed reps from unique assignees in leads and calls
-    leads.forEach((l) => {
-      const repName = l.assignedRepName || (l as any).assignee;
-      if (repName && !repMap.has(repName)) {
-        repMap.set(repName, { assignee: repName, calls: 0, durationSeconds: 0, revenue: 0 });
-      }
-    });
-
-    filteredCalls.forEach((c) => {
-      const repName = c.repName || 'Unassigned';
-      if (!repMap.has(repName)) {
-        repMap.set(repName, { assignee: repName, calls: 0, durationSeconds: 0, revenue: 0 });
-      }
-      const entry = repMap.get(repName)!;
-      entry.calls += 1;
-      entry.durationSeconds += Number(c.duration) || 0;
-    });
-
-    // Tally real revenue from won leads assigned to each rep
-    leads.forEach((l) => {
-      if (l.stage === 'Won') {
-        const repName = l.assignedRepName || (l as any).assignee;
-        if (repName && repMap.has(repName)) {
-          repMap.get(repName)!.revenue += Number(l.value) || 0;
-        }
-      }
-    });
-
-    const rows = Array.from(repMap.values()).map((r) => {
-      const totalMinutes = Math.round(r.durationSeconds / 60);
-      const hours = Math.floor(totalMinutes / 60);
-      const remMins = totalMinutes % 60;
-      return {
-        ...r,
-        durationFormatted: `${hours}h ${remMins.toString().padStart(2, '0')}m`,
-        revenueFormatted: formatCurrency(r.revenue)
-      };
-    });
-
-    if (activitySearch.trim()) {
-      const q = activitySearch.toLowerCase().trim();
-      return rows.filter((r) => r.assignee.toLowerCase().includes(q));
-    }
-
-    return rows;
-  }, [calls, leads, activityRange, activitySearch]);
-
-  const activityTotals = useMemo(() => {
-    const totalCalls = activityRows.reduce((acc, r) => acc + r.calls, 0);
-    const totalRevenue = activityRows.reduce((acc, r) => acc + r.revenue, 0);
-    return {
-      calls: totalCalls,
-      revenueFormatted: formatCurrency(totalRevenue)
-    };
-  }, [activityRows]);
-
-  // 4. Real Follow-up & Callback Workload derived from leads database
-  const followUpRows = useMemo(() => {
-    const repMap = new Map<
-      string,
-      { assignee: string; upcoming: number; late: number; done: number; cancel: number }
-    >();
-
-    const now = Date.now();
-
-    leads.forEach((l) => {
-      const repName = l.assignedRepName || (l as any).assignee || 'Unassigned';
-      if (!repMap.has(repName)) {
-        repMap.set(repName, { assignee: repName, upcoming: 0, late: 0, done: 0, cancel: 0 });
-      }
-      const entry = repMap.get(repName)!;
-
-      if (l.callbackReminder) {
-        const remTime = new Date(l.callbackReminder).getTime();
-        if (l.stage === 'Won') {
-          entry.done += 1;
-        } else if (l.stage === 'Lost') {
-          entry.cancel += 1;
-        } else if (remTime < now) {
-          entry.late += 1;
-        } else {
-          entry.upcoming += 1;
-        }
-      } else if (l.stage === 'Follow-up') {
-        entry.upcoming += 1;
-      }
-    });
-
-    const rows = Array.from(repMap.values());
-    if (followUpSearch.trim()) {
-      const q = followUpSearch.toLowerCase().trim();
-      return rows.filter((r) => r.assignee.toLowerCase().includes(q));
-    }
-    return rows;
-  }, [leads, followUpSearch]);
-
-  const followUpTotals = useMemo(() => {
-    return followUpRows.reduce(
-      (acc, r) => ({
-        upcoming: acc.upcoming + r.upcoming,
-        late: acc.late + r.late,
-        done: acc.done + r.done,
-        cancel: acc.cancel + r.cancel,
-        total: acc.total + r.upcoming + r.late + r.done + r.cancel
-      }),
-      { upcoming: 0, late: 0, done: 0, cancel: 0, total: 0 }
+  if (!data) {
+    return (
+      <div className="p-6 max-w-2xl mx-auto">
+        <div
+          role="alert"
+          className="p-5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200 space-y-3"
+        >
+          <div className="flex items-center gap-2 font-semibold text-sm">
+            <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Dashboard summary unavailable</span>
+          </div>
+          <p className="text-xs">{combinedError || 'Could not compute workspace summary.'}</p>
+          <button
+            type="button"
+            onClick={handleConsolidatedRefresh}
+            className="min-h-[40px] px-4 py-2 rounded-lg bg-[#00695C] hover:bg-[#005449] text-white text-xs font-semibold"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
     );
-  }, [followUpRows]);
+  }
 
-  // 5. Actionable Priority Leads: Real leads with rating >= 4 or value >= 2.5L
-  const highPriorityLeads = useMemo(() => {
-    return leads
-      .filter((l) => {
-        const rating = (l.customFields?.rating as number) ?? (l as any).rating ?? 0;
-        const val = Number(l.value) || 0;
-        return (rating >= 4 || val >= 250000) && !['Won', 'Lost'].includes(l.stage);
-      })
-      .slice(0, 5);
-  }, [leads]);
+  const tz = data.workspace.timezone;
+  const openPipelineFmt = formatInrCompact(data.snapshots.openPipelineValueInr);
+  const wonPeriodFmt = formatInrCompact(data.periodMetrics.wonOpportunity.valueInr);
+  const followUpSnap = data.snapshots.followUps;
+  const dueNowTotal = followUpSnap.overdueCount + followUpSnap.dueTodayCount;
 
-  // 6. Real Chronological Customer Activity Stream from Calls, Messages, and Leads
-  const recentEvents = useMemo(() => {
-    interface UnifiedEvent {
-      id: string;
-      leadName: string;
-      action: string;
-      actor: string;
-      timestamp: number;
-      timeAgo: string;
-      badgeTone: 'primary' | 'success' | 'warning' | 'info' | 'neutral';
-    }
+  const filteredActionItems =
+    actionFilter === 'all'
+      ? data.actionCenter.items
+      : data.actionCenter.items.filter((item) => item.kind === actionFilter);
+  const visibleActionItems = showAllActions ? filteredActionItems : filteredActionItems.slice(0, 4);
 
-    const events: UnifiedEvent[] = [];
+  const activeScheduleItems =
+    scheduleTab === 'overdue'
+      ? data.followUpSchedule.overdue
+      : scheduleTab === 'due_today'
+      ? data.followUpSchedule.dueToday
+      : data.followUpSchedule.upcoming;
 
-    // Real Calls
-    calls.slice(0, 8).forEach((call) => {
-      const callTime = call.timestamp ? new Date(call.timestamp).getTime() : Date.now();
-      const minsAgo = Math.max(1, Math.round((Date.now() - callTime) / 60000));
-      const timeStr = minsAgo < 60 ? `${minsAgo}m ago` : minsAgo < 1440 ? `${Math.round(minsAgo / 60)}h ago` : `${Math.round(minsAgo / 1440)}d ago`;
+  const maxTrendValue = Math.max(
+    1,
+    ...data.dailyTrend.points.map((p) => Math.max(p.leadsCreated, p.callsCompleted))
+  );
 
-      events.push({
-        id: `call-${call.id}`,
-        leadName: call.leadName || 'Customer Lead',
-        action: `Call Logged: ${call.outcome || 'Connected'} (${Math.round(call.duration / 60)}m)`,
-        actor: call.repName || 'Sales Rep',
-        timestamp: callTime,
-        timeAgo: timeStr,
-        badgeTone: call.outcome === 'Converted' ? 'success' : 'primary'
-      });
-    });
+  const rawActionCategoryTabs: { id: 'all' | DashboardActionItem['kind']; label: string; count: number }[] = [
+    { id: 'all', label: 'All', count: data.actionCenter.totalItems },
+    { id: 'overdue_followup', label: 'Overdue follow-ups', count: data.actionCenter.countsByKind.overdue_followup },
+    { id: 'ticket_urgent', label: 'Urgent tickets', count: data.actionCenter.countsByKind.ticket_urgent },
+    { id: 'due_today_followup', label: 'Due today', count: data.actionCenter.countsByKind.due_today_followup },
+    { id: 'new_uncontacted', label: 'Uncontacted new', count: data.actionCenter.countsByKind.new_uncontacted },
+    { id: 'unassigned_lead', label: 'Unassigned', count: data.actionCenter.countsByKind.unassigned_lead },
+    { id: 'compliance_exception', label: 'Compliance', count: data.actionCenter.countsByKind.compliance_exception },
+  ];
+  const actionCategoryTabs = rawActionCategoryTabs.filter((tab) => tab.id === 'all' || tab.count > 0);
 
-    // Real Messages
-    messages.slice(0, 8).forEach((msg) => {
-      const msgTime = msg.timestamp ? new Date(msg.timestamp).getTime() : Date.now();
-      const minsAgo = Math.max(1, Math.round((Date.now() - msgTime) / 60000));
-      const timeStr = minsAgo < 60 ? `${minsAgo}m ago` : minsAgo < 1440 ? `${Math.round(minsAgo / 60)}h ago` : `${Math.round(minsAgo / 1440)}d ago`;
+  const followUpStatusText =
+    followUpSnap.status === 'overdue'
+      ? `${followUpSnap.overdueCount} overdue · ${followUpSnap.dueTodayCount} due today`
+      : followUpSnap.status === 'due_today'
+      ? `${followUpSnap.dueTodayCount} due today · 0 overdue`
+      : followUpSnap.status === 'upcoming_only'
+      ? `0 due today · ${followUpSnap.upcomingCount} upcoming`
+      : followUpSnap.unscheduledFollowUpStageCount > 0
+      ? `No reminders set (${followUpSnap.unscheduledFollowUpStageCount} in Follow-up stage)`
+      : 'No follow-ups scheduled';
 
-      events.push({
-        id: `msg-${msg.id}`,
-        leadName: msg.leadName || 'Customer',
-        action: `WhatsApp: ${msg.body ? (msg.body.length > 36 ? msg.body.substring(0, 36) + '...' : msg.body) : 'Message delivered'}`,
-        actor: msg.direction === 'inbound' ? 'Inbound Customer' : 'Cloud API',
-        timestamp: msgTime,
-        timeAgo: timeStr,
-        badgeTone: 'info'
-      });
-    });
+  const renderConfigurationReadinessSection = () => (
+    <section
+      id="dashboard-section-readiness"
+      aria-labelledby="heading-readiness"
+      className="bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl overflow-hidden"
+    >
+      <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#2A3331] flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 id="heading-readiness" className="text-sm font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9]">
+            Workspace Configuration &amp; Governance Readiness
+          </h2>
+          <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
+            Verified tenant configuration counts and active compliance guardrails
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {isAdmin && onNavigateToSettings && (
+            <button
+              type="button"
+              onClick={onNavigateToSettings}
+              className="min-h-[34px] px-3 rounded-lg border border-[#CBD5E1] dark:border-[#334155] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] inline-flex items-center gap-1.5"
+            >
+              <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Settings</span>
+            </button>
+          )}
+          {isAdmin && onNavigateToActivity && (
+            <button
+              type="button"
+              onClick={onNavigateToActivity}
+              className="min-h-[34px] px-3 rounded-lg border border-[#CBD5E1] dark:border-[#334155] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] inline-flex items-center gap-1.5"
+            >
+              <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Audit trail</span>
+            </button>
+          )}
+        </div>
+      </div>
 
-    // Real Leads created
-    leads.slice(0, 5).forEach((lead) => {
-      if (lead.createdDate) {
-        const lTime = new Date(lead.createdDate).getTime();
-        const minsAgo = Math.max(1, Math.round((Date.now() - lTime) / 60000));
-        const timeStr = minsAgo < 60 ? `${minsAgo}m ago` : minsAgo < 1440 ? `${Math.round(minsAgo / 60)}h ago` : `${Math.round(minsAgo / 1440)}d ago`;
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 divide-y md:divide-y-0 md:divide-x divide-[#E2E8F0] dark:divide-[#2A3331]">
+        <div className="p-3.5">
+          <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center gap-1.5">
+            <Layers className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+            <span>Pipeline Stages</span>
+          </div>
+          <div className="mt-1 text-lg font-bold font-heading tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
+            {data.operationsReadiness.pipelineStagesCount}
+          </div>
+          <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">Configured stages</div>
+        </div>
 
-        events.push({
-          id: `lead-new-${lead.id}`,
-          leadName: lead.name,
-          action: `New Lead Captured · ${lead.source || 'Direct'} (${lead.stage})`,
-          actor: lead.assignedRepName || 'System',
-          timestamp: lTime,
-          timeAgo: timeStr,
-          badgeTone: lead.stage === 'Won' ? 'success' : 'neutral'
-        });
-      }
-    });
+        <div className="p-3.5">
+          <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center gap-1.5">
+            <Sliders className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+            <span>Custom Fields</span>
+          </div>
+          <div className="mt-1 text-lg font-bold font-heading tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
+            {data.operationsReadiness.customFieldsCount}
+          </div>
+          <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">Lead schema fields</div>
+        </div>
 
-    // Sort chronologically descending
-    return events.sort((a, b) => b.timestamp - a.timestamp).slice(0, 8);
-  }, [calls, messages, leads]);
+        <button
+          type="button"
+          onClick={() => onNavigateToLoanProducts?.()}
+          className="p-3.5 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+        >
+          <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center justify-between gap-1">
+            <span className="inline-flex items-center gap-1.5">
+              <Landmark className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+              <span>Loan Products</span>
+            </span>
+            <ArrowRight className="w-3 h-3 text-[#64748B]" aria-hidden="true" />
+          </div>
+          <div className="mt-1 text-lg font-bold font-heading tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
+            {data.operationsReadiness.activeLoanProductsCount ?? '—'}
+          </div>
+          <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] tabular-nums">
+            Active
+            {data.operationsReadiness.inactiveLoanProductsCount !== null
+              ? ` · ${data.operationsReadiness.inactiveLoanProductsCount} inactive`
+              : ''}
+          </div>
+        </button>
 
-  const currentDateFormatted = new Intl.DateTimeFormat('en-IN', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric'
-  }).format(new Date());
+        <div className="p-3.5">
+          <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center gap-1.5">
+            <Users className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+            <span>Users &amp; Teams</span>
+          </div>
+          <div className="mt-1 text-lg font-bold font-heading tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
+            {data.operationsReadiness.usersInScopeCount}
+          </div>
+          <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] tabular-nums">
+            {data.operationsReadiness.teamsInScopeCount} teams in scope
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigateToCompliance?.()}
+          className="p-3.5 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+        >
+          <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center justify-between gap-1">
+            <span className="inline-flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+              <span>Compliance Policy</span>
+            </span>
+            <ArrowRight className="w-3 h-3 text-[#64748B]" aria-hidden="true" />
+          </div>
+          <div className="mt-1 text-xs font-bold text-[#0F172A] dark:text-[#F1F5F9] leading-snug">
+            {data.snapshots.compliance.quietHoursWindow}
+          </div>
+          <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] mt-0.5">
+            {data.snapshots.compliance.callCapSummary}
+          </div>
+        </button>
+
+        <div className="p-3.5">
+          <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center gap-1.5">
+            <Activity className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+            <span>Audit Events</span>
+          </div>
+          <div className="mt-1 text-lg font-bold font-heading tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
+            {data.operationsReadiness.recentAuditEventsCount !== null
+              ? data.operationsReadiness.recentAuditEventsCount
+              : 'Restricted'}
+          </div>
+          <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">
+            {data.operationsReadiness.recentAuditEventsCount !== null
+              ? 'Recorded tenant events'
+              : 'Admin role required'}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-[#F8FAF9] dark:bg-[#111514] overflow-y-auto font-body select-none">
-      {/* 1. Page Header */}
-      <PageHeader
-        title="Dashboard"
-        description="Workspace overview and today's operational activity."
-        kicker="Workspace Overview"
-        badge={
-          isRefreshing ? (
-            <StatusBadge status="Refreshing..." tone="info" size="sm" />
-          ) : undefined
-        }
-        actions={
-          <div className="flex items-center gap-2.5">
-            <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FFFFFF] dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#334155] text-xs text-[#475569] dark:text-[#94A3B8]">
-              <Calendar className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" />
-              <span className="font-medium text-[#0F172A] dark:text-[#F1F5F9]">
-                {currentDateFormatted}
+    <div
+      id="dashboard-command-center"
+      data-role={effectiveRole}
+      className="px-4 sm:px-6 py-4 sm:py-5 max-w-[1680px] mx-auto space-y-5 font-body"
+    >
+      {/* Accessible live status announcement for refresh operations */}
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {refreshAnnouncement}
+      </div>
+
+      {/* ===================================================================== */}
+      {/* SECTION A: COMPACT WORKSPACE HEADER (Period selector + Single Refresh) */}
+      {/* ===================================================================== */}
+      <section
+        aria-label="Dashboard controls and scope"
+        className="bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl px-4 py-3.5"
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-lg sm:text-xl font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9] tracking-tight">
+                {roleMeta.title}
+              </h1>
+              <span className="text-xs font-medium text-[#00695C] dark:text-[#80D5C4]">
+                · {roleMeta.badge}
               </span>
             </div>
+            <p className="text-xs text-[#475569] dark:text-[#94A3B8] mt-0.5">
+              {data.workspace.tenantName} · Scope: <strong className="font-semibold text-[#0F172A] dark:text-[#E2E8F0]">{data.workspace.actorScope}</strong> · {tz} · {roleMeta.subtitle}
+            </p>
+          </div>
 
-            {onRefresh && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={onRefresh}
-                leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* Global Reporting Period Selector */}
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="dashboard-period-select"
+                className="text-xs font-medium text-[#475569] dark:text-[#94A3B8] whitespace-nowrap"
               >
-                Refresh
-              </Button>
-            )}
-
-            {onOpenAddLead && (
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={onOpenAddLead}
-                leftIcon={<Plus className="w-4 h-4" />}
+                Period
+              </label>
+              <select
+                id="dashboard-period-select"
+                value={period}
+                onChange={(e) => {
+                  const next = e.target.value as DashboardPeriodId;
+                  setCustomRangeError(null);
+                  setPeriod(next);
+                }}
+                className="h-9 min-w-[144px] shrink-0 pl-3 pr-7 rounded-lg bg-[#F8FAF9] dark:bg-[#111514] border border-[#CBD5E1] dark:border-[#334155] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] focus:outline-none focus:ring-2 focus:ring-[#00695C] dark:focus:ring-[#80D5C4]"
               >
-                Add Lead
-              </Button>
-            )}
-          </div>
-        }
-      />
-
-      {/* Error State Banner */}
-      {error && (
-        <div className="mx-4 sm:mx-6 mt-4 p-4 rounded-2xl bg-[#FFDAD6] border border-[#BA1A1A]/30 text-[#410002] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 text-xs font-medium">
-            <AlertCircle className="w-4 h-4 shrink-0 text-[#BA1A1A]" />
-            <span>{error}</span>
-          </div>
-          {onRefresh && (
-            <Button variant="primary" size="sm" onClick={onRefresh}>
-              Retry
-            </Button>
-          )}
-        </div>
-      )}
-
-      {/* Loading Skeleton */}
-      {isLoading && (
-        <div className="p-3 sm:p-4 lg:p-6 space-y-5 sm:space-y-6 max-w-7xl mx-auto w-full">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4">
-            {[1, 2, 3, 4, 5].map((i) => (
-              <div key={i} className="h-28 bg-[#F1F5F4] dark:bg-[#161A19] rounded-2xl animate-pulse" />
-            ))}
-          </div>
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
-            <div className="lg:col-span-5 h-72 bg-[#F1F5F4] dark:bg-[#161A19] rounded-2xl animate-pulse" />
-            <div className="lg:col-span-7 h-72 bg-[#F1F5F4] dark:bg-[#161A19] rounded-2xl animate-pulse" />
-          </div>
-        </div>
-      )}
-
-      {/* Main Dashboard Canvas */}
-      {!isLoading && (
-        <div className="p-3 sm:p-4 lg:p-6 space-y-5 sm:space-y-6 max-w-7xl mx-auto w-full">
-          {/* 2. Primary KPI Row */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4">
-            <StatCard
-              label="Total Leads"
-              value={pipelineMetrics.totalLeads}
-              subtext={`${pipelineMetrics.activeCount} active in pipeline`}
-              icon={<Users className="w-5 h-5" />}
-              onClick={() => onNavigateToLeadsFilter && onNavigateToLeadsFilter('All')}
-            />
-
-            <StatCard
-              label="Pipeline Value"
-              value={pipelineMetrics.totalPipelineValueFormatted}
-              subtext={`${pipelineMetrics.wonCount} won (${pipelineMetrics.wonRevenueFormatted})`}
-              icon={<TrendingUp className="w-5 h-5" />}
-            />
-
-            <StatCard
-              label="Calls Completed"
-              value={calls.length}
-              subtext={`${activityTotals.revenueFormatted} won rep revenue`}
-              icon={<PhoneCall className="w-5 h-5" />}
-              onClick={onNavigateToCalls}
-            />
-
-            <StatCard
-              label="Messages"
-              value={messages.length}
-              subtext={`${messages.filter((m) => m.direction === 'outbound').length} outbound · ${messages.filter((m) => m.direction === 'inbound').length} inbound`}
-              icon={<MessageSquare className="w-5 h-5" />}
-              onClick={onNavigateToMessages}
-            />
-
-            <StatCard
-              label="Follow-ups Due"
-              value={followUpTotals.upcoming + followUpTotals.late}
-              subtext={
-                followUpTotals.late > 0
-                  ? `${followUpTotals.late} late callbacks`
-                  : 'All callbacks on track'
-              }
-              icon={<Clock className="w-5 h-5" />}
-            />
-          </div>
-
-          {/* 3. Actionable Attention Banner (If Overdue Callbacks Exist) */}
-          {followUpTotals.late > 0 && (
-            <div className="rounded-2xl border border-amber-300 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/20 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 font-body">
-              <div className="flex items-start sm:items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-amber-200 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 flex items-center justify-center shrink-0">
-                  <AlertTriangle className="w-5 h-5" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-bold font-heading text-amber-950 dark:text-amber-200">
-                    {followUpTotals.late} Overdue Callback{followUpTotals.late !== 1 ? 's' : ''} Require Action
-                  </h2>
-                  <p className="text-xs text-amber-800 dark:text-amber-400">
-                    Callbacks exceeded scheduled window. Please contact customer or reassign lead.
-                  </p>
-                </div>
-              </div>
-
-              <Button
-                variant="outline"
-                size="sm"
-                className="border-amber-300 hover:bg-amber-100 text-amber-950 dark:text-amber-200 shrink-0"
-                onClick={onNavigateToCalls}
-                rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
-              >
-                Review Overdue
-              </Button>
+                {DASHBOARD_PERIOD_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
             </div>
-          )}
 
-          {/* 4. Operations Overview: Pipeline Distribution & Telesales Activity */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Pipeline Stage Distribution (5 Cols) */}
-            <Card elevation="surface" className="lg:col-span-5 flex flex-col">
-              <CardHeader>
-                <div>
-                  <CardTitle>Pipeline Distribution</CardTitle>
-                  <CardDescription>Real distribution of customer deal stages</CardDescription>
-                </div>
-                <Badge tone="neutral" size="sm">
-                  {leads.length} Records
-                </Badge>
-              </CardHeader>
+            {/* Consolidated Refresh Control + Last Successful Timestamp */}
+            <div className="flex items-center gap-2 pl-2 border-l border-[#E2E8F0] dark:border-[#2A3331]">
+              <span
+                id="dashboard-last-refreshed"
+                className="text-[11px] text-[#475569] dark:text-[#94A3B8] tabular-nums whitespace-nowrap"
+                title={effectiveLastSynced ? `Last successful sync: ${effectiveLastSynced}` : 'Awaiting first sync'}
+              >
+                Updated {formatTimeOnly(effectiveLastSynced, tz)}
+              </span>
+              <button
+                id="btn-dashboard-refresh"
+                type="button"
+                onClick={handleConsolidatedRefresh}
+                disabled={combinedRefreshing}
+                className="h-9 px-3 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1B2120] hover:bg-[#F8FAF9] dark:hover:bg-[#242C2A] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${combinedRefreshing ? 'motion-safe:animate-spin text-[#00695C] dark:text-[#80D5C4]' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{combinedRefreshing ? 'Refreshing...' : 'Refresh'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
 
-              <CardContent className="space-y-2 flex-1">
-                {stageDistribution.stages.map((st) => (
-                  <button
-                    key={st.stage}
-                    type="button"
-                    onClick={() => {
-                      if (onNavigateToStage) onNavigateToStage(st.stage);
-                      else if (onNavigateToLeadsFilter) onNavigateToLeadsFilter(st.stage);
-                    }}
-                    className="w-full text-left group cursor-pointer p-2 rounded-xl hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] transition-colors"
-                  >
-                    <div className="flex items-center justify-between text-xs mb-1.5">
-                      <span className="font-semibold text-[#0F172A] dark:text-[#F1F5F9] group-hover:text-[#00695C] dark:group-hover:text-[#80D5C4] transition-colors">
-                        {st.stage}
+        {/* Custom Date Range Inputs (when period === 'custom') */}
+        {period === 'custom' && (
+          <form
+            onSubmit={handleApplyCustomRange}
+            className="mt-3 pt-3 border-t border-[#E2E8F0] dark:border-[#2A3331] flex flex-wrap items-end gap-3"
+          >
+            <div>
+              <label
+                htmlFor="dashboard-custom-start"
+                className="block text-[11px] font-semibold text-[#475569] dark:text-[#94A3B8] mb-1"
+              >
+                Start date
+              </label>
+              <input
+                id="dashboard-custom-start"
+                type="date"
+                value={customStartDate}
+                onChange={(e) => setCustomStartDate(e.target.value)}
+                className="h-9 px-2.5 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-[#F8FAF9] dark:bg-[#111514] text-xs font-mono text-[#0F172A] dark:text-[#F1F5F9]"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="dashboard-custom-end"
+                className="block text-[11px] font-semibold text-[#475569] dark:text-[#94A3B8] mb-1"
+              >
+                End date
+              </label>
+              <input
+                id="dashboard-custom-end"
+                type="date"
+                value={customEndDate}
+                onChange={(e) => setCustomEndDate(e.target.value)}
+                className="h-9 px-2.5 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-[#F8FAF9] dark:bg-[#111514] text-xs font-mono text-[#0F172A] dark:text-[#F1F5F9]"
+              />
+            </div>
+            <button
+              id="btn-apply-custom-range"
+              type="submit"
+              className="h-9 px-4 rounded-lg bg-[#00695C] hover:bg-[#005449] text-white text-xs font-semibold transition-colors"
+            >
+              Apply range
+            </button>
+            {customRangeError && (
+              <p role="alert" className="text-xs font-medium text-rose-700 dark:text-rose-300">
+                {customRangeError}
+              </p>
+            )}
+          </form>
+        )}
+
+        {/* Accessible Error Banner with Retry (never updates last-refreshed timestamp on failure) */}
+        {combinedError && (
+          <div
+            role="alert"
+            className="mt-3 px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-2"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate font-medium">{combinedError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleConsolidatedRefresh}
+              className="px-2.5 py-1 rounded-md bg-white dark:bg-rose-900/60 text-rose-800 dark:text-rose-100 font-semibold border border-rose-300 dark:border-rose-700 shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* CTO / IT Priority Placement: Workspace Configuration & Operational Readiness above the fold */}
+      {isTechOrAdmin && renderConfigurationReadinessSection()}
+
+      {/* ===================================================================== */}
+      {/* SECTION B: REQUIRES ATTENTION — OPERATIONAL ACTION CENTER              */}
+      {/* ===================================================================== */}
+      <section
+        id="dashboard-action-center"
+        aria-labelledby="heading-action-center"
+        className="bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl overflow-hidden"
+      >
+        <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#2A3331] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {data.actionCenter.totalItems > 0 ? (
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
+            )}
+            <h2
+              id="heading-action-center"
+              className="text-sm font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9]"
+            >
+              Requires Attention
+            </h2>
+            <span className="text-xs font-semibold tabular-nums text-[#475569] dark:text-[#94A3B8]">
+              ({data.actionCenter.totalItems} {data.actionCenter.totalItems === 1 ? 'item' : 'items'})
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {actionCategoryTabs.map((tab) => {
+              const selected = actionFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setActionFilter(tab.id);
+                    setShowAllActions(false);
+                  }}
+                  aria-pressed={selected}
+                  className={`h-7 px-2.5 rounded-md text-[11px] font-semibold tabular-nums transition-colors ${
+                    selected
+                      ? 'bg-[#00695C] text-white'
+                      : 'bg-[#F1F5F4] dark:bg-[#1B2120] text-[#334155] dark:text-[#CBD5E1] hover:bg-[#E2E8F0] dark:hover:bg-[#242C2A]'
+                  }`}
+                >
+                  {tab.label} ({tab.count})
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {visibleActionItems.length === 0 ? (
+          <div className="px-4 py-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-[#475569] dark:text-[#94A3B8]">
+            <div>
+              <p className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                No immediate operational exceptions in your scope.
+              </p>
+              <p className="mt-0.5">
+                {followUpSnap.status === 'none_scheduled'
+                  ? 'No follow-up reminders are currently scheduled for active leads. Schedule callbacks on active leads to track follow-up commitments.'
+                  : `${followUpSnap.upcomingCount} upcoming follow-up reminder(s) are scheduled beyond today.`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateToLeadsPreset?.('active')}
+              className="self-start sm:self-auto min-h-[36px] px-3 rounded-lg border border-[#CBD5E1] dark:border-[#334155] text-xs font-semibold text-[#00695C] dark:text-[#80D5C4] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] whitespace-nowrap"
+            >
+              Review active leads
+            </button>
+          </div>
+        ) : (
+          <div className="divide-y divide-[#F1F5F4] dark:divide-[#202726]">
+            {visibleActionItems.map((item) => {
+              const priorityBadge =
+                item.priority === 'critical'
+                  ? 'bg-rose-50 dark:bg-rose-950/70 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800'
+                  : item.priority === 'high'
+                  ? 'bg-amber-50 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border-amber-200 dark:border-amber-800'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+
+              const valFmt = item.valueInr ? formatInrCompact(item.valueInr) : null;
+
+              return (
+                <div
+                  key={item.id}
+                  className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120]/70 transition-colors"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide border ${priorityBadge}`}
+                      >
+                        {item.priority}
                       </span>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-[#475569] dark:text-[#94A3B8]">
-                          {st.count} leads
+                      <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                        {item.title}:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleActionItemClick(item)}
+                        className="text-xs font-bold text-[#00695C] dark:text-[#80D5C4] hover:underline truncate max-w-[280px] sm:max-w-[420px] text-left"
+                      >
+                        {item.recordName}
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+                      <span>Owner: {item.assigneeName}</span>
+                      <span>·</span>
+                      <span>{item.stageOrStatus}</span>
+                      {item.dueAt && (
+                        <>
+                          <span>·</span>
+                          <span>{formatDateTimeShort(item.dueAt, tz)}</span>
+                        </>
+                      )}
+                      {valFmt?.isValid && (
+                        <>
+                          <span>·</span>
+                          <span title={valFmt.exact}>{valFmt.compact}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {item.entityType === 'lead' && item.kind !== 'compliance_exception' && canCall && (
+                      <button
+                        type="button"
+                        onClick={() => callLeadById(item.recordId)}
+                        aria-label={`Call ${item.recordName}`}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#161A19] hover:bg-[#F1F5F4] dark:hover:bg-[#242C2A] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] inline-flex items-center gap-1"
+                      >
+                        <Phone className="w-3 h-3 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                        <span>Call</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleActionItemClick(item)}
+                      className="min-h-[34px] px-2.5 rounded-lg bg-[#F1F5F4] dark:bg-[#1B2120] hover:bg-[#CCE8E1]/60 dark:hover:bg-[#004F46]/60 text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] inline-flex items-center gap-1"
+                    >
+                      <span>
+                        {item.entityType === 'ticket'
+                          ? 'Open ticket'
+                          : item.drilldownTarget === 'compliance'
+                          ? 'Review'
+                          : 'Open lead'}
+                      </span>
+                      <ArrowRight className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {filteredActionItems.length > 6 && (
+              <div className="px-4 py-2 bg-[#F8FAF9] dark:bg-[#111514] flex items-center justify-between text-xs">
+                <span className="text-[#475569] dark:text-[#94A3B8] tabular-nums">
+                  Showing {visibleActionItems.length} of {filteredActionItems.length} items
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAllActions((v) => !v)}
+                  className="font-semibold text-[#00695C] dark:text-[#80D5C4] hover:underline"
+                >
+                  {showAllActions ? 'Show fewer' : `Show all ${filteredActionItems.length}`}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* ===================================================================== */}
+      {/* SECTION C: BUSINESS PERFORMANCE — SNAPSHOT VS SELECTED-PERIOD KPIS    */}
+      {/* ===================================================================== */}
+      <section aria-labelledby="heading-kpis">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <h2 id="heading-kpis" className="text-xs font-bold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8]">
+            Business Performance · {data.period.label}
+          </h2>
+          <span className="text-[11px] text-[#475569] dark:text-[#94A3B8] tabular-nums">
+            Period window: {data.period.startDateKey} to {data.period.endDateKey} ({data.period.dayCount}d)
+          </span>
+        </div>
+
+        <div className="border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-px bg-[#E2E8F0] dark:bg-[#2A3331] overflow-hidden [&>*]:bg-white dark:[&>*]:bg-[#161A19]">
+          {/* KPI 1: Open Pipeline Value (Snapshot — Active Only) */}
+          <button
+            id="kpi-open-pipeline"
+            type="button"
+            onClick={() => onNavigateToLeadsPreset?.('active')}
+            title={`Exact open pipeline value (excluding Won & Lost): ${openPipelineFmt.exact}`}
+            className="p-4 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
+                Open Pipeline
+              </span>
+              <span className="text-[10px] font-medium text-[#64748B] dark:text-[#94A3B8]">
+                Snapshot
+              </span>
+            </div>
+            <div className="text-xl font-bold font-heading tabular-nums text-[#0F172A] dark:text-[#F1F5F9] whitespace-nowrap">
+              {openPipelineFmt.compact}
+            </div>
+            <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] flex items-center justify-between gap-1">
+              <span className="tabular-nums truncate">
+                {data.snapshots.activeLeads} active · excl. Won/Lost
+              </span>
+              <ArrowRight className="w-3 h-3 shrink-0 opacity-60 group-hover:opacity-100" aria-hidden="true" />
+            </div>
+          </button>
+
+          {/* KPI 2: Follow-ups Queue (Snapshot — Honest status) */}
+          <button
+            id="kpi-followups"
+            type="button"
+            onClick={() =>
+              onNavigateToLeadsPreset?.(
+                followUpSnap.overdueCount > 0 ? 'overdue' : 'due_today'
+              )
+            }
+            className="p-4 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
+                Follow-ups Due
+              </span>
+              <span className="text-[10px] font-medium text-[#64748B] dark:text-[#94A3B8]">
+                Snapshot
+              </span>
+            </div>
+            <div
+              className={`text-xl font-bold font-heading tabular-nums ${
+                followUpSnap.overdueCount > 0
+                  ? 'text-rose-700 dark:text-rose-300'
+                  : followUpSnap.dueTodayCount > 0
+                  ? 'text-amber-700 dark:text-amber-300'
+                  : 'text-[#0F172A] dark:text-[#F1F5F9]'
+              }`}
+            >
+              {dueNowTotal}
+            </div>
+            <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] flex items-center justify-between gap-1">
+              <span className="truncate">{followUpStatusText}</span>
+              <ArrowRight className="w-3 h-3 shrink-0 opacity-60 group-hover:opacity-100" aria-hidden="true" />
+            </div>
+          </button>
+
+          {/* KPI 3: Leads Created (Period-scoped) */}
+          <button
+            id="kpi-leads-created"
+            type="button"
+            onClick={() => onNavigateToLeadsFilter?.('All')}
+            className="p-4 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
+                Leads Created
+              </span>
+              <span className="text-[10px] font-medium text-[#00695C] dark:text-[#80D5C4]">
+                {data.period.label}
+              </span>
+            </div>
+            <div className="text-xl font-bold font-heading tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
+              {data.periodMetrics.leadsCreated.value}
+            </div>
+            <div className="flex items-center justify-between gap-1">
+              <ComparisonLabel comparison={data.periodMetrics.leadsCreated.comparison} />
+              <ArrowRight className="w-3 h-3 shrink-0 opacity-60 group-hover:opacity-100 text-[#475569]" aria-hidden="true" />
+            </div>
+          </button>
+
+          {/* KPI 4: Calls Completed (Period-scoped — strictly call metrics, ZERO won revenue text) */}
+          <button
+            id="kpi-calls-completed"
+            type="button"
+            onClick={() => onNavigateToCalls?.()}
+            className="p-4 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
+                Calls Completed
+              </span>
+              <span className="text-[10px] font-medium text-[#00695C] dark:text-[#80D5C4]">
+                {data.period.label}
+              </span>
+            </div>
+            <div className="text-xl font-bold font-heading tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
+              {data.periodMetrics.callsCompleted.value}
+            </div>
+            <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] space-y-0.5">
+              <div className="tabular-nums truncate">
+                {data.periodMetrics.connectedCalls.value} connected · {formatDurationCompact(data.periodMetrics.talkDurationSeconds.value)} talk time
+              </div>
+              <ComparisonLabel comparison={data.periodMetrics.callsCompleted.comparison} />
+            </div>
+          </button>
+
+          {/* KPI 5: Messages (Period-scoped) */}
+          <button
+            id="kpi-messages-sent"
+            type="button"
+            onClick={() => onNavigateToMessages?.()}
+            className="p-4 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
+                Messages
+              </span>
+              <span className="text-[10px] font-medium text-[#00695C] dark:text-[#80D5C4]">
+                {data.period.label}
+              </span>
+            </div>
+            <div className="text-xl font-bold font-heading tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
+              {data.periodMetrics.messagesTotal.value}
+            </div>
+            <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] space-y-0.5">
+              <div className="tabular-nums truncate">
+                {data.periodMetrics.messagesTotal.outbound} out · {data.periodMetrics.messagesTotal.inbound} in
+              </div>
+              <ComparisonLabel comparison={data.periodMetrics.messagesTotal.comparison} />
+            </div>
+          </button>
+
+          {/* KPI 6: Won Opportunity Value (Period-scoped — explicitly NOT recognized revenue) */}
+          <button
+            id="kpi-won-opportunity"
+            type="button"
+            onClick={() => onNavigateToStage?.('Won')}
+            title={`Estimated won opportunity value in period (${data.periodMetrics.wonOpportunity.count} won): ${wonPeriodFmt.exact}. Distinct from recognized revenue or commission.`}
+            className="p-4 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
+                Won Value (Est.)
+              </span>
+              <span className="text-[10px] font-medium text-[#00695C] dark:text-[#80D5C4]">
+                {data.period.label}
+              </span>
+            </div>
+            <div className="text-xl font-bold font-heading tabular-nums text-[#0F172A] dark:text-[#F1F5F9] whitespace-nowrap">
+              {wonPeriodFmt.compact}
+            </div>
+            <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] space-y-0.5">
+              <div className="tabular-nums truncate">
+                {data.periodMetrics.wonOpportunity.count} won opportunity
+              </div>
+              <ComparisonLabel comparison={data.periodMetrics.wonOpportunity.comparisonValue} />
+            </div>
+          </button>
+        </div>
+      </section>
+
+      {/* For CTO / IT: elevate Workspace Configuration & Governance Readiness directly below KPIs */}
+      {/* Technical/IT readiness elevated above Action Center for CTO & IT */}
+
+      {/* ===================================================================== */}
+      {/* SECTIONS D & E: PIPELINE INTELLIGENCE + OPERATIONAL FOLLOW-UP SCHEDULE */}
+      {/* ===================================================================== */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* SECTION D: Pipeline Intelligence (Tenant-configured stages, reconciled denominator) */}
+        <section
+          id="dashboard-pipeline-intelligence"
+          aria-labelledby="heading-pipeline"
+          className="xl:col-span-7 bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl overflow-hidden flex flex-col"
+        >
+          <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#2A3331] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 id="heading-pipeline" className="text-sm font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9]">
+                Pipeline Intelligence
+              </h2>
+              <p className="text-xs text-[#475569] dark:text-[#94A3B8] tabular-nums">
+                Active: <strong>{data.pipeline.activeCount}</strong> ({openPipelineFmt.compact}) · Won: <strong>{data.pipeline.wonCount}</strong> · Lost: <strong>{data.pipeline.lostCount}</strong> · Total: <strong>{data.pipeline.reconciledTotal}</strong>
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1 bg-[#F1F5F4] dark:bg-[#1B2120] p-0.5 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setPipelineDisplayMode('visual')}
+                aria-pressed={pipelineDisplayMode === 'visual'}
+                className={`h-7 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 ${
+                  pipelineDisplayMode === 'visual'
+                    ? 'bg-white dark:bg-[#242C2A] text-[#0F172A] dark:text-[#F1F5F9] shadow-2xs'
+                    : 'text-[#475569] dark:text-[#94A3B8]'
+                }`}
+              >
+                <BarChart2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Bars</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPipelineDisplayMode('table')}
+                aria-pressed={pipelineDisplayMode === 'table'}
+                className={`h-7 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 ${
+                  pipelineDisplayMode === 'table'
+                    ? 'bg-white dark:bg-[#242C2A] text-[#0F172A] dark:text-[#F1F5F9] shadow-2xs'
+                    : 'text-[#475569] dark:text-[#94A3B8]'
+                }`}
+              >
+                <Table2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Table</span>
+              </button>
+            </div>
+          </div>
+
+          {pipelineDisplayMode === 'visual' ? (
+            <div className="p-4 space-y-2.5 flex-1">
+              {data.pipeline.stages.map((stage) => {
+                const valFmt = formatInrCompact(stage.opportunityValueInr);
+                const barColor =
+                  stage.category === 'won'
+                    ? 'bg-emerald-600 dark:bg-emerald-400'
+                    : stage.category === 'lost'
+                    ? 'bg-slate-400 dark:bg-slate-500'
+                    : 'bg-[#00695C] dark:bg-[#80D5C4]';
+
+                return (
+                  <button
+                    key={stage.id}
+                    type="button"
+                    onClick={() => onNavigateToStage?.(stage.id)}
+                    className="w-full text-left p-2 rounded-lg hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate">
+                          {stage.title}
                         </span>
-                        <span className="font-semibold tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
-                          {st.percentage}%
+                        <span className="text-[10px] uppercase tracking-wider text-[#475569] dark:text-[#94A3B8]">
+                          {stage.category}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                        <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                          {stage.count} {stage.count === 1 ? 'lead' : 'leads'}
+                        </span>
+                        <span className="text-[11px] text-[#475569] dark:text-[#94A3B8] w-11 text-right">
+                          {stage.shareOfTotalPct.toFixed(0)}%
+                        </span>
+                        <span
+                          title={valFmt.exact}
+                          className="text-xs font-mono text-[#334155] dark:text-[#CBD5E1] w-20 text-right"
+                        >
+                          {valFmt.compact}
                         </span>
                       </div>
                     </div>
-
-                    {/* Operational Progress Track */}
-                    <div className="w-full h-2 rounded-full bg-[#E2E8F0] dark:bg-[#202726] overflow-hidden">
+                    <div
+                      role="progressbar"
+                      aria-label={`${stage.title} stage share`}
+                      aria-valuenow={Math.round(stage.shareOfTotalPct)}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      className="h-2 w-full rounded-full bg-[#F1F5F4] dark:bg-[#202726] overflow-hidden"
+                    >
                       <div
-                        className="h-full rounded-full bg-[#00695C] dark:bg-[#80D5C4] transition-all duration-300"
-                        style={{ width: `${Math.max(st.percentage, 2)}%` }}
+                        className={`h-full rounded-full ${barColor}`}
+                        style={{ width: `${stage.count > 0 ? Math.max(stage.shareOfTotalPct, 2) : 0}%` }}
                       />
                     </div>
                   </button>
-                ))}
-              </CardContent>
-            </Card>
+                );
+              })}
 
-            {/* Telesales Rep Performance (7 Cols) */}
-            <Card elevation="surface" className="lg:col-span-7 flex flex-col">
-              <CardHeader className="flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <CardTitle>Telesales Activity &amp; Output</CardTitle>
-                  <CardDescription>Real dials, duration, and won value in period</CardDescription>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <div className="w-32">
-                    <Select
-                      aria-label="Filter telesales activity by time range"
-                      options={[
-                        { value: 'Today', label: 'Today' },
-                        { value: 'Yesterday', label: 'Yesterday' },
-                        { value: 'This week', label: 'This Week' },
-                        { value: 'This month', label: 'This Month' },
-                        { value: 'This quarter', label: 'This Quarter' }
-                      ]}
-                      value={activityRange}
-                      onChange={(e) => setActivityRange(e.target.value as DashboardTimeRange)}
-                    />
-                  </div>
-                </div>
-              </CardHeader>
-
-              <CardContent className="overflow-x-auto pt-1 flex-1">
-                {activityRows.length === 0 ? (
-                  <div className="py-12 text-center text-xs text-[#64748B]">
-                    No rep activity recorded for {activityRange.toLowerCase()}.
-                  </div>
-                ) : (
-                  <table className="w-full min-w-[460px] text-left text-xs border-collapse tabular-nums">
-                    <thead>
-                      <tr className="border-b border-[#E2E8F0] dark:border-[#334155] text-[#475569] dark:text-[#94A3B8] font-semibold uppercase tracking-wider text-[11px]">
-                        <th className="pb-2.5 px-2">Assignee</th>
-                        <th className="pb-2.5 px-2 text-right">Calls</th>
-                        <th className="pb-2.5 px-2 text-right">Talk Duration</th>
-                        <th className="pb-2.5 px-2 text-right">Won Revenue</th>
-                      </tr>
-                    </thead>
-
-                    <tbody className="divide-y divide-[#F1F5F4] dark:divide-[#202726] text-[#0F172A] dark:text-[#F1F5F9]">
-                      {activityRows.map((row) => (
-                        <tr
-                          key={row.assignee}
-                          className="hover:bg-[#F8FAF9] dark:hover:bg-[#1C2220] transition-colors"
-                        >
-                          <td className="py-2.5 px-2 font-medium">
-                            <div className="flex items-center gap-2">
-                              <div className="w-6 h-6 rounded-lg bg-[#CCE8E1] text-[#00201B] dark:bg-[#004F46] dark:text-[#A3F2E4] font-bold text-[10px] flex items-center justify-center shrink-0">
-                                {row.assignee.charAt(0)}
-                              </div>
-                              <span className="truncate max-w-[140px]">{row.assignee}</span>
-                            </div>
-                          </td>
-
-                          <td className="py-2.5 px-2 text-right font-mono font-semibold">
-                            {row.calls}
-                          </td>
-
-                          <td className="py-2.5 px-2 text-right font-mono text-[#64748B] dark:text-[#94A3B8]">
-                            {row.durationFormatted}
-                          </td>
-
-                          <td className="py-2.5 px-2 text-right font-mono font-semibold text-[#00695C] dark:text-[#80D5C4]">
-                            {row.revenueFormatted}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-
-                    <tfoot>
-                      <tr className="border-t border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAF9] dark:bg-[#111514] font-bold text-[#0F172A] dark:text-[#F1F5F9]">
-                        <td className="py-2.5 px-2 uppercase tracking-wide text-[11px]">
-                          Team Total
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono">
-                          {activityTotals.calls}
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-[#64748B] dark:text-[#94A3B8]">
-                          —
-                        </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-[#00695C] dark:text-[#80D5C4]">
-                          {activityTotals.revenueFormatted}
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                )}
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* 5. Operations Row 2: Follow-up Workload & Fatigue Guard Telemetry */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Follow-up Workload (7 cols) */}
-            <Card elevation="surface" className="lg:col-span-7 flex flex-col">
-              <CardHeader className="flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <CardTitle>Follow-up Workload</CardTitle>
-                  <CardDescription>Upcoming, late, completed and cancelled callbacks</CardDescription>
-                </div>
-
-                <div className="w-full sm:w-48">
-                  <SearchInput
-                    value={followUpSearch}
-                    onChange={setFollowUpSearch}
-                    placeholder="Filter rep..."
-                    inputSize="sm"
-                  />
-                </div>
-              </CardHeader>
-
-              <CardContent className="overflow-x-auto pt-1 flex-1">
-                {followUpRows.length === 0 ? (
-                  <div className="py-12 text-center text-xs text-[#64748B]">
-                    No follow-ups or callbacks scheduled.
-                  </div>
-                ) : (
-                  <table className="w-full min-w-[440px] text-left text-xs border-collapse tabular-nums">
-                    <thead>
-                      <tr className="border-b border-[#E2E8F0] dark:border-[#334155] text-[#475569] dark:text-[#94A3B8] font-semibold uppercase tracking-wider text-[11px]">
-                        <th className="pb-2.5 px-2">Assignee</th>
-                        <th className="pb-2.5 px-2 text-center text-amber-700 dark:text-amber-300">
-                          Upcoming
-                        </th>
-                        <th className="pb-2.5 px-2 text-center text-[#BA1A1A] dark:text-[#FFB4AB]">
-                          Late
-                        </th>
-                        <th className="pb-2.5 px-2 text-center text-[#00695C] dark:text-[#80D5C4]">
-                          Done
-                        </th>
-                        <th className="pb-2.5 px-2 text-center text-[#64748B]">
-                          Cancel
-                        </th>
-                      </tr>
-                    </thead>
-
-                    <tbody className="divide-y divide-[#F1F5F4] dark:divide-[#202726] text-[#0F172A] dark:text-[#F1F5F9]">
-                      {followUpRows.map((row) => (
-                        <tr
-                          key={row.assignee}
-                          className="hover:bg-[#F8FAF9] dark:hover:bg-[#1C2220] transition-colors"
-                        >
-                          <td className="py-2.5 px-2 font-medium truncate max-w-[140px]">
-                            {row.assignee}
-                          </td>
-                          <td className="py-2.5 px-2 text-center font-mono font-semibold text-amber-700 dark:text-amber-300">
-                            {row.upcoming}
-                          </td>
-                          <td className="py-2.5 px-2 text-center font-mono font-semibold text-[#BA1A1A] dark:text-[#FFB4AB]">
-                            {row.late}
-                          </td>
-                          <td className="py-2.5 px-2 text-center font-mono font-semibold text-[#00695C] dark:text-[#80D5C4]">
-                            {row.done}
-                          </td>
-                          <td className="py-2.5 px-2 text-center font-mono text-[#64748B]">
-                            {row.cancel}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-
-                    <tfoot>
-                      <tr className="border-t border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAF9] dark:bg-[#111514] font-bold text-[#0F172A] dark:text-[#F1F5F9]">
-                        <td className="py-2.5 px-2 uppercase tracking-wide text-[11px]">
-                          Total
-                        </td>
-                        <td className="py-2.5 px-2 text-center font-mono text-amber-700 dark:text-amber-300">
-                          {followUpTotals.upcoming}
-                        </td>
-                        <td className="py-2.5 px-2 text-center font-mono text-[#BA1A1A] dark:text-[#FFB4AB]">
-                          {followUpTotals.late}
-                        </td>
-                        <td className="py-2.5 px-2 text-center font-mono text-[#00695C] dark:text-[#80D5C4]">
-                          {followUpTotals.done}
-                        </td>
-                        <td className="py-2.5 px-2 text-center font-mono text-[#64748B]">
-                          {followUpTotals.cancel}
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                )}
-              </CardContent>
-            </Card>
-
-            {/* Compliance & Fatigue Guard Policy Summary (5 cols) */}
-            <Card elevation="surface" className="lg:col-span-5 flex flex-col justify-between">
-              <CardHeader>
-                <div>
-                  <CardTitle>Compliance &amp; Fatigue Policy</CardTitle>
-                  <CardDescription>Live workspace rules from compliance configuration</CardDescription>
-                </div>
-                {onNavigateToCompliance && (
-                  <Button variant="outline" size="sm" onClick={onNavigateToCompliance}>
-                    Manage
-                  </Button>
-                )}
-              </CardHeader>
-
-              <CardContent className="space-y-3">
-                <div className="p-3 rounded-xl bg-[#F8FAF9] dark:bg-[#111514] border border-[#CBD5E1] dark:border-[#334155] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <ShieldCheck className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                        Quiet Hours Window
-                      </div>
-                      <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">
-                        {complianceRules
-                          ? complianceRules.quietHoursEnabled
-                            ? `${complianceRules.quietHoursStart} – ${complianceRules.quietHoursEnd} (${complianceRules.enforceTimezone})`
-                            : 'Quiet hours restriction disabled'
-                          : complianceError
-                          ? 'Policy details unavailable'
-                          : 'Loading policy...'}
-                      </div>
-                    </div>
-                  </div>
-                  {complianceRules && (
-                    <StatusBadge
-                      status={complianceRules.quietHoursEnabled ? 'Enabled' : 'Disabled'}
-                      tone={complianceRules.quietHoursEnabled ? 'success' : 'neutral'}
-                      size="sm"
-                    />
-                  )}
-                </div>
-
-                <div className="p-3 rounded-xl bg-[#F8FAF9] dark:bg-[#111514] border border-[#CBD5E1] dark:border-[#334155] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Clock className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                        Contact Frequency Limits
-                      </div>
-                      <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">
-                        {complianceRules
-                          ? `Calls: ${complianceRules.callCapMaxAttempts}/${complianceRules.callCapDays}d · WhatsApp: ${complianceRules.whatsAppCapMaxAttempts}/${complianceRules.whatsAppCapDays}d`
-                          : complianceError
-                          ? 'Unable to load limits'
-                          : 'Loading limits...'}
-                      </div>
-                    </div>
-                  </div>
-                  <Badge tone="neutral" size="sm">
-                    Workspace Rule
-                  </Badge>
-                </div>
-
-                <div className="p-3 rounded-xl bg-[#F8FAF9] dark:bg-[#111514] border border-[#CBD5E1] dark:border-[#334155] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <CheckCircle2 className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                        Restricted / Capped Leads
-                      </div>
-                      <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">
-                        {complianceLeadCounts.nearCap} near cap · {complianceLeadCounts.optedOut} opted out or paused
-                      </div>
-                    </div>
-                  </div>
-                  <span className="font-mono tabular-nums text-xs font-bold text-[#0F172A] dark:text-[#F1F5F9]">
-                    {complianceLeadCounts.capped} capped
-                  </span>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* 6. Recent Chronological Customer Activity & Priority Leads Stream */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Recent Operational Activity (7 Cols) */}
-            <Card elevation="surface" className="lg:col-span-7 flex flex-col">
-              <CardHeader>
-                <div>
-                  <CardTitle>Recent Activity Trail</CardTitle>
-                  <CardDescription>Chronological pipeline mutations and outreach</CardDescription>
-                </div>
-                <Badge tone="neutral" size="sm">
-                  Live Audit
-                </Badge>
-              </CardHeader>
-
-              <CardContent className="space-y-3 pt-1">
-                {recentEvents.length === 0 ? (
-                  <EmptyState
-                    title="No Recent Activity"
-                    description="Activity will appear here as real calls, messages, and lead interactions occur."
-                  />
-                ) : (
-                  recentEvents.map((evt) => (
-                    <div
-                      key={evt.id}
-                      className="p-3 rounded-xl bg-[#F8FAF9] dark:bg-[#111514] border border-[#E2E8F0] dark:border-[#334155] flex items-center justify-between gap-3 text-xs"
-                    >
-                      <div className="space-y-0.5 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate">
-                            {evt.leadName}
-                          </span>
-                          <StatusBadge
-                            status={evt.timeAgo}
-                            tone={evt.badgeTone}
-                            showDot={false}
-                            size="sm"
-                          />
-                        </div>
-                        <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] truncate">
-                          {evt.action}
-                        </p>
-                      </div>
-
-                      <div className="text-right shrink-0">
-                        <span className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8]">
-                          {evt.actor}
-                        </span>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </CardContent>
-            </Card>
-
-            {/* High Priority Leads (5 Cols) */}
-            <Card elevation="surface" className="lg:col-span-5 flex flex-col">
-              <CardHeader>
-                <div>
-                  <CardTitle>High Priority Leads</CardTitle>
-                  <CardDescription>Rated 4-5 stars or high value needing active engagement</CardDescription>
-                </div>
-                <Badge tone="primary" size="sm">
-                  Priority
-                </Badge>
-              </CardHeader>
-
-              <CardContent className="space-y-3 pt-1">
-                {highPriorityLeads.length === 0 ? (
-                  <EmptyState
-                    title="All High Priority Leads Addressed"
-                    description="No pending high priority leads requiring immediate outreach."
-                  />
-                ) : (
-                  highPriorityLeads.map((lead) => {
-                    const company = lead.industry || (lead as any).companyOrProject;
+              {/* Screen-reader semantic data table equivalent */}
+              <table className="sr-only">
+                <caption>Pipeline stage counts, share of total leads, and opportunity value</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Stage</th>
+                    <th scope="col">Category</th>
+                    <th scope="col">Lead count</th>
+                    <th scope="col">Share of total</th>
+                    <th scope="col">Opportunity value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.pipeline.stages.map((stage) => (
+                    <tr key={stage.id}>
+                      <td>{stage.title}</td>
+                      <td>{stage.category}</td>
+                      <td>{stage.count}</td>
+                      <td>{stage.shareOfTotalPct}%</td>
+                      <td>{formatInrCompact(stage.opportunityValueInr).exact}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Pipeline stage breakdown table"
+              className="overflow-x-auto flex-1"
+            >
+              <table className="w-full text-left text-xs border-collapse">
+                <caption className="sr-only">Pipeline stage breakdown table</caption>
+                <thead>
+                  <tr className="border-b border-[#E2E8F0] dark:border-[#2A3331] bg-[#F8FAF9] dark:bg-[#111514] text-[11px] font-semibold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8]">
+                    <th scope="col" className="px-4 py-2.5">Stage</th>
+                    <th scope="col" className="px-3 py-2.5">Type</th>
+                    <th scope="col" className="px-3 py-2.5 text-right">Leads</th>
+                    <th scope="col" className="px-3 py-2.5 text-right">% Total</th>
+                    <th scope="col" className="px-4 py-2.5 text-right">Est. Value</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1F5F4] dark:divide-[#202726] tabular-nums">
+                  {data.pipeline.stages.map((stage) => {
+                    const valFmt = formatInrCompact(stage.opportunityValueInr);
                     return (
-                      <div
-                        key={lead.id}
-                        className="p-3 rounded-xl bg-[#F8FAF9] dark:bg-[#111514] border border-[#E2E8F0] dark:border-[#334155] flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-3 text-xs"
+                      <tr key={stage.id} className="hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120]">
+                        <td className="px-4 py-2.5 font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => onNavigateToStage?.(stage.id)}
+                            className="text-[#00695C] dark:text-[#80D5C4] hover:underline"
+                          >
+                            {stage.title}
+                          </button>
+                        </td>
+                        <td className="px-3 py-2.5 capitalize text-[#475569] dark:text-[#94A3B8]">{stage.category}</td>
+                        <td className="px-3 py-2.5 text-right font-semibold text-[#0F172A] dark:text-[#F1F5F9]">{stage.count}</td>
+                        <td className="px-3 py-2.5 text-right text-[#475569] dark:text-[#94A3B8]">{stage.shareOfTotalPct.toFixed(1)}%</td>
+                        <td className="px-4 py-2.5 text-right font-mono text-[#0F172A] dark:text-[#F1F5F9]" title={valFmt.exact}>
+                          {valFmt.compact}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {/* SECTION E: Operational Workload — Actionable Callback Schedule */}
+        <section
+          id="dashboard-callback-schedule"
+          aria-labelledby="heading-schedule"
+          className="xl:col-span-5 bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl overflow-hidden flex flex-col"
+        >
+          <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#2A3331] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 id="heading-schedule" className="text-sm font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9]">
+                Operational Workload · Callbacks
+              </h2>
+              <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
+                Scheduled lead follow-up reminders in your authorized scope
+              </p>
+            </div>
+            <div role="tablist" aria-label="Callback schedule filter" className="flex items-center gap-1 bg-[#F1F5F4] dark:bg-[#1B2120] p-0.5 rounded-lg">
+              {(
+                [
+                  { id: 'overdue', label: 'Overdue', count: followUpSnap.overdueCount },
+                  { id: 'due_today', label: 'Today', count: followUpSnap.dueTodayCount },
+                  { id: 'upcoming', label: 'Upcoming', count: followUpSnap.upcomingCount },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={scheduleTab === tab.id}
+                  onClick={() => setScheduleTab(tab.id)}
+                  className={`h-7 px-2.5 rounded-md text-[11px] font-semibold tabular-nums ${
+                    scheduleTab === tab.id
+                      ? 'bg-white dark:bg-[#242C2A] text-[#0F172A] dark:text-[#F1F5F9] shadow-2xs'
+                      : 'text-[#475569] dark:text-[#94A3B8]'
+                  }`}
+                >
+                  {tab.label} ({tab.count})
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex-1 divide-y divide-[#F1F5F4] dark:divide-[#202726]">
+            {activeScheduleItems.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#475569] dark:text-[#94A3B8] space-y-1">
+                <Calendar className="w-5 h-5 mx-auto text-[#64748B]" aria-hidden="true" />
+                <p className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                  {scheduleTab === 'overdue'
+                    ? 'No overdue callbacks'
+                    : scheduleTab === 'due_today'
+                    ? 'No callbacks due today'
+                    : 'No upcoming callbacks scheduled'}
+                </p>
+                <p>
+                  {followUpSnap.unscheduledFollowUpStageCount > 0
+                    ? `${followUpSnap.unscheduledFollowUpStageCount} lead(s) in Follow-up stage do not have a reminder timestamp set.`
+                    : 'Schedule reminders from a lead profile or call disposition to populate this queue.'}
+                </p>
+              </div>
+            ) : (
+              activeScheduleItems.slice(0, 6).map((cb) => (
+                <div
+                  key={cb.leadId}
+                  className="px-4 py-2.5 flex items-center justify-between gap-2 hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120]/70"
+                >
+                  <div className="min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => openLeadById(cb.leadId)}
+                      className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] hover:text-[#00695C] dark:hover:text-[#80D5C4] hover:underline truncate block text-left"
+                    >
+                      {cb.leadName}
+                    </button>
+                    <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] flex items-center gap-1.5 tabular-nums">
+                      <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>{formatDateTimeShort(cb.callbackReminder, tz)}</span>
+                      <span>·</span>
+                      <span className="truncate">{cb.assigneeName}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {canCall && (
+                      <button
+                        type="button"
+                        onClick={() => callLeadById(cb.leadId)}
+                        aria-label={`Call ${cb.leadName}`}
+                        className="min-h-[32px] px-2.5 rounded-lg border border-[#CBD5E1] dark:border-[#334155] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] hover:bg-[#F1F5F4] dark:hover:bg-[#242C2A] inline-flex items-center gap-1"
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate">
-                            {lead.name}
-                          </div>
-                          <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8] truncate">
-                            {company ? `${company} · ` : ''}{lead.phone}
-                          </div>
-                        </div>
+                        <Phone className="w-3 h-3 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                        <span>Call</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+      </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          {onStartCall && (
-                            <Button
-                              variant="tonal"
-                              size="sm"
-                              onClick={() => onStartCall(lead)}
-                              leftIcon={<PhoneCall className="w-3.5 h-3.5" />}
-                            >
-                              Call
-                            </Button>
-                          )}
+      {/* ===================================================================== */}
+      {/* SECTION F: TEAM PERFORMANCE (Managers/Admins) OR PERSONAL SUMMARY     */}
+      {/* ===================================================================== */}
+      {isManagerOrExec ? (
+        <section
+          id="dashboard-team-performance"
+          aria-labelledby="heading-team-performance"
+          className="bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl overflow-hidden"
+        >
+          <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#2A3331] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2
+                id="heading-team-performance"
+                className="text-sm font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9]"
+              >
+                Team Performance &amp; Workload ({data.period.label})
+              </h2>
+              <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
+                Authorized representative calls, talk time, active queue, and estimated won opportunity value
+              </p>
+            </div>
+            <div className="flex items-center gap-2 text-[11px] text-[#475569] dark:text-[#94A3B8]">
+              <Info className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{data.teamPerformance.targetsStatus.label}</span>
+            </div>
+          </div>
 
-                          {onSelectLead && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => onSelectLead(lead)}
-                            >
-                              View
-                            </Button>
-                          )}
-                        </div>
-                      </div>
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Team performance and workload table"
+            className="overflow-x-auto"
+          >
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-[#E2E8F0] dark:border-[#2A3331] bg-[#F8FAF9] dark:bg-[#111514] text-[11px] font-semibold uppercase tracking-wider text-[#475569] dark:text-[#94A3B8]">
+                  <th scope="col" className="px-4 py-2.5">Representative</th>
+                  <th scope="col" className="px-3 py-2.5 text-right">Calls</th>
+                  <th scope="col" className="px-3 py-2.5 text-right">Connect Rate</th>
+                  <th scope="col" className="px-3 py-2.5 text-right">Talk Time</th>
+                  <th scope="col" className="px-3 py-2.5 text-right">Outbound Msgs</th>
+                  <th scope="col" className="px-3 py-2.5 text-right">Active Leads</th>
+                  <th scope="col" className="px-3 py-2.5 text-right">Overdue</th>
+                  <th scope="col" className="px-4 py-2.5 text-right">Won Opp. Value (Est.)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1F5F4] dark:divide-[#202726] tabular-nums">
+                {data.teamPerformance.rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="px-4 py-6 text-center text-[#475569] dark:text-[#94A3B8]">
+                      No representative activity recorded in this scope and period.
+                    </td>
+                  </tr>
+                ) : (
+                  data.teamPerformance.rows.map((rep) => {
+                    const wonFmt = formatInrCompact(rep.wonOpportunityValueInrInPeriod);
+                    return (
+                      <tr key={rep.repId} className="hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120]/70">
+                        <td className="px-4 py-2.5 font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                          {rep.repName}
+                          <span className="ml-1.5 text-[10px] font-normal uppercase text-[#64748B] dark:text-[#94A3B8]">
+                            {rep.role}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                          {rep.callsInPeriod}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-[#475569] dark:text-[#94A3B8]">
+                          {rep.connectRatePct !== null ? `${rep.connectRatePct}%` : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono text-[#334155] dark:text-[#CBD5E1]">
+                          {formatDurationCompact(rep.talkDurationSecondsInPeriod)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-[#475569] dark:text-[#94A3B8]">
+                          {rep.messagesOutboundInPeriod}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-[#0F172A] dark:text-[#F1F5F9]">
+                          {rep.activeLeadsCount}
+                        </td>
+                        <td
+                          className={`px-3 py-2.5 text-right font-semibold ${
+                            rep.overdueFollowUpsCount > 0
+                              ? 'text-rose-700 dark:text-rose-300'
+                              : 'text-[#475569] dark:text-[#94A3B8]'
+                          }`}
+                        >
+                          {rep.overdueFollowUpsCount}
+                        </td>
+                        <td
+                          className="px-4 py-2.5 text-right font-mono font-semibold text-[#0F172A] dark:text-[#F1F5F9]"
+                          title={`${rep.wonCountInPeriod} won in period · Exact: ${wonFmt.exact}`}
+                        >
+                          {wonFmt.compact}
+                        </td>
+                      </tr>
                     );
                   })
                 )}
-              </CardContent>
-            </Card>
+              </tbody>
+              {data.teamPerformance.rows.length > 0 && (
+                <tfoot>
+                  <tr className="border-t border-[#CBD5E1] dark:border-[#334155] bg-[#F8FAF9] dark:bg-[#111514] font-semibold tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
+                    <td className="px-4 py-2.5">Scope Total</td>
+                    <td className="px-3 py-2.5 text-right">{data.teamPerformance.totals.callsInPeriod}</td>
+                    <td className="px-3 py-2.5 text-right">
+                      {data.teamPerformance.totals.callsInPeriod > 0
+                        ? `${((data.teamPerformance.totals.connectedCallsInPeriod / data.teamPerformance.totals.callsInPeriod) * 100).toFixed(1)}%`
+                        : '—'}
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono">
+                      {formatDurationCompact(data.teamPerformance.totals.talkDurationSecondsInPeriod)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right">{data.teamPerformance.totals.messagesOutboundInPeriod}</td>
+                    <td className="px-3 py-2.5 text-right">{data.teamPerformance.totals.activeLeadsCount}</td>
+                    <td className="px-3 py-2.5 text-right">{data.teamPerformance.totals.overdueFollowUpsCount}</td>
+                    <td
+                      className="px-4 py-2.5 text-right font-mono"
+                      title={formatInrCompact(data.teamPerformance.totals.wonOpportunityValueInrInPeriod).exact}
+                    >
+                      {formatInrCompact(data.teamPerformance.totals.wonOpportunityValueInrInPeriod).compact}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
           </div>
-        </div>
-      )}
+        </section>
+      ) : isTelecaller ? (
+        <section
+          id="dashboard-personal-focus"
+          aria-labelledby="heading-personal-focus"
+          className="bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E2E8F0] dark:border-[#2A3331]">
+            <div>
+              <h2 id="heading-personal-focus" className="text-sm font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9]">
+                My Queue &amp; Compliance Summary
+              </h2>
+              <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
+                Scoped exclusively to leads assigned to you ({data.workspace.actorName})
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigateToLeadsPreset?.('new_uncontacted')}
+                className="min-h-[34px] px-3 rounded-lg bg-[#00695C] hover:bg-[#005449] text-white text-xs font-semibold"
+              >
+                Work new leads ({data.snapshots.newAwaitingFirstContactCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateToLoanProducts?.()}
+                className="min-h-[34px] px-3 rounded-lg border border-[#CBD5E1] dark:border-[#334155] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120]"
+              >
+                Loan product catalog
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 text-xs tabular-nums">
+            <div>
+              <div className="text-[#475569] dark:text-[#94A3B8]">New awaiting first contact</div>
+              <div className="text-base font-bold text-[#0F172A] dark:text-[#F1F5F9] mt-0.5">
+                {data.snapshots.newAwaitingFirstContactCount}
+              </div>
+            </div>
+            <div>
+              <div className="text-[#475569] dark:text-[#94A3B8]">Connect rate ({data.period.label})</div>
+              <div className="text-base font-bold text-[#0F172A] dark:text-[#F1F5F9] mt-0.5">
+                {data.periodMetrics.connectedCalls.connectRatePct !== null
+                  ? `${data.periodMetrics.connectedCalls.connectRatePct}%`
+                  : 'No calls in period'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[#475569] dark:text-[#94A3B8]">Compliance-capped / opted out</div>
+              <div className="text-base font-bold text-[#0F172A] dark:text-[#F1F5F9] mt-0.5">
+                {data.snapshots.compliance.totalFlaggedLeads}
+              </div>
+            </div>
+            <div>
+              <div className="text-[#475569] dark:text-[#94A3B8]">Open support tickets</div>
+              <div className="text-base font-bold text-[#0F172A] dark:text-[#F1F5F9] mt-0.5">
+                {data.snapshots.tickets.activeTotal}
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {/* Owner also gets Workspace Configuration Readiness below Team Performance */}
+      {effectiveRole === 'owner' && renderConfigurationReadinessSection()}
+
+      {/* ===================================================================== */}
+      {/* SECTION G: SECONDARY ANALYSIS — ACTIVITY TREND & HONEST DISCLOSURES   */}
+      {/* ===================================================================== */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        <section
+          id="dashboard-activity-trend"
+          aria-labelledby="heading-activity-trend"
+          className="xl:col-span-8 bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl overflow-hidden"
+        >
+          <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#2A3331] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 id="heading-activity-trend" className="text-sm font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9]">
+                Activity Trend ({data.period.label})
+              </h2>
+              <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
+                {data.dailyTrend.granularity === 'day' ? 'Daily' : 'Weekly'} leads created and calls completed from real workspace timestamps
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 text-[11px] text-[#475569] dark:text-[#94A3B8]">
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#00695C] dark:bg-[#80D5C4]" aria-hidden="true" />
+                  <span>Leads</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-slate-400 dark:bg-slate-500" aria-hidden="true" />
+                  <span>Calls</span>
+                </span>
+              </div>
+              <div className="flex items-center gap-1 bg-[#F1F5F4] dark:bg-[#1B2120] p-0.5 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setTrendDisplayMode('visual')}
+                  aria-pressed={trendDisplayMode === 'visual'}
+                  className={`h-7 px-2 rounded-md text-[11px] font-semibold ${
+                    trendDisplayMode === 'visual'
+                      ? 'bg-white dark:bg-[#242C2A] text-[#0F172A] dark:text-[#F1F5F9]'
+                      : 'text-[#475569] dark:text-[#94A3B8]'
+                  }`}
+                >
+                  Chart
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTrendDisplayMode('table')}
+                  aria-pressed={trendDisplayMode === 'table'}
+                  className={`h-7 px-2 rounded-md text-[11px] font-semibold ${
+                    trendDisplayMode === 'table'
+                      ? 'bg-white dark:bg-[#242C2A] text-[#0F172A] dark:text-[#F1F5F9]'
+                      : 'text-[#475569] dark:text-[#94A3B8]'
+                  }`}
+                >
+                  Table
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {trendDisplayMode === 'visual' ? (
+            <div className="p-4">
+              {data.dailyTrend.points.every((p) => p.leadsCreated === 0 && p.callsCompleted === 0) ? (
+                <div className="py-8 text-center text-xs text-[#475569] dark:text-[#94A3B8]">
+                  No leads created or calls logged during {data.period.label}.
+                </div>
+              ) : (
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Activity trend chart"
+                  className="overflow-x-auto"
+                >
+                  <div className="min-w-[320px] h-36 flex items-end gap-1.5 pt-4">
+                    {data.dailyTrend.points.map((pt) => {
+                      const leadH = Math.round((pt.leadsCreated / maxTrendValue) * 100);
+                      const callH = Math.round((pt.callsCompleted / maxTrendValue) * 100);
+                      return (
+                        <div
+                          key={pt.bucketKey}
+                          title={`${pt.label}: ${pt.leadsCreated} leads created, ${pt.callsCompleted} calls completed, ${pt.messagesSent} messages`}
+                          className="flex-1 min-w-[14px] flex flex-col items-center gap-1 h-full justify-end"
+                        >
+                          <div className="w-full flex-1 flex items-end justify-center gap-0.5">
+                            <div
+                              className="w-2/5 max-w-[12px] rounded-t-xs bg-[#00695C] dark:bg-[#80D5C4]"
+                              style={{ height: `${pt.leadsCreated > 0 ? Math.max(leadH, 8) : 0}%` }}
+                            />
+                            <div
+                              className="w-2/5 max-w-[12px] rounded-t-xs bg-slate-400 dark:bg-slate-500"
+                              style={{ height: `${pt.callsCompleted > 0 ? Math.max(callH, 8) : 0}%` }}
+                            />
+                          </div>
+                          {data.dailyTrend.points.length <= 14 && (
+                            <span className="text-[10px] text-[#475569] dark:text-[#94A3B8] tabular-nums truncate max-w-full">
+                              {pt.label}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <table className="sr-only">
+                <caption>Activity trend for {data.period.label}</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Date</th>
+                    <th scope="col">Leads Created</th>
+                    <th scope="col">Calls Completed</th>
+                    <th scope="col">Messages</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.dailyTrend.points.map((pt) => (
+                    <tr key={pt.bucketKey}>
+                      <td>{pt.label}</td>
+                      <td>{pt.leadsCreated}</td>
+                      <td>{pt.callsCompleted}</td>
+                      <td>{pt.messagesSent}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Activity trend data table"
+              className="max-h-60 overflow-y-auto overflow-x-auto"
+            >
+              <table className="w-full text-left text-xs border-collapse tabular-nums">
+                <thead>
+                  <tr className="border-b border-[#E2E8F0] dark:border-[#2A3331] bg-[#F8FAF9] dark:bg-[#111514] text-[11px] font-semibold uppercase text-[#475569] dark:text-[#94A3B8]">
+                    <th scope="col" className="px-4 py-2">Bucket</th>
+                    <th scope="col" className="px-3 py-2 text-right">Leads Created</th>
+                    <th scope="col" className="px-3 py-2 text-right">Calls Completed</th>
+                    <th scope="col" className="px-4 py-2 text-right">Messages</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1F5F4] dark:divide-[#202726]">
+                  {data.dailyTrend.points.map((pt) => (
+                    <tr key={pt.bucketKey}>
+                      <td className="px-4 py-1.5 font-medium text-[#0F172A] dark:text-[#F1F5F9]">{pt.label}</td>
+                      <td className="px-3 py-1.5 text-right">{pt.leadsCreated}</td>
+                      <td className="px-3 py-1.5 text-right">{pt.callsCompleted}</td>
+                      <td className="px-4 py-1.5 text-right">{pt.messagesSent}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {/* Secondary Operational Links & Honest Metric Disclosures */}
+        <section
+          aria-labelledby="heading-disclosures"
+          className="xl:col-span-4 bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl p-4 flex flex-col justify-between gap-4"
+        >
+          <div className="space-y-3">
+            <h2 id="heading-disclosures" className="text-sm font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9]">
+              Quick Navigation &amp; Data Scope
+            </h2>
+            <div className="grid grid-cols-2 gap-2">
+              {!isTelecaller && onNavigateToReports && (
+                <button
+                  type="button"
+                  onClick={onNavigateToReports}
+                  className="p-2.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A3331] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] text-left text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] inline-flex items-center gap-2"
+                >
+                  <FileBarChart2 className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
+                  <span>Reports</span>
+                </button>
+              )}
+              {onNavigateToSupport && (
+                <button
+                  type="button"
+                  onClick={onNavigateToSupport}
+                  className="p-2.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A3331] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] text-left text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] inline-flex items-center justify-between gap-1"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <LifeBuoy className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
+                    <span>Support</span>
+                  </span>
+                  <span className="text-[11px] tabular-nums text-[#475569] dark:text-[#94A3B8]">
+                    {data.snapshots.tickets.activeTotal}
+                  </span>
+                </button>
+              )}
+              {onNavigateToCompliance && (
+                <button
+                  type="button"
+                  onClick={onNavigateToCompliance}
+                  className="p-2.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A3331] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] text-left text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] inline-flex items-center justify-between gap-1"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <ShieldAlert className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
+                    <span>Compliance</span>
+                  </span>
+                  <span className="text-[11px] tabular-nums text-[#475569] dark:text-[#94A3B8]">
+                    {data.snapshots.compliance.totalFlaggedLeads}
+                  </span>
+                </button>
+              )}
+              {onNavigateToLoanProducts && (
+                <button
+                  type="button"
+                  onClick={onNavigateToLoanProducts}
+                  className="p-2.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A3331] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] text-left text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] inline-flex items-center gap-2"
+                >
+                  <Landmark className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
+                  <span>Loan Products</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-[#E2E8F0] dark:border-[#2A3331] space-y-1.5 text-[11px] text-[#475569] dark:text-[#94A3B8]">
+            <p className="font-semibold text-[#0F172A] dark:text-[#E2E8F0] flex items-center gap-1.5">
+              <Info className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
+              <span>Metric &amp; Financial Scope Disclosure</span>
+            </p>
+            <p>{data.disclosures.recognizedRevenue.reason}</p>
+            <p>{data.disclosures.disbursedLoanValue.reason}</p>
+          </div>
+        </section>
+      </div>
     </div>
   );
 };

@@ -325,10 +325,10 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
               <div className="w-8 h-8 rounded-full bg-[#00695C] flex items-center justify-center shrink-0">
                 <MessageSquare className="w-4 h-4 text-white" aria-hidden="true" />
               </div>
-              <h2 className="text-sm font-semibold tracking-tight text-[#0F172A] dark:text-[#F1F5F9] m3-title-small">Messages</h2>
+              <h1 className="text-base font-bold tracking-tight text-[#18211F] dark:text-[#F1F5F3] font-heading">Messages</h1>
             </div>
-            <span className="text-[10px] font-medium uppercase bg-[#CCE8E1] dark:bg-[#004F46] text-[#00201B] dark:text-[#A3F2E4] px-2.5 py-0.5 rounded-full">
-              Simulated Queue
+            <span className="text-[10px] font-semibold uppercase bg-[#CCE8E1] dark:bg-[#004F46] text-[#00201B] dark:text-[#A3F2E4] px-2.5 py-0.5 rounded-md">
+              CRM Queue Only
             </span>
           </div>
 
@@ -448,8 +448,13 @@ export const WhatsAppView: React.FC<WhatsAppViewProps> = ({
             </div>
           </div>
 
-          {/* Quick Reply Canned Templates Bar */}
-          <div className="bg-[#F8FAF9]/95 dark:bg-[#161A19]/95 border-b border-[#E2E8F0]/30 dark:border-[#334155]/30 px-3 sm:px-4 py-2 flex items-center space-x-2 overflow-x-auto no-scrollbar shrink-0">
+          {/* Quick Reply Canned Templates Bar (UX-003: keyboard focusable) */}
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Quick reply message templates"
+            className="bg-[#F7F9F8]/95 dark:bg-[#171D1B]/95 border-b border-[#D8E0DD]/50 dark:border-[#34403C]/50 px-3 sm:px-4 py-2 flex items-center space-x-2 overflow-x-auto no-scrollbar shrink-0"
+          >
             <span className="text-[10px] font-medium uppercase tracking-wider text-[#475569] dark:text-[#94A3B8] whitespace-nowrap flex items-center space-x-1 shrink-0">
               <Zap className="w-3 h-3 text-amber-500" aria-hidden="true" />
               <span>Quick Templates:</span>

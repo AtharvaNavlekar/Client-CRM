@@ -45,6 +45,7 @@ import {
 import { api } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import { AccountSecurity } from '../auth/AccountSecurity';
 
 interface SettingsViewProps {
   onDataReset: () => void;
@@ -65,7 +66,7 @@ const ALL_AVAILABLE_ACTIONS: { id: Action; label: string; short: string; descrip
 export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSettingsUpdated }) => {
   const { currentUser, users, refreshUsers } = useAuth();
   const { theme, setTheme } = useTheme();
-  const [activeTab, setActiveTab] = useState<'automation' | 'pipeline' | 'fields' | 'rbac' | 'backups' | 'audit'>('pipeline');
+  const [activeTab, setActiveTab] = useState<'automation' | 'pipeline' | 'fields' | 'rbac' | 'security' | 'audit'>('pipeline');
 
   // Pipeline Stages State
   const [pipelineStages, setPipelineStages] = useState<PipelineStageConfig[]>([]);
@@ -395,11 +396,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
             <Settings className="w-5 h-5 text-teal-300" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+            <h1 className="text-lg sm:text-xl font-bold text-[#18211F] dark:text-[#F1F5F3] font-heading tracking-tight">
               System Settings &amp; CRM Configurations
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Lead auto-assignment, custom fields, pipeline stages, RBAC permissions, and snapshots
+            </h1>
+            <p className="text-xs text-[#52605C] dark:text-[#AFBBB7]">
+              Personal security preferences alongside workspace pipeline stages, custom fields, RBAC governance, and audit trail
             </p>
           </div>
         </div>
@@ -407,95 +408,136 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
         <button
           type="button"
           onClick={handleResetDefaults}
-          className="px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition-colors flex items-center space-x-1.5 whitespace-nowrap shrink-0"
+          className="px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-semibold text-[#18211F] dark:text-[#F1F5F3] bg-[#F1F5F3] dark:bg-[#202825] hover:bg-[#E7F2EF] dark:hover:bg-[#26302C] border border-[#D8E0DD] dark:border-[#34403C] transition-colors flex items-center space-x-1.5 whitespace-nowrap shrink-0"
         >
           <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Refresh Workspace Data</span>
         </button>
       </div>
 
-      {/* Tabs bar */}
-      <div role="tablist" aria-label="Settings sections" className="flex border-b border-slate-200 dark:border-slate-800 space-x-5 sm:space-x-6 overflow-x-auto no-scrollbar">
-        <button
-          id="tab-automation"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'automation'}
-          onClick={() => setActiveTab('automation')}
-          className={`min-h-[44px] pb-3 text-xs font-bold border-b-2 transition-all whitespace-nowrap shrink-0 flex items-center space-x-2 ${
-            activeTab === 'automation'
-              ? 'border-[#00695C] text-[#00695C] dark:text-[#80D5C4]'
-              : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-          }`}
+      {/* Hierarchical Settings Layout: Personal vs Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-[248px_minmax(0,1fr)] gap-5 items-start">
+        <aside
+          aria-label="Settings navigation"
+          className="bg-white dark:bg-[#171D1B] rounded-2xl border border-[#D8E0DD] dark:border-[#34403C] p-2.5 lg:sticky lg:top-4 shadow-xs"
         >
-          <Zap className="w-4 h-4 text-amber-500" aria-hidden="true" />
-          <span>Auto-Assignment &amp; Routing</span>
-        </button>
+          <div
+            role="tablist"
+            aria-label="Settings sections"
+            tabIndex={0}
+            className="flex lg:flex-col gap-1 overflow-x-auto lg:overflow-x-visible no-scrollbar focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] rounded-xl"
+          >
+            <div className="hidden lg:block px-2.5 pt-1.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#52605C] dark:text-[#AFBBB7]">
+              Personal
+            </div>
+            <button
+              id="tab-security"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'security'}
+              onClick={() => setActiveTab('security')}
+              className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center space-x-2.5 text-left ${
+                activeTab === 'security'
+                  ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
+                  : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
+              }`}
+            >
+              <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Account Security</span>
+            </button>
 
-        <button
-          id="tab-pipeline"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'pipeline'}
-          onClick={() => setActiveTab('pipeline')}
-          className={`min-h-[44px] pb-3 text-xs font-bold border-b-2 transition-all whitespace-nowrap shrink-0 flex items-center space-x-2 ${
-            activeTab === 'pipeline'
-              ? 'border-[#00695C] text-[#00695C] dark:text-[#80D5C4]'
-              : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-          }`}
-        >
-          <Layers className="w-4 h-4 text-[#1E293B] dark:text-teal-300" aria-hidden="true" />
-          <span>Pipeline Stages</span>
-        </button>
+            <button
+              id="tab-automation"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'automation'}
+              onClick={() => setActiveTab('automation')}
+              className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center space-x-2.5 text-left ${
+                activeTab === 'automation'
+                  ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
+                  : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
+              }`}
+            >
+              <Zap className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <span>Assignment &amp; Theme</span>
+            </button>
 
-        <button
-          id="tab-fields"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'fields'}
-          onClick={() => setActiveTab('fields')}
-          className={`min-h-[44px] pb-3 text-xs font-bold border-b-2 transition-all whitespace-nowrap shrink-0 flex items-center space-x-2 ${
-            activeTab === 'fields'
-              ? 'border-[#00695C] text-[#00695C] dark:text-[#80D5C4]'
-              : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-          }`}
-        >
-          <Sliders className="w-4 h-4 text-indigo-500" aria-hidden="true" />
-          <span>Custom Fields ({customFields.length})</span>
-        </button>
+            <div className="hidden lg:block px-2.5 pt-3 pb-1 mt-1 border-t border-[#D8E0DD]/70 dark:border-[#34403C]/70 text-[10px] font-bold uppercase tracking-wider text-[#52605C] dark:text-[#AFBBB7]">
+              Workspace
+            </div>
+            <button
+              id="tab-pipeline"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'pipeline'}
+              onClick={() => setActiveTab('pipeline')}
+              className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center space-x-2.5 text-left ${
+                activeTab === 'pipeline'
+                  ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
+                  : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
+              }`}
+            >
+              <Layers className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Pipeline Stages</span>
+            </button>
 
-        <button
-          id="tab-rbac"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'rbac'}
-          onClick={() => setActiveTab('rbac')}
-          className={`min-h-[44px] pb-3 text-xs font-bold border-b-2 transition-all whitespace-nowrap shrink-0 flex items-center space-x-2 ${
-            activeTab === 'rbac'
-              ? 'border-[#00695C] text-[#00695C] dark:text-[#80D5C4]'
-              : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-          }`}
-        >
-          <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-          <span>Role Permissions (RBAC)</span>
-        </button>
+            <button
+              id="tab-fields"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'fields'}
+              onClick={() => setActiveTab('fields')}
+              className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center justify-between gap-2 text-left ${
+                activeTab === 'fields'
+                  ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
+                  : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
+              }`}
+            >
+              <span className="flex items-center space-x-2.5">
+                <Sliders className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Custom Fields</span>
+              </span>
+              <span className="text-[11px] font-bold tabular-nums opacity-80">{customFields.length}</span>
+            </button>
 
-        <button
-          id="tab-audit"
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'audit'}
-          onClick={() => setActiveTab('audit')}
-          className={`min-h-[44px] pb-3 text-xs font-bold border-b-2 transition-all whitespace-nowrap shrink-0 flex items-center space-x-2 ${
-            activeTab === 'audit'
-              ? 'border-[#00695C] text-[#00695C] dark:text-[#80D5C4]'
-              : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-          }`}
-        >
-          <FileText className="w-4 h-4" aria-hidden="true" />
-          <span>Audit Trail ({auditLogs.length})</span>
-        </button>
-      </div>
+            <button
+              id="tab-rbac"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'rbac'}
+              onClick={() => setActiveTab('rbac')}
+              className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center space-x-2.5 text-left ${
+                activeTab === 'rbac'
+                  ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
+                  : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
+              }`}
+            >
+              <Shield className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+              <span>Role Permissions</span>
+            </button>
+
+            <button
+              id="tab-audit"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'audit'}
+              onClick={() => setActiveTab('audit')}
+              className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center justify-between gap-2 text-left ${
+                activeTab === 'audit'
+                  ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
+                  : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
+              }`}
+            >
+              <span className="flex items-center space-x-2.5">
+                <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Audit Trail</span>
+              </span>
+              <span className="text-[11px] font-bold tabular-nums opacity-80">{auditLogs.length}</span>
+            </button>
+          </div>
+        </aside>
+
+        <div className="min-w-0 space-y-5">
 
       {/* TAB 1: Lead Assignment & Theme */}
       {activeTab === 'automation' && (
@@ -881,7 +923,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Role permissions matrix table"
+              className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+            >
               <table className="w-full min-w-[760px] text-left text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-semibold border-b border-slate-200 dark:border-slate-700">
@@ -1121,7 +1168,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
               </form>
             )}
 
-            <div className="overflow-x-auto">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Registered team personnel table"
+              className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+            >
               <table className="w-full min-w-[680px] text-left text-xs">
                 <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-semibold border-b border-slate-200 dark:border-slate-700">
                   <tr>
@@ -1224,7 +1276,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
           </div>
 
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
-            <div className="overflow-x-auto">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Workspace audit trail table"
+              className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+            >
               <table className="w-full min-w-[760px] text-left text-xs tabular-nums">
                 <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-semibold border-b border-slate-200 dark:border-slate-700">
                   <tr>
@@ -1293,6 +1350,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
           </div>
         </div>
       )}
+
+      {/* TAB: Account Security & MFA */}
+      {activeTab === 'security' && (
+        <div className="max-w-2xl">
+          <AccountSecurity key={currentUser?.id} variant="panel" />
+        </div>
+      )}
+        </div>
+      </div>
     </div>
   );
 };

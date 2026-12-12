@@ -701,7 +701,11 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
       </section>
 
       {/* 3. Navigation Tabs */}
-      <nav aria-label="Lead profile tabs" className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 flex space-x-1 sm:space-x-4 overflow-x-auto no-scrollbar">
+      <nav
+        aria-label="Lead profile tabs"
+        tabIndex={0}
+        className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 flex space-x-1 sm:space-x-4 overflow-x-auto no-scrollbar focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+      >
         {[
           { id: 'overview', label: 'Overview', icon: FileText },
           { id: 'activity', label: 'Activity Timeline', icon: History, badge: combinedTimeline.length },

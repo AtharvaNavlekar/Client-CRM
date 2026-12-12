@@ -44,7 +44,12 @@ export function DataTable<T>({
     <div
       className={`w-full overflow-hidden border border-[#E2E8F0] dark:border-[#334155] rounded-2xl bg-[#FFFFFF] dark:bg-[#161A19] shadow-2xs font-body ${className}`}
     >
-      <div className="w-full overflow-x-auto">
+      <div
+        tabIndex={0}
+        role="region"
+        aria-label="Data table"
+        className="w-full overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+      >
         <table className="w-full text-left border-collapse">
           <thead>
             <tr

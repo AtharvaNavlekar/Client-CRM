@@ -33,23 +33,23 @@ Prepare a clean staging tenant seeded with synthetic Indian automotive-finance l
 - **T-TC-03 (1-to-1 Follow-up Message & RBAC Boundary):** Navigate to `/messages` (mobile bottom nav or desktop sidebar), identify the simulated delivery queue disclosure, and verify that restricted bulk CSV export/import and executive reports are clearly bounded without broken controls.
 
 ### 2.2 Team Leader Workflow (`tl`)
-- **T-TL-01 (Bottleneck Triage via Dashboard -> Leads):** Open `/dashboard`, click a pipeline stage filter, verify `/leads` opens filtered to that stage, and bulk-reassign 2 leads within the team.
+- **T-TL-01 (Dashboard Action Center & Bottleneck Triage):** Open `/dashboard`, switch the reporting period (`This month` -> `Last 30 days`), inspect `Requires Attention`, click a pipeline stage bar or `Open Pipeline` KPI to open filtered `/leads`, and bulk-reassign 2 leads within the team.
 - **T-TL-02 (Keyboard Kanban Movement):** Open `/pipeline`, move a lead from `New` to `Follow-up` using the card's stage selector without pointer drag-and-drop, and reload the page to confirm persistence.
 - **T-TL-03 (Live Rep Coaching):** Open `/leaderboard`, filter by `Week`, inspect a rep's call/follow-up breakdown, and export the sanitized leaderboard CSV.
 
 ### 2.3 Team Leader Head Workflow (`tl_head`)
-- **T-TH-01 (Cross-Team Reporting & Deep Linking):** Open `/reports`, inspect conversion/activity charts, copy the URL `/reports`, open `/loan-products`, use Browser Back, and reload to confirm URL state persistence.
+- **T-TH-01 (Cross-Team Dashboard, Reporting & Deep Linking):** Open `/dashboard` (verifying `ALL_TEAMS` scope and Team Performance table), open `/reports`, copy the URL `/reports`, open `/loan-products`, use Browser Back, and reload to confirm URL state persistence.
 - **T-TH-02 (Cross-Team Pipeline Audit):** Switch between `/pipeline` and `/leads`, apply Stage + Assignee filters, and verify clear feedback when clearing all filters.
 
 ### 2.4 Administrator Workflow (`it` / `cto`)
-- **T-AD-01 (Role Policy & Pipeline Settings):** Open `/settings`, navigate all 5 configuration tabs, inspect role permission toggles, and verify dynamic team names load accurately.
+- **T-AD-01 (Systems Dashboard Readiness & Role Settings):** Open `/dashboard` to inspect the above-the-fold `Workspace Configuration & Governance Readiness` strip, jump into `/settings`, navigate all 6 configuration tabs (including `Account Security`), inspect role permission toggles, and verify dynamic team names load accurately.
 - **T-AD-02 (Audit Trail & Support SLA):** Open `/activity`, filter approval-gated/export events, export filtered audit CSV, then open `/support` and create a synthetic support ticket using the modal dialog.
 - **T-AD-03 (Compliance Policy Governance):** Open `/compliance`, inspect quiet hours and frequency caps, verify the honest `"Carrier CNAM not connected"` notice, and export the JSON compliance policy snapshot.
 
 ### 2.5 Business Owner Workflow (`owner`)
-- **T-OW-01 (MFA / Account Security Awareness):** Sign in as Owner, complete or inspect Authenticator MFA security status, and confirm clear guidance when MFA setup is enforced.
+- **T-OW-01 (MFA / Account Security & Shortcut Controls):** Sign in as Owner, open the User Account Menu to launch the `Account security (MFA)` dialog (or inspect `/settings` -> `Account Security`), toggle the `/` search shortcut preference, and confirm clear guidance when MFA setup is enforced.
 - **T-OW-02 (Automotive Finance Loan Product Management):** Open `/loan-products`, inspect an existing product's eligibility rules, document checklist, workflow stages, and revision history, then create and activate a synthetic loan product (`QA-EV-2026`).
-- **T-OW-03 (Executive Portfolio & Theme Comfort):** Toggle Light and Dark themes on `/dashboard` and `/loan-products`, confirming readability of KPIs, status badges, and policy warnings.
+- **T-OW-03 (Executive Command Center & Theme Comfort):** Inspect `/dashboard` KPIs (confirming `Open Pipeline` Snapshot vs `Won Value (Est.)` period distinction and honest metric disclosures), toggle Light and Dark themes, and test Sidebar compact mode persistence.
 
 ---
 

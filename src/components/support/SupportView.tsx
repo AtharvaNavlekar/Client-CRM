@@ -170,11 +170,11 @@ export const SupportView: React.FC<SupportViewProps> = ({
             <LifeBuoy className="w-4 h-4 text-teal-300" />
           </div>
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              Support & SLA Desk
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              4-Hour First Response Target SLA for sales escalations, docs & tech issues
+            <h1 className="text-lg sm:text-xl font-bold text-[#18211F] dark:text-[#F1F5F3] font-heading tracking-tight">
+              Support &amp; SLA Desk
+            </h1>
+            <p className="text-xs text-[#52605C] dark:text-[#AFBBB7]">
+              4-Hour First Response Target SLA for sales escalations, docs &amp; tech issues
             </p>
           </div>
         </div>

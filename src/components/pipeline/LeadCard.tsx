@@ -1,5 +1,5 @@
 import React from 'react';
-import { Phone, MessageSquare, Clock, UserCheck, Building } from 'lucide-react';
+import { Phone, MessageSquare, Clock, UserCheck } from 'lucide-react';
 import { MaterialDropdown } from '../common/MaterialDropdown';
 import { Lead, LeadStage, User } from '../../types';
 
@@ -111,61 +111,41 @@ export const LeadCard: React.FC<LeadCardProps> = ({
         ) : null}
       </div>
 
-      {/* Contact & Meta Row */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mb-2.5">
-        <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300 text-[11px]">
+      {/* Contact & Source Meta (5-data-point scannable layout: Name, Value, Contact/Source, Callback, Owner/Stage) */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#52605C] dark:text-[#AFBBB7] mb-2">
+        <span className="font-mono tabular-nums text-[#18211F] dark:text-[#F1F5F3] text-[11px]">
           {lead.phone}
         </span>
-        <span className="text-slate-300 dark:text-slate-700">·</span>
-        <span className={`text-[10px] font-medium px-2 py-0.5 rounded border ${getSourceBadge(lead.source)}`}>
+        <span className="text-[#D8E0DD] dark:text-[#34403C]" aria-hidden="true">·</span>
+        <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${getSourceBadge(lead.source)}`}>
           {lead.source}
         </span>
-        {lead.industry && (
-          <>
-            <span className="text-slate-300 dark:text-slate-700">·</span>
-            <span className="text-[11px] text-slate-600 dark:text-slate-300 inline-flex items-center gap-1">
-              <Building className="w-3 h-3 text-slate-400 shrink-0" aria-hidden="true" />
-              <span>{lead.industry}</span>
-            </span>
-          </>
-        )}
       </div>
-
-      {/* Notes / Requirement Preview */}
-      {lead.notes && (
-        <p
-          onClick={() => onOpenDetail(lead)}
-          className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-900/60 p-2.5 rounded-lg mb-3 line-clamp-2 leading-relaxed border border-slate-100 dark:border-slate-800/60 cursor-pointer hover:bg-slate-100/70 dark:hover:bg-slate-800/60 transition-colors"
-          title={lead.notes}
-        >
-          "{lead.notes}"
-        </p>
-      )}
 
       {/* Callback Reminder Indicator */}
       {lead.callbackReminder && (
         <div
-          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium mb-2.5 border ${
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium mb-2 border ${
             isCallbackOverdue
               ? 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
               : isCallbackDue
               ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
-              : 'bg-slate-50 text-slate-700 border-slate-200 dark:bg-slate-800/60 dark:text-slate-300 dark:border-slate-700'
+              : 'bg-[#F7F9F8] text-[#52605C] border-[#D8E0DD] dark:bg-[#202825] dark:text-[#AFBBB7] dark:border-[#34403C]'
           }`}
         >
-          <Clock className="w-3.5 h-3.5 shrink-0" />
+          <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>
-            {isCallbackOverdue ? 'Overdue Reminder' : 'Callback'}:{' '}
+            {isCallbackOverdue ? 'Overdue' : 'Callback'}:{' '}
             {new Date(lead.callbackReminder).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
           </span>
         </div>
       )}
 
       {/* Rep Assignment & Stage Row */}
-      <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs mb-3">
+      <div className="space-y-1.5 pt-2 border-t border-[#D8E0DD]/70 dark:border-[#34403C]/70 text-xs mb-2.5">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1 text-slate-600 dark:text-slate-300 shrink-0">
-            <UserCheck className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+          <div className="flex items-center gap-1 text-[#52605C] dark:text-[#AFBBB7] shrink-0">
+            <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="text-[11px]">Owner:</span>
           </div>
           <MaterialDropdown

@@ -1,0 +1,244 @@
+{
+  "timestamp": "2026-12-12T17:22:38.028Z",
+  "baseUrl": "http://127.0.0.1:3000",
+  "defectChecks": {
+    "UX-020": {
+      "passed": true,
+      "detail": "Pre-auth dark class=true, dark axe violations=0"
+    },
+    "UX-005": {
+      "passed": true,
+      "detail": "{\"ok\":true,\"overflowY\":\"auto\",\"scrollHeight\":2199,\"clientHeight\":799,\"scrolledTo\":600,\"before\":0}"
+    },
+    "UX-001": {
+      "passed": true,
+      "detail": "pristineEscape=true, dirtyConfirmBanner=true, secondEscapeClosed=true"
+    },
+    "UX-007": {
+      "passed": true,
+      "detail": "h1=Leads, savedViews=true, filterToggle=true, roundTripPersisted=true"
+    },
+    "UX-014": {
+      "passed": true,
+      "detail": "brokenImgCount=0"
+    },
+    "UX-004": {
+      "passed": true,
+      "detail": "modalLen=528, settingsTabLen=528"
+    },
+    "UX-011": {
+      "passed": true,
+      "detail": "personalGroup=true, workspaceGroup=true"
+    },
+    "UX-017": {
+      "passed": true,
+      "detail": "h1 verified across Login, Forgot, Leads, Calls, WhatsApp, Reports, Settings, Leaderboard, Support"
+    },
+    "UX-010": {
+      "passed": true,
+      "detail": "[{\"id\":\"btn-refresh-topbar\",\"w\":44,\"h\":44},{\"id\":\"btn-theme-toggle\",\"w\":44,\"h\":44}]"
+    },
+    "UX-009": {
+      "passed": true,
+      "detail": "mobileStageSelectorButtons=7"
+    },
+    "UX-002": {
+      "passed": true,
+      "detail": "label-content-name-mismatch count=0"
+    },
+    "UX-003": {
+      "passed": true,
+      "detail": "scrollable-region-focusable count=0"
+    },
+    "UX-013": {
+      "passed": true,
+      "detail": "telecallerReportsH1=Executive Reports Restricted"
+    }
+  },
+  "axeScans": [
+    {
+      "route": "/login",
+      "viewport": "1440x900",
+      "theme": "light",
+      "violations": [],
+      "passes": 21
+    },
+    {
+      "route": "/login",
+      "viewport": "1440x900",
+      "theme": "dark",
+      "violations": [],
+      "passes": 21
+    },
+    {
+      "route": "/dashboard",
+      "viewport": "1440x900",
+      "theme": "light",
+      "violations": [],
+      "passes": 32
+    },
+    {
+      "route": "/leads",
+      "viewport": "1440x900",
+      "theme": "light",
+      "violations": [],
+      "passes": 29
+    },
+    {
+      "route": "/pipeline",
+      "viewport": "1440x900",
+      "theme": "light",
+      "violations": [],
+      "passes": 24
+    },
+    {
+      "route": "/loan-products",
+      "viewport": "1440x900",
+      "theme": "light",
+      "violations": [],
+      "passes": 27
+    },
+    {
+      "route": "/calls",
+      "viewport": "1440x900",
+      "theme": "light",
+      "violations": [],
+      "passes": 27
+    },
+    {
+      "route": "/whatsapp",
+      "viewport": "1440x900",
+      "theme": "light",
+      "violations": [],
+      "passes": 25
+    },
+    {
+      "route": "/compliance",
+      "viewport": "1440x900",
+      "theme": "light",
+      "violations": [],
+      "passes": 29
+    },
+    {
+      "route": "/reports",
+      "viewport": "1440x900",
+      "theme": "light",
+      "violations": [],
+      "passes": 29
+    },
+    {
+      "route": "/settings",
+      "viewport": "1440x900",
+      "theme": "light",
+      "violations": [],
+      "passes": 28
+    },
+    {
+      "route": "/leaderboard",
+      "viewport": "1440x900",
+      "theme": "light",
+      "violations": [],
+      "passes": 26
+    },
+    {
+      "route": "/support",
+      "viewport": "1440x900",
+      "theme": "light",
+      "violations": [],
+      "passes": 24
+    },
+    {
+      "route": "/dashboard",
+      "viewport": "1440x900",
+      "theme": "dark",
+      "violations": [],
+      "passes": 32
+    },
+    {
+      "route": "/leads",
+      "viewport": "1440x900",
+      "theme": "dark",
+      "violations": [],
+      "passes": 29
+    },
+    {
+      "route": "/dashboard",
+      "viewport": "390x844",
+      "theme": "light",
+      "violations": [],
+      "passes": 31
+    },
+    {
+      "route": "/leads",
+      "viewport": "390x844",
+      "theme": "light",
+      "violations": [],
+      "passes": 27
+    },
+    {
+      "route": "/pipeline",
+      "viewport": "390x844",
+      "theme": "light",
+      "violations": [],
+      "passes": 26
+    },
+    {
+      "route": "/loan-products",
+      "viewport": "390x844",
+      "theme": "light",
+      "violations": [],
+      "passes": 28
+    },
+    {
+      "route": "/calls",
+      "viewport": "390x844",
+      "theme": "light",
+      "violations": [],
+      "passes": 27
+    },
+    {
+      "route": "/reports",
+      "viewport": "390x844",
+      "theme": "light",
+      "violations": [],
+      "passes": 27
+    },
+    {
+      "route": "/settings",
+      "viewport": "390x844",
+      "theme": "light",
+      "violations": [],
+      "passes": 28
+    }
+  ],
+  "screenshots": [
+    "01-login-desktop-light.png",
+    "02-login-desktop-dark.png",
+    "03-dashboard-owner-desktop-light.png",
+    "04-dashboard-owner-scrolled-light.png",
+    "05-add-lead-modal-desktop-light.png",
+    "06-account-security-modal-desktop-light.png",
+    "07-leads-desktop-light.png",
+    "08-pipeline-desktop-light.png",
+    "09-loan-products-desktop-light.png",
+    "10-calls-desktop-light.png",
+    "11-compliance-caller-id-desktop-light.png",
+    "12-reports-desktop-light.png",
+    "13-settings-security-desktop-light.png",
+    "14-dashboard-owner-desktop-dark.png",
+    "15-leads-desktop-dark.png",
+    "18-dashboard-mobile-light.png",
+    "16-leads-mobile-light.png",
+    "17-pipeline-mobile-light.png",
+    "19-dashboard-telecaller-desktop-light.png"
+  ],
+  "consoleErrors": [],
+  "summary": {
+    "totalScans": 22,
+    "totalAxeViolations": 0,
+    "totalAxeRulePasses": 597,
+    "allViolations": [],
+    "screenshotsCaptured": 19,
+    "consoleErrorsCount": 0
+  }
+}
