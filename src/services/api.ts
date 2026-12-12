@@ -159,6 +159,17 @@ export async function authFetch(url: string, options: RequestInit = {}): Promise
   const token = before.token;
   const headers = new Headers(options.headers || {});
 
+  const isPublicOrAuthPath =
+    path.startsWith('/api/auth/login') ||
+    path.startsWith('/api/auth/refresh') ||
+    path.startsWith('/api/auth/logout') ||
+    path.startsWith('/api/health') ||
+    path.startsWith('/api/security/events');
+
+  if (!token && !headers.has('Authorization') && !isPublicOrAuthPath) {
+    throw new ApiError('Authentication required', 401, { code: 'AUTH_REQUIRED' });
+  }
+
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }

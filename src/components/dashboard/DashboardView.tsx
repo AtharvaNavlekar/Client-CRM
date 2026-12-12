@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { Call, Lead, Message, PipelineStageConfig } from '../../types';
 import { api } from '../../services/api';
+import { sessionSnapshot } from '../../services/browserSession';
 import { useAuth, usePolicy } from '../../context/AuthContext';
 import type { LeadSpecialFilterPreset } from '../leads/LeadsListView';
 import {
@@ -209,12 +210,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [trendDisplayMode, setTrendDisplayMode] = useState<'visual' | 'table'>('visual');
   const [scheduleTab, setScheduleTab] = useState<'overdue' | 'due_today' | 'upcoming'>('overdue');
 
+  const summaryRequestIdRef = useRef(0);
+
+  const canFetchDashboardSummary = Boolean(
+    currentUser &&
+      !securityContext?.mfaSetupOnly &&
+      !(securityContext?.isPlatformStaff && !securityContext?.impersonating) &&
+      sessionSnapshot().token
+  );
+
   const fetchDashboardSummary = useCallback(
     async (
       targetPeriod: DashboardPeriodId,
       customRange?: { start: string; end: string } | null,
       announce = false
     ) => {
+      const snap = sessionSnapshot();
+      if (
+        !currentUser ||
+        securityContext?.mfaSetupOnly ||
+        (securityContext?.isPlatformStaff && !securityContext?.impersonating) ||
+        !snap.token
+      ) {
+        setIsSummaryLoading(false);
+        return;
+      }
+
+      const requestId = ++summaryRequestIdRef.current;
       setIsSummaryLoading(true);
       setSummaryError(null);
       try {
@@ -224,24 +246,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             ? { startDate: customRange.start, endDate: customRange.end }
             : {}),
         });
+        if (summaryRequestIdRef.current !== requestId) return;
         setSummary(res);
         setLastSummarySyncedAt(res.generatedAt || new Date().toISOString());
         if (announce) {
           setRefreshAnnouncement('Dashboard metrics refreshed.');
         }
       } catch (err: any) {
+        if (summaryRequestIdRef.current !== requestId) return;
+        // Silently ignore auth-transition aborts when session has just been cleared
+        if (err?.status === 401 && !sessionSnapshot().token) {
+          setIsSummaryLoading(false);
+          return;
+        }
         setSummaryError(err?.message || 'Unable to load dashboard summary. Please retry.');
         if (announce) {
           setRefreshAnnouncement('Dashboard refresh failed.');
         }
       } finally {
-        setIsSummaryLoading(false);
+        if (summaryRequestIdRef.current === requestId) {
+          setIsSummaryLoading(false);
+        }
       }
     },
-    []
+    [currentUser, securityContext?.mfaSetupOnly, securityContext?.isPlatformStaff, securityContext?.impersonating]
   );
 
   useEffect(() => {
+    if (!canFetchDashboardSummary) {
+      setIsSummaryLoading(false);
+      return;
+    }
     if (period === 'custom') {
       if (appliedCustomRange) {
         void fetchDashboardSummary('custom', appliedCustomRange);
@@ -249,7 +284,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       return;
     }
     void fetchDashboardSummary(period, null);
-  }, [period, appliedCustomRange, fetchDashboardSummary]);
+    return () => {
+      summaryRequestIdRef.current += 1;
+    };
+  }, [canFetchDashboardSummary, period, appliedCustomRange, fetchDashboardSummary]);
 
   // Select the most relevant follow-up tab automatically when summary updates
   useEffect(() => {
