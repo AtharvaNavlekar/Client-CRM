@@ -42,7 +42,7 @@ export function DataTable<T>({
 
   return (
     <div
-      className={`w-full overflow-hidden border border-[#E2E8F0] dark:border-[#334155] rounded-2xl bg-[#FFFFFF] dark:bg-[#161A19] shadow-2xs font-body ${className}`}
+      className={`w-full overflow-hidden border border-[#E2E8F0] dark:border-[#334155] rounded-[var(--dp-radius-panel)] bg-[#FFFFFF] dark:bg-[#161A19] shadow-2xs font-body ${className}`}
     >
       <div
         tabIndex={0}
@@ -58,7 +58,7 @@ export function DataTable<T>({
               }`}
             >
               {hasSelection && (
-                <th className="w-10 px-3 py-3 text-center">
+                <th className="w-9 px-2.5 py-[var(--dp-table-cell-y)] text-center">
                   <input
                     type="checkbox"
                     checked={isAllSelected}
@@ -81,7 +81,7 @@ export function DataTable<T>({
                   <th
                     key={col.key}
                     style={{ width: col.width }}
-                    className={`px-4 py-3 ${alignClass} ${col.className || ''}`}
+                    className={`px-[var(--dp-table-cell-x)] py-[var(--dp-table-cell-y)] ${alignClass} ${col.className || ''}`}
                   >
                     {col.header}
                   </th>
@@ -115,7 +115,7 @@ export function DataTable<T>({
                     }`}
                   >
                     {hasSelection && (
-                      <td className="w-10 px-3 py-3 text-center">
+                      <td className="w-9 px-2.5 py-[var(--dp-table-cell-y)] text-center">
                         <input
                           type="checkbox"
                           checked={isSelected}
@@ -137,7 +137,7 @@ export function DataTable<T>({
                       return (
                         <td
                           key={col.key}
-                          className={`px-4 py-3 ${alignClass} ${col.className || ''}`}
+                          className={`px-[var(--dp-table-cell-x)] py-[var(--dp-table-cell-y)] ${alignClass} ${col.className || ''}`}
                         >
                           {col.render ? col.render(item, index) : (item as any)[col.key]}
                         </td>
@@ -176,7 +176,7 @@ export const Pagination: React.FC<PaginationProps> = ({
 
   return (
     <div
-      className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-4 py-3 bg-[#FFFFFF] dark:bg-[#161A19] border-t border-[#E2E8F0] dark:border-[#334155] rounded-b-2xl font-body text-xs text-[#64748B] dark:text-[#94A3B8] ${className}`}
+      className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-[var(--dp-table-cell-x)] py-2 bg-[#FFFFFF] dark:bg-[#161A19] border-t border-[#E2E8F0] dark:border-[#334155] rounded-b-[var(--dp-radius-panel)] font-body text-xs text-[#64748B] dark:text-[#94A3B8] ${className}`}
     >
       <div className="tabular-nums">
         Showing <span className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">{startItem}</span> to{' '}

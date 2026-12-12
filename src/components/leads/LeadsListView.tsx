@@ -355,9 +355,20 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
         if (specialFilter === 'overdue' && (isClosed || !Number.isFinite(cbMs) || cbMs >= now)) return false;
         if (specialFilter === 'due_today' && (isClosed || !Number.isFinite(cbMs) || cbMs < now || cbMs > endOfDay.getTime())) return false;
         if (specialFilter === 'unassigned' && (isClosed || Boolean(lead.assignedRepId && lead.assignedRepId.trim()))) return false;
-        if (specialFilter === 'new_uncontacted' && lowerStage !== 'new') return false;
+        if (specialFilter === 'new_uncontacted') {
+          const isRestricted =
+            Boolean(lead.preferences?.isOptedOut) ||
+            Boolean(lead.preferences?.blockedReason) ||
+            Boolean(lead.preferences?.isPaused30Days) ||
+            lead.fatigueStatus === 'capped';
+          if (lowerStage !== 'new' || isRestricted) return false;
+        }
         if (specialFilter === 'compliance_flagged') {
-          const flagged = lead.fatigueStatus === 'capped' || Boolean(lead.preferences?.isOptedOut) || Boolean(lead.preferences?.isPaused30Days);
+          const flagged =
+            lead.fatigueStatus === 'capped' ||
+            Boolean(lead.preferences?.isOptedOut) ||
+            Boolean(lead.preferences?.blockedReason) ||
+            Boolean(lead.preferences?.isPaused30Days);
           if (!flagged) return false;
         }
       }
@@ -743,7 +754,7 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
                   type="button"
                   onClick={() => setSearchQuery('')}
                   aria-label="Clear search text"
-                  className="p-1.5 text-[#475569] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] rounded-full shrink-0"
+                  className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center p-1 text-[#475569] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] rounded-full shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>

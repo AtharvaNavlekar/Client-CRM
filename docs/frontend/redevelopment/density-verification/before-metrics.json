@@ -1,0 +1,25 @@
+{
+  "metrics": {
+    "viewport": {
+      "w": 1440,
+      "h": 900
+    },
+    "sidebarWidth": 256,
+    "topbarHeight": 56,
+    "navRowHeight": 40,
+    "h1FontSize": "20px",
+    "bodyFontSize": "16px",
+    "actionCenterTop": 233,
+    "actionCenterBottom": 529,
+    "kpiTop": 549,
+    "kpiBottom": 805,
+    "pipelineTop": 825,
+    "scrollHeight": 900,
+    "optedOutActionRowText": "mediumNew lead awaiting first contact:Opted Out CustomerOwner: Rahul Sharma·New·12 Dec, 10:44 pmCallOpen lead",
+    "optedOutHasCallButton": true
+  },
+  "leadsMetrics": {
+    "tableRowHeight": 71,
+    "visibleRows": 12
+  }
+}

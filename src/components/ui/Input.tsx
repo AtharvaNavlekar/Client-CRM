@@ -36,13 +36,13 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
             id={inputId}
             aria-invalid={Boolean(error)}
             aria-describedby={error ? `${inputId}-error` : helperText ? `${inputId}-helper` : undefined}
-            className={`w-full h-10 px-3 ${
+            className={`w-full h-[var(--dp-control-height)] px-3 ${
               leftIcon ? 'pl-9' : ''
             } ${rightIcon ? 'pr-9' : ''} bg-[#FFFFFF] dark:bg-[#161A19] border ${
               error
                 ? 'border-[#BA1A1A] dark:border-[#FFB4AB] focus:ring-[#BA1A1A]/25'
                 : 'border-[#64748B]/50 dark:border-[#7E8FA6]/60 focus:border-[#00695C] dark:focus:border-[#80D5C4] focus:ring-[#00695C]/25'
-            } rounded-xl text-sm text-[#0F172A] dark:text-[#F1F5F9] placeholder-[#475569] dark:placeholder-[#94A3B8] focus:outline-none focus:ring-2 transition-colors shadow-2xs disabled:bg-[#F1F5F4] dark:disabled:bg-[#1F2423] disabled:text-[#475569] dark:disabled:text-[#94A3B8] ${className}`}
+            } rounded-[var(--dp-radius-control)] text-sm text-[#0F172A] dark:text-[#F1F5F9] placeholder-[#475569] dark:placeholder-[#94A3B8] focus:outline-none focus:ring-2 transition-colors shadow-2xs disabled:bg-[#F1F5F4] dark:disabled:bg-[#1F2423] disabled:text-[#475569] dark:disabled:text-[#94A3B8] ${className}`}
             {...props}
           />
 

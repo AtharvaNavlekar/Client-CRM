@@ -43,8 +43,9 @@ import {
   Team
 } from '../../types';
 import { api } from '../../services/api';
+import { sessionSnapshot } from '../../services/browserSession';
 import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
+import { useTheme, type UiDensity } from '../../context/ThemeContext';
 import { AccountSecurity } from '../auth/AccountSecurity';
 
 interface SettingsViewProps {
@@ -64,8 +65,8 @@ const ALL_AVAILABLE_ACTIONS: { id: Action; label: string; short: string; descrip
 ];
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSettingsUpdated }) => {
-  const { currentUser, users, refreshUsers } = useAuth();
-  const { theme, setTheme } = useTheme();
+  const { currentUser, users, refreshUsers, securityContext } = useAuth();
+  const { theme, setTheme, density, setDensity } = useTheme();
   const [activeTab, setActiveTab] = useState<'automation' | 'pipeline' | 'fields' | 'rbac' | 'security' | 'audit'>('pipeline');
 
   // Pipeline Stages State
@@ -109,7 +110,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
     setTimeout(() => setNotification(null), 3000);
   };
 
+  const canFetchTenantSettings = Boolean(
+    currentUser &&
+      !securityContext?.mfaSetupOnly &&
+      !(securityContext?.isPlatformStaff && !securityContext?.impersonating) &&
+      sessionSnapshot().token
+  );
+
   const fetchSettings = async () => {
+    if (!canFetchTenantSettings) return;
     try {
       const [data, teamsData] = await Promise.all([
         api.getSettings(),
@@ -127,12 +136,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
         if (data.customFields) setCustomFields(data.customFields);
         if (data.rolePermissions) setRolePermissions(data.rolePermissions);
       }
-    } catch (e) {
+    } catch (e: any) {
+      if (e?.status === 401 && !sessionSnapshot().token) return;
       console.error('Failed to load settings:', e);
     }
   };
 
   const fetchAuditLogs = async () => {
+    if (!canFetchTenantSettings) return;
     try {
       const data = await api.getAuditLogs();
       setAuditLogs(Array.isArray(data) ? data : []);
@@ -143,11 +154,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
   };
 
   useEffect(() => {
+    if (!canFetchTenantSettings) return;
     fetchSettings();
     if (activeTab === 'audit') {
       fetchAuditLogs();
     }
-  }, [activeTab]);
+  }, [activeTab, canFetchTenantSettings]);
 
   // Handler: Save Custom Fields
   const handleAddCustomField = async (e: React.FormEvent) => {
@@ -635,6 +647,88 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
               </button>
             </div>
           </div>
+
+          {/* Interface Density Preference (DPC-UXR-018) */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center space-x-2">
+                  <Sliders className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                  <span>Interface density</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xl">
+                  Adjust spacing, navigation scale, and table density for desktop screens without browser zoom. Mobile touch targets remain comfortable in all modes.
+                </p>
+              </div>
+            </div>
+
+            <div
+              role="radiogroup"
+              aria-label="Interface density"
+              className="grid grid-cols-1 md:grid-cols-3 gap-3.5"
+            >
+              {(
+                [
+                  {
+                    id: 'compact' as UiDensity,
+                    label: 'Compact',
+                    badge: 'Default on desktop',
+                    description: 'Maximum information visibility for high-velocity sales operations.',
+                  },
+                  {
+                    id: 'comfortable' as UiDensity,
+                    label: 'Comfortable',
+                    badge: 'Balanced',
+                    description: 'Balanced spacing between enterprise density and visual breathing room.',
+                  },
+                  {
+                    id: 'spacious' as UiDensity,
+                    label: 'Spacious',
+                    badge: 'Relaxed',
+                    description: 'Larger controls, taller rows, and generous panel whitespace.',
+                  },
+                ]
+              ).map((option) => {
+                const isSelected = density === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    id={`btn-select-density-${option.id}`}
+                    onClick={() => {
+                      setDensity(option.id);
+                      showNotification(`Interface density set to ${option.label}`);
+                    }}
+                    className={`p-3.5 rounded-xl border-2 text-left transition-all flex flex-col justify-between gap-1.5 ${
+                      isSelected
+                        ? 'border-[#00695C] bg-emerald-50/50 dark:bg-emerald-950/20 shadow-xs'
+                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-white dark:bg-slate-900'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-xs text-slate-900 dark:text-slate-100">
+                        {option.label}
+                      </span>
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold whitespace-nowrap ${
+                          isSelected
+                            ? 'bg-[#00695C] text-white'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {isSelected ? 'Active' : option.badge}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {option.description}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 
@@ -724,7 +818,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                       disabled={idx === 0}
                       aria-label={`Move stage ${stage.title} up`}
                       title="Move up"
-                      className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30"
+                      className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30"
                     >
                       <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
@@ -734,7 +828,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                       disabled={idx === pipelineStages.length - 1}
                       aria-label={`Move stage ${stage.title} down`}
                       title="Move down"
-                      className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30"
+                      className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30"
                     >
                       <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
@@ -743,7 +837,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                       onClick={() => handleRemoveStage(stage.id)}
                       aria-label={`Remove stage ${stage.title}`}
                       title="Remove stage"
-                      className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50"
+                      className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50"
                     >
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>

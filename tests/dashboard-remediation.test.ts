@@ -536,22 +536,22 @@ async function main() {
       await page.setViewportSize({ width: 1024, height: 768 });
       await page.waitForTimeout(150);
       const sidebarWidth1024 = await page.locator('#app-sidebar').evaluate((el) => el.getBoundingClientRect().width);
-      assert.ok(sidebarWidth1024 >= 240, `Desktop sidebar at 1024px must default to expanded (~256px), got ${sidebarWidth1024}`);
+      assert.ok(sidebarWidth1024 >= 216 && sidebarWidth1024 <= 236, `Desktop sidebar at 1024px must default to expanded (220-228px), got ${sidebarWidth1024}`);
 
-      // Toggle compact mode and verify persistence across reload
+      // Toggle compact mode and verify persistence across reload (wait for 460ms collapse animation)
       await page.locator('#btn-toggle-sidebar-compact').click();
-      await page.waitForTimeout(200);
+      await page.waitForTimeout(540);
       const compactWidth = await page.locator('#app-sidebar').evaluate((el) => el.getBoundingClientRect().width);
-      assert.ok(compactWidth <= 84, `Compact sidebar should be ~72px, got ${compactWidth}`);
+      assert.ok(compactWidth <= 68, `Collapsed sidebar should be 64px, got ${compactWidth}`);
 
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.locator('#app-sidebar').waitFor({ state: 'visible', timeout: 15000 });
       const persistedWidth = await page.locator('#app-sidebar').evaluate((el) => el.getBoundingClientRect().width);
-      assert.ok(persistedWidth <= 84, `Compact sidebar preference must persist across reload, got ${persistedWidth}`);
+      assert.ok(persistedWidth <= 68, `Compact sidebar preference must persist across reload, got ${persistedWidth}`);
 
-      // Restore expanded mode
+      // Restore expanded mode (wait for 420ms expand animation)
       await page.locator('#btn-toggle-sidebar-compact').click();
-      await page.waitForTimeout(150);
+      await page.waitForTimeout(520);
       await page.setViewportSize({ width: 1280, height: 900 });
 
       // Open Account Security modal from User Account Menu

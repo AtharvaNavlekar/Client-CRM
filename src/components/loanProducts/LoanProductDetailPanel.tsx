@@ -1199,13 +1199,13 @@ export const LoanProductDetailPanel: React.FC<LoanProductDetailPanelProps> = ({
                         <span className="text-xs font-bold text-[#00695C] dark:text-[#80D5C4] tabular-nums w-5">
                           #{idx + 1}
                         </span>
-                        <div className="flex flex-col">
+                        <div className="flex flex-col gap-0.5">
                           <button
                             type="button"
                             disabled={idx === 0}
                             onClick={() => moveStage(idx, -1)}
                             aria-label="Move stage up"
-                            className="text-[#64748B] hover:text-[#0F172A] disabled:opacity-30"
+                            className="min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded text-[#64748B] hover:text-[#0F172A] disabled:opacity-30"
                           >
                             <ArrowUp className="w-3.5 h-3.5" />
                           </button>
@@ -1214,7 +1214,7 @@ export const LoanProductDetailPanel: React.FC<LoanProductDetailPanelProps> = ({
                             disabled={idx === stagesDraft.length - 1}
                             onClick={() => moveStage(idx, 1)}
                             aria-label="Move stage down"
-                            className="text-[#64748B] hover:text-[#0F172A] disabled:opacity-30"
+                            className="min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded text-[#64748B] hover:text-[#0F172A] disabled:opacity-30"
                           >
                             <ArrowDown className="w-3.5 h-3.5" />
                           </button>

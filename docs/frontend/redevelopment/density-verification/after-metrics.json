@@ -1,0 +1,174 @@
+{
+  "compactMetrics": {
+    "densityAttr": "compact",
+    "sidebarWidth": 228,
+    "topbarHeight": 48,
+    "navRowHeight": 34,
+    "primaryBtnHeight": 36,
+    "h1FontSize": "18px",
+    "bodyFontSize": "14px",
+    "actionCenterTop": 192,
+    "actionCenterBottom": 434,
+    "kpiTop": 448,
+    "kpiBottom": 573,
+    "kpiRowCount": 1,
+    "pipelineTop": 587,
+    "optedOutRows": [
+      {
+        "text": "mediumOpt-out / outreach pause active:Opted Out CustomerRestrictedOwner: Rahul Sharma·New·12 Dec, 10:44 pmReview",
+        "hasCallButton": false,
+        "inNewUncontacted": false
+      }
+    ]
+  },
+  "compactCollapsedSidebarWidth": 60,
+  "leadsMetrics": {
+    "tableRowHeight": 68,
+    "visibleRows": 12
+  },
+  "comfyLive": {
+    "densityAttr": "comfortable",
+    "stored": "comfortable",
+    "sidebarWidth": 244,
+    "topbarHeight": 52
+  },
+  "comfyAfterReload": {
+    "densityAttr": "comfortable",
+    "stored": "comfortable",
+    "sidebarWidth": 244
+  },
+  "spaciousLive": {
+    "densityAttr": "spacious",
+    "stored": "spacious",
+    "sidebarWidth": 256,
+    "topbarHeight": 56
+  },
+  "viewportResults": [
+    {
+      "viewport": "2560x1440",
+      "overflowX": false,
+      "scrollWidth": 2560,
+      "clientWidth": 2560,
+      "mobileMenuTarget": null,
+      "themeBtnSize": {
+        "w": 36,
+        "h": 36
+      }
+    },
+    {
+      "viewport": "1920x1080",
+      "overflowX": false,
+      "scrollWidth": 1920,
+      "clientWidth": 1920,
+      "mobileMenuTarget": null,
+      "themeBtnSize": {
+        "w": 36,
+        "h": 36
+      }
+    },
+    {
+      "viewport": "1440x900",
+      "overflowX": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "mobileMenuTarget": null,
+      "themeBtnSize": {
+        "w": 36,
+        "h": 36
+      }
+    },
+    {
+      "viewport": "1366x768",
+      "overflowX": false,
+      "scrollWidth": 1366,
+      "clientWidth": 1366,
+      "mobileMenuTarget": null,
+      "themeBtnSize": {
+        "w": 36,
+        "h": 36
+      }
+    },
+    {
+      "viewport": "1280x720",
+      "overflowX": false,
+      "scrollWidth": 1280,
+      "clientWidth": 1280,
+      "mobileMenuTarget": null,
+      "themeBtnSize": {
+        "w": 36,
+        "h": 36
+      }
+    },
+    {
+      "viewport": "1024x768",
+      "overflowX": false,
+      "scrollWidth": 1024,
+      "clientWidth": 1024,
+      "mobileMenuTarget": null,
+      "themeBtnSize": {
+        "w": 36,
+        "h": 36
+      }
+    },
+    {
+      "viewport": "768x1024",
+      "overflowX": false,
+      "scrollWidth": 768,
+      "clientWidth": 768,
+      "mobileMenuTarget": {
+        "w": 44,
+        "h": 44
+      },
+      "themeBtnSize": {
+        "w": 36,
+        "h": 36
+      }
+    },
+    {
+      "viewport": "390x844",
+      "overflowX": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "mobileMenuTarget": {
+        "w": 44,
+        "h": 44
+      },
+      "themeBtnSize": {
+        "w": 44,
+        "h": 44
+      }
+    },
+    {
+      "viewport": "360x800",
+      "overflowX": false,
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "mobileMenuTarget": {
+        "w": 44,
+        "h": 44
+      },
+      "themeBtnSize": {
+        "w": 44,
+        "h": 44
+      }
+    },
+    {
+      "viewport": "320x568",
+      "overflowX": false,
+      "scrollWidth": 320,
+      "clientWidth": 320,
+      "mobileMenuTarget": {
+        "w": 44,
+        "h": 44
+      },
+      "themeBtnSize": {
+        "w": 44,
+        "h": 44
+      }
+    }
+  ],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+  ],
+  "pageErrors": []
+}

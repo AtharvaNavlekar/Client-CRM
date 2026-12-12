@@ -21,18 +21,18 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
 }) => {
   return (
     <div
-      className={`border-b border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#111514] px-4 sm:px-6 py-4 transition-colors ${className}`}
+      className={`border-b border-[#E2E8F0] dark:border-[#334155] bg-[#FFFFFF] dark:bg-[#111514] px-[var(--dp-content-pad-x)] py-[var(--dp-content-pad-y)] transition-colors ${className}`}
     >
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         {/* Title and Context */}
-        <div className="space-y-1 min-w-0">
+        <div className="space-y-0.5 min-w-0">
           {kicker && (
             <p className="text-[11px] font-bold uppercase tracking-wider text-[#00695C] dark:text-[#80D5C4] font-body">
               {kicker}
             </p>
           )}
 
-          <div className="flex items-center gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-xl sm:text-2xl font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9] tracking-tight truncate">
               {title}
             </h1>
@@ -48,7 +48,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
 
         {/* Action Controls */}
         {actions && (
-          <div className="flex items-center gap-2.5 shrink-0 flex-wrap sm:flex-nowrap">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
             {actions}
           </div>
         )}
@@ -56,7 +56,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
 
       {/* Optional Filters or Tabs row */}
       {filters && (
-        <div className="mt-4 pt-3 border-t border-[#F1F5F4] dark:border-[#1F2423]">
+        <div className="mt-3 pt-2.5 border-t border-[#F1F5F4] dark:border-[#1F2423]">
           {filters}
         </div>
       )}

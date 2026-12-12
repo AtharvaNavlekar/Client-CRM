@@ -40,7 +40,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ) => {
     const hasExplicitDisplay = /(?:^|\s)(?:hidden|block|inline-block|inline|flex|inline-flex|grid|inline-grid)(?:\s|$)/.test(className);
     const baseStyles =
-      `${hasExplicitDisplay ? '' : 'inline-flex '}items-center justify-center font-medium font-body transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] dark:focus-visible:ring-[#80D5C4] focus-visible:ring-offset-2 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 select-none cursor-pointer rounded-full relative overflow-hidden group`;
+      `${hasExplicitDisplay ? '' : 'inline-flex '}items-center justify-center font-medium font-body transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] dark:focus-visible:ring-[#80D5C4] focus-visible:ring-offset-2 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 select-none cursor-pointer rounded-[var(--dp-radius-control)] relative overflow-hidden group`;
 
     const normalizedVariant: string =
       variant === 'filled' ? 'primary' :
@@ -65,11 +65,11 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     };
 
     const sizeStyles: Record<ButtonSize, string> = {
-      sm: 'h-8 px-3.5 text-xs rounded-full gap-1.5 min-w-[32px]',
-      md: 'h-10 px-4.5 text-sm rounded-full gap-2 min-w-[40px]',
-      lg: 'h-12 px-6 text-base rounded-full gap-2.5 min-w-[48px]',
-      'icon-sm': 'h-8 w-8 rounded-full p-0 flex items-center justify-center',
-      'icon-md': 'h-10 w-10 rounded-full p-0 min-h-[44px] min-w-[44px] flex items-center justify-center'
+      sm: 'h-[var(--dp-control-height-sm)] px-3 text-xs rounded-[var(--dp-radius-control)] gap-1.5 min-w-[30px]',
+      md: 'h-[var(--dp-control-height)] px-3.5 text-sm rounded-[var(--dp-radius-control)] gap-1.5 min-w-[36px]',
+      lg: 'h-11 md:h-[calc(var(--dp-control-height)+4px)] px-5 text-sm rounded-[var(--dp-radius-control)] gap-2 min-w-[44px]',
+      'icon-sm': 'h-[var(--dp-control-height-sm)] w-[var(--dp-control-height-sm)] rounded-[var(--dp-radius-control)] p-0 flex items-center justify-center',
+      'icon-md': 'h-[var(--dp-control-height)] w-[var(--dp-control-height)] rounded-[var(--dp-radius-control)] p-0 min-h-[44px] min-w-[44px] md:min-h-[var(--dp-control-height)] md:min-w-[var(--dp-control-height)] flex items-center justify-center'
     };
 
     return (
@@ -81,7 +81,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       >
         {/* Subtle M3 state layer overlay */}
         <span
-          className="absolute inset-0 bg-current opacity-0 group-hover:opacity-[0.06] group-active:opacity-[0.12] transition-opacity pointer-events-none rounded-full"
+          className="absolute inset-0 bg-current opacity-0 group-hover:opacity-[0.06] group-active:opacity-[0.12] transition-opacity pointer-events-none rounded-[var(--dp-radius-control)]"
           aria-hidden="true"
         />
 

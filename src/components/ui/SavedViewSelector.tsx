@@ -45,7 +45,7 @@ export function SavedViewSelector<T extends string = string>({
           >
             <span>{view.label}</span>
             {view.count !== undefined && (
-              <span className="text-[11px] font-mono tabular-nums opacity-80">{view.count}</span>
+              <span className="text-[11px] font-mono tabular-nums">{view.count}</span>
             )}
           </button>
         );

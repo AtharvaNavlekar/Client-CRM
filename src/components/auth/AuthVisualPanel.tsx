@@ -91,19 +91,24 @@ export const AuthVisualPanel: React.FC<{ className?: string }> = ({ className = 
 
           {/* Carousel Slide Indicators & Functional Navigation Controls */}
           <div className="flex items-center justify-between pt-3 border-t border-white/20">
-            <div className="flex items-center space-x-2">
+            <div className="flex items-center gap-1">
               {SLIDES.map((_, idx) => (
                 <button
                   key={idx}
                   type="button"
                   onClick={() => setCurrentSlideIndex(idx)}
                   aria-label={`Go to slide ${idx + 1}`}
-                  className={`h-1.5 rounded-full transition-all duration-300 ${
-                    idx === currentSlideIndex
-                      ? 'w-7 bg-cyan-400'
-                      : 'w-2 bg-white/40 hover:bg-white/60'
-                  }`}
-                />
+                  className="min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded-full cursor-pointer"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`block h-1.5 rounded-full transition-all duration-300 ${
+                      idx === currentSlideIndex
+                        ? 'w-6 bg-cyan-400'
+                        : 'w-2 bg-white/40 hover:bg-white/60'
+                    }`}
+                  />
+                </button>
               ))}
             </div>
 

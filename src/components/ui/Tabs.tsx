@@ -105,7 +105,7 @@ export function Tabs<T extends string = string>({
             {item.icon}
             <span>{item.label}</span>
             {item.badge !== undefined && (
-              <span className="text-[11px] font-mono tabular-nums opacity-80">{item.badge}</span>
+              <span className="text-[11px] font-mono tabular-nums">{item.badge}</span>
             )}
           </button>
         );

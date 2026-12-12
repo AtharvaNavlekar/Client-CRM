@@ -99,6 +99,9 @@ export interface DashboardActionItem {
   reason: string;
   drilldownTarget: 'lead' | 'ticket' | 'leads_filter' | 'compliance';
   drilldownFilter?: string;
+  outreachRestricted?: boolean;
+  callRestricted?: boolean;
+  restrictionReason?: string;
 }
 
 export interface PipelineStageMetric {
@@ -734,6 +737,25 @@ export function computeDashboardSummary(input: ComputeDashboardInput): Dashboard
       (lead.assignedRepId ? userDirectory.get(lead.assignedRepId)?.name : undefined) ||
       'Unassigned';
 
+    const isOptedOut = Boolean(lead.preferences?.isOptedOut);
+    const isBlocked = Boolean(lead.preferences?.blockedReason);
+    const isPaused30Days = Boolean(lead.preferences?.isPaused30Days);
+    const isCapped = lead.fatigueStatus === 'capped';
+    const isWhatsAppOnly = lead.preferences?.preferredChannel === 'WhatsApp';
+    const isOutreachRestricted = isOptedOut || isBlocked || isPaused30Days || isCapped;
+    const isCallRestricted = isOutreachRestricted || isWhatsAppOnly;
+    const restrictionReason = isBlocked
+      ? 'Lead is blocked from outreach.'
+      : isOptedOut
+      ? 'Lead opted out of outreach.'
+      : isPaused30Days
+      ? 'Lead outreach is paused for 30 days.'
+      : isCapped
+      ? 'Lead reached configured contact frequency limit.'
+      : isWhatsAppOnly
+      ? 'Lead prefers WhatsApp-only contact; voice calling disabled.'
+      : undefined;
+
     if (!hasAssignee && cat === 'active') {
       unassignedLeadsCount += 1;
       actionItems.push({
@@ -751,10 +773,19 @@ export function computeDashboardSummary(input: ComputeDashboardInput): Dashboard
         reason: 'Lead has no assigned representative.',
         drilldownTarget: 'lead',
         drilldownFilter: 'unassigned',
+        outreachRestricted: isOutreachRestricted || undefined,
+        callRestricted: isCallRestricted || undefined,
+        restrictionReason,
       });
     }
 
-    if (cat === 'active' && lead.stage.trim().toLowerCase() === 'new' && !contactedLeadIds.has(lead.id)) {
+    // Never recommend first-contact outreach for opted-out, blocked, paused, or frequency-capped leads
+    if (
+      cat === 'active' &&
+      !isOutreachRestricted &&
+      lead.stage.trim().toLowerCase() === 'new' &&
+      !contactedLeadIds.has(lead.id)
+    ) {
       newAwaitingFirstContactCount += 1;
       actionItems.push({
         id: `uncontacted-${lead.id}`,
@@ -768,9 +799,13 @@ export function computeDashboardSummary(input: ComputeDashboardInput): Dashboard
         stageOrStatus: lead.stage,
         dueAt: lead.createdDate || null,
         valueInr: val > 0 ? val : null,
-        reason: 'No logged calls or outbound messages recorded yet.',
+        reason: isWhatsAppOnly
+          ? 'No logged outbound WhatsApp messages recorded yet (voice calling restricted).'
+          : 'No logged calls or outbound messages recorded yet.',
         drilldownTarget: 'lead',
         drilldownFilter: 'New',
+        callRestricted: isCallRestricted || undefined,
+        restrictionReason,
       });
     }
 
@@ -793,7 +828,7 @@ export function computeDashboardSummary(input: ComputeDashboardInput): Dashboard
             id: `overdue-${lead.id}`,
             kind: 'overdue_followup',
             priority: 'critical',
-            title: 'Overdue follow-up',
+            title: isOutreachRestricted ? 'Overdue follow-up (outreach restricted)' : 'Overdue follow-up',
             recordName: lead.name,
             recordId: lead.id,
             entityType: 'lead',
@@ -801,9 +836,14 @@ export function computeDashboardSummary(input: ComputeDashboardInput): Dashboard
             stageOrStatus: lead.stage,
             dueAt: lead.callbackReminder,
             valueInr: val > 0 ? val : null,
-            reason: 'Scheduled callback reminder time has passed.',
-            drilldownTarget: 'lead',
+            reason: isOutreachRestricted
+              ? restrictionReason || 'Scheduled callback time passed, but outreach is restricted.'
+              : 'Scheduled callback reminder time has passed.',
+            drilldownTarget: isOutreachRestricted ? 'compliance' : 'lead',
             drilldownFilter: 'Follow-up',
+            outreachRestricted: isOutreachRestricted || undefined,
+            callRestricted: isCallRestricted || undefined,
+            restrictionReason,
           });
         } else if (cbMs <= endOfTodayMs) {
           dueTodayFollowUps.push({
@@ -820,7 +860,7 @@ export function computeDashboardSummary(input: ComputeDashboardInput): Dashboard
             id: `due-today-${lead.id}`,
             kind: 'due_today_followup',
             priority: 'high',
-            title: 'Follow-up due today',
+            title: isOutreachRestricted ? 'Follow-up due today (outreach restricted)' : 'Follow-up due today',
             recordName: lead.name,
             recordId: lead.id,
             entityType: 'lead',
@@ -828,9 +868,14 @@ export function computeDashboardSummary(input: ComputeDashboardInput): Dashboard
             stageOrStatus: lead.stage,
             dueAt: lead.callbackReminder,
             valueInr: val > 0 ? val : null,
-            reason: 'Scheduled callback due before end of today.',
-            drilldownTarget: 'lead',
+            reason: isOutreachRestricted
+              ? restrictionReason || 'Scheduled callback is due today, but outreach is restricted.'
+              : 'Scheduled callback due before end of today.',
+            drilldownTarget: isOutreachRestricted ? 'compliance' : 'lead',
             drilldownFilter: 'Follow-up',
+            outreachRestricted: isOutreachRestricted || undefined,
+            callRestricted: isCallRestricted || undefined,
+            restrictionReason,
           });
         } else {
           upcomingFollowUps.push({
@@ -850,17 +895,21 @@ export function computeDashboardSummary(input: ComputeDashboardInput): Dashboard
     }
 
     // Compliance exceptions
-    const isOptedOutOrPaused = Boolean(lead.preferences?.isOptedOut || lead.preferences?.isPaused30Days);
-    if (lead.fatigueStatus === 'capped') cappedLeadsCount += 1;
+    const isOptedOutOrPaused = isOptedOut || isPaused30Days || isBlocked;
+    if (isCapped) cappedLeadsCount += 1;
     else if (lead.fatigueStatus === 'near_cap') nearCapLeadsCount += 1;
     if (isOptedOutOrPaused) optedOutOrPausedCount += 1;
 
-    if (lead.fatigueStatus === 'capped' || isOptedOutOrPaused) {
+    if (isOutreachRestricted) {
       actionItems.push({
         id: `compliance-${lead.id}`,
         kind: 'compliance_exception',
         priority: 'medium',
-        title: isOptedOutOrPaused ? 'Opt-out / outreach pause active' : 'Contact frequency cap reached',
+        title: isBlocked
+          ? 'Outreach blocked'
+          : isOptedOutOrPaused
+          ? 'Opt-out / outreach pause active'
+          : 'Contact frequency cap reached',
         recordName: lead.name,
         recordId: lead.id,
         entityType: 'lead',
@@ -868,10 +917,15 @@ export function computeDashboardSummary(input: ComputeDashboardInput): Dashboard
         stageOrStatus: lead.stage,
         dueAt: lead.updatedAt || lead.createdDate || null,
         valueInr: val > 0 ? val : null,
-        reason: isOptedOutOrPaused
-          ? 'Lead opted out or paused outreach for 30 days.'
-          : 'Lead reached configured contact frequency limit.',
+        reason:
+          restrictionReason ||
+          (isOptedOutOrPaused
+            ? 'Lead opted out or paused outreach for 30 days.'
+            : 'Lead reached configured contact frequency limit.'),
         drilldownTarget: 'compliance',
+        outreachRestricted: true,
+        callRestricted: true,
+        restrictionReason,
       });
     }
   }

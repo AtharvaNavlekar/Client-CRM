@@ -634,7 +634,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     <div
       id="dashboard-command-center"
       data-role={effectiveRole}
-      className="px-4 sm:px-6 py-4 sm:py-5 max-w-[1680px] mx-auto space-y-5 font-body"
+      className="px-[var(--dp-content-pad-x)] py-[var(--dp-content-pad-y)] max-w-[1680px] mx-auto space-y-[var(--dp-section-gap)] font-body"
     >
       {/* Accessible live status announcement for refresh operations */}
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
@@ -646,9 +646,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* ===================================================================== */}
       <section
         aria-label="Dashboard controls and scope"
-        className="bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl px-4 py-3.5"
+        className="bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-[var(--dp-radius-panel)] px-3.5 py-2.5"
       >
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-lg sm:text-xl font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9] tracking-tight">
@@ -680,7 +680,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   setCustomRangeError(null);
                   setPeriod(next);
                 }}
-                className="h-9 min-w-[144px] shrink-0 pl-3 pr-7 rounded-lg bg-[#F8FAF9] dark:bg-[#111514] border border-[#CBD5E1] dark:border-[#334155] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] focus:outline-none focus:ring-2 focus:ring-[#00695C] dark:focus:ring-[#80D5C4]"
+                className="h-[var(--dp-control-height)] min-w-[140px] shrink-0 pl-2.5 pr-7 rounded-lg bg-[#F8FAF9] dark:bg-[#111514] border border-[#CBD5E1] dark:border-[#334155] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] focus:outline-none focus:ring-2 focus:ring-[#00695C] dark:focus:ring-[#80D5C4]"
               >
                 {DASHBOARD_PERIOD_OPTIONS.map((opt) => (
                   <option key={opt.id} value={opt.id}>
@@ -704,7 +704,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 type="button"
                 onClick={handleConsolidatedRefresh}
                 disabled={combinedRefreshing}
-                className="h-9 px-3 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1B2120] hover:bg-[#F8FAF9] dark:hover:bg-[#242C2A] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors whitespace-nowrap"
+                className="h-[var(--dp-control-height)] px-2.5 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1B2120] hover:bg-[#F8FAF9] dark:hover:bg-[#242C2A] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors whitespace-nowrap"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${combinedRefreshing ? 'motion-safe:animate-spin text-[#00695C] dark:text-[#80D5C4]' : ''}`}
@@ -797,9 +797,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <section
         id="dashboard-action-center"
         aria-labelledby="heading-action-center"
-        className="bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl overflow-hidden"
+        className="bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-[var(--dp-radius-panel)] overflow-hidden"
       >
-        <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#2A3331] flex flex-wrap items-center justify-between gap-2">
+        <div className="px-3.5 py-2 border-b border-[#E2E8F0] dark:border-[#2A3331] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             {data.actionCenter.totalItems > 0 ? (
               <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
@@ -873,11 +873,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
 
               const valFmt = item.valueInr ? formatInrCompact(item.valueInr) : null;
+              const matchedLead =
+                item.entityType === 'lead' ? leads.find((l) => l.id === item.recordId) : undefined;
+              const isLeadOutreachRestricted = Boolean(
+                item.outreachRestricted ||
+                  matchedLead?.preferences?.isOptedOut ||
+                  matchedLead?.preferences?.blockedReason ||
+                  matchedLead?.preferences?.isPaused30Days ||
+                  matchedLead?.fatigueStatus === 'capped'
+              );
+              const isLeadCallRestricted = Boolean(
+                isLeadOutreachRestricted ||
+                  item.callRestricted ||
+                  matchedLead?.preferences?.preferredChannel === 'WhatsApp'
+              );
+              const showCallAction =
+                item.entityType === 'lead' &&
+                item.kind !== 'compliance_exception' &&
+                !isLeadCallRestricted &&
+                canCall;
 
               return (
                 <div
                   key={item.id}
-                  className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120]/70 transition-colors"
+                  className="px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120]/70 transition-colors"
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -896,6 +915,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       >
                         {item.recordName}
                       </button>
+                      {isLeadOutreachRestricted && (
+                        <span
+                          title={item.restrictionReason || 'Outreach restricted by compliance policy'}
+                          className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800"
+                        >
+                          Restricted
+                        </span>
+                      )}
+                      {!isLeadOutreachRestricted && isLeadCallRestricted && (
+                        <span
+                          title={item.restrictionReason || 'WhatsApp-only preference; voice calling disabled'}
+                          className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800"
+                        >
+                          WhatsApp only
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
                       <span>Owner: {item.assigneeName}</span>
@@ -917,12 +952,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {item.entityType === 'lead' && item.kind !== 'compliance_exception' && canCall && (
+                    {showCallAction && (
                       <button
                         type="button"
                         onClick={() => callLeadById(item.recordId)}
                         aria-label={`Call ${item.recordName}`}
-                        className="min-h-[34px] px-2.5 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#161A19] hover:bg-[#F1F5F4] dark:hover:bg-[#242C2A] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] inline-flex items-center gap-1"
+                        className="min-h-[var(--dp-control-height-sm)] px-2.5 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#161A19] hover:bg-[#F1F5F4] dark:hover:bg-[#242C2A] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] inline-flex items-center gap-1"
                       >
                         <Phone className="w-3 h-3 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
                         <span>Call</span>
@@ -931,12 +966,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleActionItemClick(item)}
-                      className="min-h-[34px] px-2.5 rounded-lg bg-[#F1F5F4] dark:bg-[#1B2120] hover:bg-[#CCE8E1]/60 dark:hover:bg-[#004F46]/60 text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] inline-flex items-center gap-1"
+                      className="min-h-[var(--dp-control-height-sm)] px-2.5 rounded-lg bg-[#F1F5F4] dark:bg-[#1B2120] hover:bg-[#CCE8E1]/60 dark:hover:bg-[#004F46]/60 text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] inline-flex items-center gap-1"
                     >
                       <span>
                         {item.entityType === 'ticket'
                           ? 'Open ticket'
-                          : item.drilldownTarget === 'compliance'
+                          : item.drilldownTarget === 'compliance' || isLeadOutreachRestricted
                           ? 'Review'
                           : 'Open lead'}
                       </span>
@@ -978,14 +1013,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </span>
         </div>
 
-        <div className="border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-px bg-[#E2E8F0] dark:bg-[#2A3331] overflow-hidden [&>*]:bg-white dark:[&>*]:bg-[#161A19]">
+        <div className="border border-[#E2E8F0] dark:border-[#2A3331] rounded-[var(--dp-radius-panel)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-px bg-[#E2E8F0] dark:bg-[#2A3331] overflow-hidden [&>*]:bg-white dark:[&>*]:bg-[#161A19]">
           {/* KPI 1: Open Pipeline Value (Snapshot — Active Only) */}
           <button
             id="kpi-open-pipeline"
             type="button"
             onClick={() => onNavigateToLeadsPreset?.('active')}
             title={`Exact open pipeline value (excluding Won & Lost): ${openPipelineFmt.exact}`}
-            className="p-4 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+            className="p-3 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
           >
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
@@ -1015,7 +1050,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 followUpSnap.overdueCount > 0 ? 'overdue' : 'due_today'
               )
             }
-            className="p-4 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+            className="p-3 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
           >
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
@@ -1047,7 +1082,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             id="kpi-leads-created"
             type="button"
             onClick={() => onNavigateToLeadsFilter?.('All')}
-            className="p-4 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+            className="p-3 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
           >
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
@@ -1071,7 +1106,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             id="kpi-calls-completed"
             type="button"
             onClick={() => onNavigateToCalls?.()}
-            className="p-4 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+            className="p-3 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
           >
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
@@ -1097,7 +1132,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             id="kpi-messages-sent"
             type="button"
             onClick={() => onNavigateToMessages?.()}
-            className="p-4 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+            className="p-3 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
           >
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
@@ -1124,7 +1159,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             type="button"
             onClick={() => onNavigateToStage?.('Won')}
             title={`Estimated won opportunity value in period (${data.periodMetrics.wonOpportunity.count} won): ${wonPeriodFmt.exact}. Distinct from recognized revenue or commission.`}
-            className="p-4 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1.5 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+            className="p-3 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors flex flex-col justify-between gap-1 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
           >
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#94A3B8]">
@@ -1153,14 +1188,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* ===================================================================== */}
       {/* SECTIONS D & E: PIPELINE INTELLIGENCE + OPERATIONAL FOLLOW-UP SCHEDULE */}
       {/* ===================================================================== */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-[var(--dp-section-gap)]">
         {/* SECTION D: Pipeline Intelligence (Tenant-configured stages, reconciled denominator) */}
         <section
           id="dashboard-pipeline-intelligence"
           aria-labelledby="heading-pipeline"
-          className="xl:col-span-7 bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-xl overflow-hidden flex flex-col"
+          className="xl:col-span-7 bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-[var(--dp-radius-panel)] overflow-hidden flex flex-col"
         >
-          <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#2A3331] flex flex-wrap items-center justify-between gap-2">
+          <div className="px-3.5 py-2.5 border-b border-[#E2E8F0] dark:border-[#2A3331] flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 id="heading-pipeline" className="text-sm font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9]">
                 Pipeline Intelligence

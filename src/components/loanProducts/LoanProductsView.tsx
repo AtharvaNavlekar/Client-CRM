@@ -12,6 +12,8 @@ import {
 import { Button } from '../ui/Button';
 import { StatusBadge } from '../ui/Badge';
 import { api } from '../../services/api';
+import { sessionSnapshot } from '../../services/browserSession';
+import { useAuth } from '../../context/AuthContext';
 import type {
   LoanProduct,
   LoanProductCategory,
@@ -32,6 +34,7 @@ import { LoanProductDetailPanel } from './LoanProductDetailPanel';
 const ALL_CATEGORIES = Object.keys(PRODUCT_CATEGORY_LABELS) as LoanProductCategory[];
 
 export const LoanProductsView: React.FC = () => {
+  const { currentUser, securityContext } = useAuth();
   const [listData, setListData] = useState<LoanProductListResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +61,18 @@ export const LoanProductsView: React.FC = () => {
     return () => clearTimeout(t);
   }, [search]);
 
+  const canFetchLoanProducts = Boolean(
+    currentUser &&
+      !securityContext?.mfaSetupOnly &&
+      !(securityContext?.isPlatformStaff && !securityContext?.impersonating) &&
+      sessionSnapshot().token
+  );
+
   const loadProducts = useCallback(async () => {
+    if (!canFetchLoanProducts) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -69,11 +83,12 @@ export const LoanProductsView: React.FC = () => {
       });
       setListData(res);
     } catch (err: any) {
+      if (err?.status === 401 && !sessionSnapshot().token) return;
       setError(err?.message || 'Unable to load loan products.');
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch, categoryFilter, statusFilter]);
+  }, [canFetchLoanProducts, debouncedSearch, categoryFilter, statusFilter]);
 
   useEffect(() => {
     loadProducts();

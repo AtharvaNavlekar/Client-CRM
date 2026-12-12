@@ -11,6 +11,7 @@ import { Lead, Call, Message, CustomField, PipelineStageConfig } from './types';
 import { useAuth, usePolicy, AuthProvider, AuthContext } from './context/AuthContext';
 import { ThemeProvider, ThemeContext } from './context/ThemeContext';
 import { api, setAppSecurityLocked } from './services/api';
+import { sessionSnapshot } from './services/browserSession';
 import { useIsDesktop } from './utils/useBreakpoint';
 import { useDevToolsDeterrence } from './utils/deterrence';
 import { useAutomationDetection } from './utils/automationDetection';
@@ -250,20 +251,40 @@ const AppContent: React.FC<{ key?: string }> = () => {
 
   // Tenant Settings Fetcher
   const loadSettings = useCallback(async () => {
-    if (isSecurityLocked || !mounted.current || !currentUser) return;
+    if (
+      isSecurityLocked ||
+      !mounted.current ||
+      !currentUser ||
+      securityContext?.mfaSetupOnly ||
+      (securityContext?.isPlatformStaff && !securityContext?.impersonating) ||
+      !sessionSnapshot().token
+    ) {
+      return;
+    }
     try {
       const settings = await api.getSettings();
       if (!mounted.current) return;
       if (settings?.pipelineStages) setPipelineStages(settings.pipelineStages);
       if (settings?.customFields) setCustomFields(settings.customFields);
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.status === 401 && !sessionSnapshot().token) return;
       console.error('Failed to load tenant settings:', err);
     }
-  }, [isSecurityLocked, currentUser]);
+  }, [isSecurityLocked, currentUser, securityContext?.mfaSetupOnly, securityContext?.isPlatformStaff, securityContext?.impersonating]);
 
   // Real Data Fetcher
   const loadCrmData = useCallback(async () => {
-    if (!mounted.current || !currentUser) return;
+    if (
+      !mounted.current ||
+      !currentUser ||
+      securityContext?.mfaSetupOnly ||
+      (securityContext?.isPlatformStaff && !securityContext?.impersonating) ||
+      !sessionSnapshot().token
+    ) {
+      setIsLoadingData(false);
+      setIsRefreshing(false);
+      return;
+    }
     if (isSecurityLocked) {
       setIsLoadingData(false);
       setIsRefreshing(false);
@@ -293,20 +314,34 @@ const AppContent: React.FC<{ key?: string }> = () => {
       }
       setLastSuccessfulRefreshAt(new Date().toISOString());
     } catch (err: any) {
+      if (err?.status === 401 && !sessionSnapshot().token) return;
       console.error('Failed to load CRM data:', err);
       setDataError(err?.message || 'Unable to load workspace records. Please try again.');
     } finally {
       setIsLoadingData(false);
       setIsRefreshing(false);
     }
-  }, [isSecurityLocked, currentUser]);
+  }, [isSecurityLocked, currentUser, securityContext?.mfaSetupOnly, securityContext?.isPlatformStaff, securityContext?.impersonating]);
 
   // Fetch when authenticated user is available and not locked
   useEffect(() => {
-    if (currentUser && !isSecurityLocked && !securityContext?.mfaSetupOnly) {
+    if (
+      currentUser &&
+      !isSecurityLocked &&
+      !securityContext?.mfaSetupOnly &&
+      !(securityContext?.isPlatformStaff && !securityContext?.impersonating) &&
+      sessionSnapshot().token
+    ) {
       loadCrmData();
     }
-  }, [currentUser, isSecurityLocked, loadCrmData, securityContext?.mfaSetupOnly]);
+  }, [
+    currentUser,
+    isSecurityLocked,
+    loadCrmData,
+    securityContext?.mfaSetupOnly,
+    securityContext?.isPlatformStaff,
+    securityContext?.impersonating,
+  ]);
 
   // Refresh handler
   const handleRefreshAll = () => {
