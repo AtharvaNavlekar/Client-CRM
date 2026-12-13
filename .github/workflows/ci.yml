@@ -16,6 +16,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  financial-migration-candidate:
+    name: Generate and compare B01/B02 Drizzle metadata (draft only)
+    if: github.event_name == 'pull_request' && github.head_ref == 'feat/dp-crm-002-b02'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.14.0"
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: node scripts/prepare-financial-migration.mjs
+      - name: Emit generated schema-only candidate for review
+        if: always()
+        run: |
+          if [ -d financial-migration-candidate ]; then
+            node --input-type=module -e 'import fs from "node:fs"; for(const name of fs.readdirSync("financial-migration-candidate")){const b=fs.readFileSync("financial-migration-candidate/"+name).toString("base64");for(let i=0;i<b.length;i+=6000)console.log("B02_GENERATED|"+name+"|"+(i/6000)+"|"+b.slice(i,i+6000))}'
+          fi
+
   core-regression:
     name: Core Regression (PostgreSQL, Redis-Unavailable Fail-Closed)
     runs-on: ubuntu-latest

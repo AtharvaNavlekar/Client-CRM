@@ -44,8 +44,8 @@ async function target(req: Request, edit = false) {
     .from(schema.leads).where(and(eq(schema.leads.tenantId,tenantId),eq(schema.leads.id,leadId))).limit(1);
   if (!lead) return missing();
   const resource = {tenantId, assignedRepId: lead.assignedRepId, teamId: lead.teamId};
-  const allowed = edit ? await canEditCustomerFinancialProfile(ctx,resource) : await canViewCustomerFinancialProfile(ctx,resource);
-  if (!allowed) return forbidden();
+  if (!(await canViewCustomerFinancialProfile(ctx,resource))) return forbidden();
+  if (edit && !(await canEditCustomerFinancialProfile(ctx,resource))) return forbidden();
   return {ctx,tenantId,leadId,resource};
 }
 type Target = Awaited<ReturnType<typeof target>>;
