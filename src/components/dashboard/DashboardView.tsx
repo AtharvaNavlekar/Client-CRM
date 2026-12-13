@@ -228,7 +228,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     async (
       targetPeriod: DashboardPeriodId,
       customRange?: { start: string; end: string } | null,
-      announce = false
+      announce = false,
+      signal?: AbortSignal
     ) => {
       const snap = sessionSnapshot();
       if (
@@ -245,20 +246,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       setIsSummaryLoading(true);
       setSummaryError(null);
       try {
-        const res = await api.getDashboardSummary({
-          period: targetPeriod,
-          ...(targetPeriod === 'custom' && customRange
-            ? { startDate: customRange.start, endDate: customRange.end }
-            : {}),
-        });
-        if (summaryRequestIdRef.current !== requestId) return;
+        const res = await api.getDashboardSummary(
+          {
+            period: targetPeriod,
+            ...(targetPeriod === 'custom' && customRange
+              ? { startDate: customRange.start, endDate: customRange.end }
+              : {}),
+          },
+          signal
+        );
+        if (signal?.aborted || summaryRequestIdRef.current !== requestId) return;
         setSummary(res);
         setLastSummarySyncedAt(res.generatedAt || new Date().toISOString());
         if (announce) {
           setRefreshAnnouncement('Dashboard metrics refreshed.');
         }
       } catch (err: any) {
-        if (summaryRequestIdRef.current !== requestId) return;
+        if (signal?.aborted || err?.name === 'AbortError' || summaryRequestIdRef.current !== requestId) return;
         // Silently ignore auth-transition aborts when session has just been cleared
         if (err?.status === 401 && !sessionSnapshot().token) {
           setIsSummaryLoading(false);
@@ -269,7 +273,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           setRefreshAnnouncement('Dashboard refresh failed.');
         }
       } finally {
-        if (summaryRequestIdRef.current === requestId) {
+        if (!signal?.aborted && summaryRequestIdRef.current === requestId) {
           setIsSummaryLoading(false);
         }
       }
@@ -282,14 +286,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       setIsSummaryLoading(false);
       return;
     }
+    const controller = new AbortController();
     if (period === 'custom') {
       if (appliedCustomRange) {
-        void fetchDashboardSummary('custom', appliedCustomRange);
+        void fetchDashboardSummary('custom', appliedCustomRange, false, controller.signal);
       }
-      return;
+      return () => {
+        controller.abort();
+        summaryRequestIdRef.current += 1;
+      };
     }
-    void fetchDashboardSummary(period, null);
+    void fetchDashboardSummary(period, null, false, controller.signal);
     return () => {
+      controller.abort();
       summaryRequestIdRef.current += 1;
     };
   }, [canFetchDashboardSummary, period, appliedCustomRange, fetchDashboardSummary]);

@@ -76,6 +76,7 @@ import {
   normalizeRoleName
 } from './server/services/tenantConfigService';
 import { leadRepository } from './server/repositories/lead.repository';
+import { createServer as createHttpServer } from 'node:http';
 import path from 'path';
 import crypto from 'crypto';
 import helmet from 'helmet';
@@ -3258,20 +3259,27 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 async function startServer() {
   await configureApp(app);
 
+  const httpServer = createHttpServer(app);
+  let viteServer: { close: () => Promise<void> } | null = null;
+
   // Vite middleware for development & static serving for production
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const disableHmrAndWs = isAiStudioPreview(process.env) || process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: disableHmrAndWs
+        ? { middlewareMode: true, hmr: false, ws: false, watch: null }
+        : { middlewareMode: true, hmr: { server: httpServer } },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     mountProductionUi(app);
   }
 
   const serverPort = resolveServerPort(process.env, process.argv);
-  const httpServer = app.listen(serverPort, '0.0.0.0', () => {
+  httpServer.listen(serverPort, '0.0.0.0', () => {
     console.log(`[INIT] Server running on http://0.0.0.0:${serverPort}`);
   });
 
@@ -3282,9 +3290,12 @@ async function startServer() {
     console.log(`[SHUTDOWN] Received ${signal}; closing server and database connections...`);
     httpServer.close(() => {});
     try {
+      if (viteServer) {
+        await viteServer.close();
+      }
       await closeDatabaseConnections();
     } catch (err) {
-      console.error('[SHUTDOWN] Error closing database connections:', err);
+      console.error('[SHUTDOWN] Error closing server resources:', err);
     }
     process.exit(0);
   };

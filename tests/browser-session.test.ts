@@ -119,3 +119,72 @@ test('MFA start omits the form code; other MFA actions retain the verification c
     setStoredTokens(null);
   }
 });
+
+test('expired JWT proactively refreshes before hitting /api/dashboard/summary so zero 401s reach the endpoint', async () => {
+  const originalFetch = globalThis.fetch;
+  const encode = (obj: object) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const expiredJwt = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ id: 'user-a', exp: Math.floor(Date.now() / 1000) - 60 })}.sig`;
+  const freshJwt = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ id: 'user-a', exp: Math.floor(Date.now() / 1000) + 600 })}.sig`;
+  let refreshes = 0;
+  let dashboardCalls = 0;
+  try {
+    setStoredTokens(expiredJwt, 'user-a');
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      if (url === '/api/auth/refresh') {
+        refreshes++;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return Response.json({ token: freshJwt, userId: 'user-a' });
+      }
+      if (url.startsWith('/api/dashboard/summary')) {
+        dashboardCalls++;
+        assert.equal(new Headers(init?.headers).get('Authorization'), `Bearer ${freshJwt}`);
+        return Response.json({ generatedAt: new Date().toISOString() });
+      }
+      throw new Error(`Unexpected endpoint: ${url}`);
+    };
+    await Promise.all([
+      api.getDashboardSummary({ period: 'this_month' }),
+      api.getDashboardSummary({ period: 'this_month' })
+    ]);
+    assert.equal(refreshes, 1);
+    assert.equal(dashboardCalls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    setStoredTokens(null);
+  }
+});
+
+test('expired JWT with failed refresh aborts before sending any 401 request to /api/dashboard/summary', async () => {
+  const originalFetch = globalThis.fetch;
+  const encode = (obj: object) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const expiredJwt = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ id: 'user-a', exp: Math.floor(Date.now() / 1000) - 60 })}.sig`;
+  let refreshes = 0;
+  let dashboardCalls = 0;
+  try {
+    setStoredTokens(expiredJwt, 'user-a');
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url === '/api/auth/refresh') {
+        refreshes++;
+        return new Response('{}', { status: 401 });
+      }
+      if (url.startsWith('/api/dashboard/summary')) {
+        dashboardCalls++;
+        return new Response('{}', { status: 401 });
+      }
+      throw new Error(`Unexpected endpoint: ${url}`);
+    };
+    const results = await Promise.allSettled([
+      api.getDashboardSummary({ period: 'this_month' }),
+      api.getDashboardSummary({ period: 'this_month' })
+    ]);
+    assert.equal(refreshes, 1);
+    assert.equal(dashboardCalls, 0);
+    assert.ok(results.every((r) => r.status === 'rejected'));
+    assert.equal(sessionSnapshot().token, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    setStoredTokens(null);
+  }
+});

@@ -88,6 +88,27 @@ export class ApiError extends Error {
 let refreshFlight: { generation: number; promise: Promise<string | null> } | null = null;
 let appSecurityLocked = false;
 
+const JWT_PROACTIVE_REFRESH_BUFFER_MS = 15_000;
+
+function parseJwtExpiryMs(token: string): number | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    const decoded =
+      typeof atob === 'function'
+        ? atob(padded)
+        : Buffer.from(padded, 'base64').toString('utf8');
+    const payload = JSON.parse(decoded);
+    return typeof payload?.exp === 'number' && Number.isFinite(payload.exp)
+      ? payload.exp * 1000
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export function setAppSecurityLocked(locked: boolean): void {
   appSecurityLocked = locked;
 }
@@ -156,8 +177,8 @@ export async function authFetch(url: string, options: RequestInit = {}): Promise
   }
 
   const before = sessionSnapshot();
-  const token = before.token;
   const headers = new Headers(options.headers || {});
+  const hasExplicitAuth = headers.has('Authorization');
 
   const isPublicOrAuthPath =
     path.startsWith('/api/auth/login') ||
@@ -166,11 +187,36 @@ export async function authFetch(url: string, options: RequestInit = {}): Promise
     path.startsWith('/api/health') ||
     path.startsWith('/api/security/events');
 
-  if (!token && !headers.has('Authorization') && !isPublicOrAuthPath) {
+  const canAutoRefresh =
+    !hasExplicitAuth &&
+    !isPublicOrAuthPath &&
+    !path.startsWith('/api/auth/switch-user') &&
+    !path.startsWith('/api/auth/mfa/confirm');
+
+  let token = before.token;
+
+  if (!token && !hasExplicitAuth && !isPublicOrAuthPath) {
     throw new ApiError('Authentication required', 401, { code: 'AUTH_REQUIRED' });
   }
 
-  if (token && !headers.has('Authorization')) {
+  // Proactively refresh expired/expiring JWTs or await an already in-flight refresh
+  // so protected endpoints (e.g. /api/dashboard/summary) do not receive doomed 401 requests.
+  if (token && canAutoRefresh) {
+    const inFlightRefresh = refreshFlight?.generation === before.generation ? refreshFlight.promise : null;
+    const expiryMs = parseJwtExpiryMs(token);
+    const isExpiredOrExpiring = expiryMs !== null && expiryMs <= Date.now() + JWT_PROACTIVE_REFRESH_BUFFER_MS;
+    if (inFlightRefresh || isExpiredOrExpiring) {
+      const refreshed = inFlightRefresh ? await inFlightRefresh : await refreshSession();
+      if (refreshed && sessionSnapshot().generation === before.generation) {
+        token = refreshed;
+      } else {
+        if (!sessionSnapshot().token) notifyUnauthorized();
+        throw new ApiError('Session expired or authentication context changed', 401);
+      }
+    }
+  }
+
+  if (token && !hasExplicitAuth) {
     headers.set('Authorization', `Bearer ${token}`);
   }
 
@@ -186,9 +232,7 @@ export async function authFetch(url: string, options: RequestInit = {}): Promise
   if (sessionSnapshot().generation !== before.generation) {
     throw new ApiError('Authentication context changed', 401);
   }
-  if (response.status === 401 && token && !new Headers(options.headers).has('Authorization') &&
-      !url.startsWith('/api/auth/login') && !url.startsWith('/api/auth/refresh') &&
-      !url.startsWith('/api/auth/logout') && !url.startsWith('/api/auth/switch-user') && !url.startsWith('/api/auth/mfa/confirm')) {
+  if (response.status === 401 && token && canAutoRefresh) {
     const latest = sessionSnapshot();
     const refreshed = latest.token && latest.token !== token ? latest.token : await refreshSession();
     if (refreshed && sessionSnapshot().generation === before.generation) {
@@ -547,11 +591,14 @@ export const api = {
   },
 
   // Dashboard Summary (DP-UX-015: server-authorized, period-consistent)
-  async getDashboardSummary(params?: {
-    period?: DashboardPeriodId;
-    startDate?: string;
-    endDate?: string;
-  }): Promise<DashboardSummaryResponse> {
+  async getDashboardSummary(
+    params?: {
+      period?: DashboardPeriodId;
+      startDate?: string;
+      endDate?: string;
+    },
+    signal?: AbortSignal
+  ): Promise<DashboardSummaryResponse> {
     const query = new URLSearchParams();
     if (params?.period) query.set('period', params.period);
     if (params?.period === 'custom' && params.startDate && params.endDate) {
@@ -559,7 +606,7 @@ export const api = {
       query.set('endDate', params.endDate);
     }
     const qs = query.toString();
-    const res = await authFetch(`/api/dashboard/summary${qs ? `?${qs}` : ''}`);
+    const res = await authFetch(`/api/dashboard/summary${qs ? `?${qs}` : ''}`, { signal });
     return res.json();
   },
 
