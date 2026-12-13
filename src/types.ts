@@ -756,4 +756,7 @@ export interface LoanProductListResponse {
   };
 }
 
+export * from './types/financialProfiling';
+
+
 

@@ -64,6 +64,13 @@
       "when": 1796917935368,
       "tag": "0008_loan_products",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797000000000,
+      "tag": "0009_customer_financial_profiling",
+      "breakpoints": true
     }
   ]
 }
