@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
-import { and, eq, desc } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '../db/client';
 import * as schema from '../db/schema';
 import { AppError } from '../middleware/errorHandler';
@@ -122,10 +122,9 @@ export const financialProfilingHandlers = {
     const t=await target(req);
     const p=await profile(t);
     // A bounded response prevents unbounded financial data retrieval.
-    const rows=await db.select({id:schema.customerLoanEnquiries.id}).from(schema.customerLoanEnquiries).where(and(eq(schema.customerLoanEnquiries.tenantId,t.tenantId),eq(schema.customerLoanEnquiries.financialProfileId,p.id))).orderBy(desc(schema.customerLoanEnquiries.createdAt),desc(schema.customerLoanEnquiries.id)).limit(101);
+    const rows=await repo.listEnquiriesByProfileId(t.tenantId,p.id,db,101);
     if (rows.length>100) return conflict();
-    const result: ReturnType<typeof projectEnquiry>[]=[];
-    for (const row of rows) result.push(projectEnquiry(await enquiry(t,row.id)));
+    const result=rows.map(projectEnquiry);
     await audit(t.ctx,AuditEvents.FINANCIAL_PROFILE_VIEWED,'CustomerFinancialProfile',p.id);
     return res.json({enquiries:result,canEditFinancial:await financialEdit(t)});
   },
@@ -158,7 +157,7 @@ export const financialProfilingHandlers = {
     const raw=body(req,new Set(['requestedAmountMinor','requestedTenureMonths','downPaymentMinor','purposeNotes']),true);
     if (p.profileStatus !== 'draft' || e.status !== 'draft' || e.version !== raw.version) return conflict();
     // The pinned product and policy revision are immutable once the enquiry is created.
-    const v=validateCreateLoanEnquiryInput({financialProfileId:p.id,leadId:t.leadId,loanProductId:e.loanProductId,policyRevisionId:e.policyRevisionId,currency:e.currency,requestedAmountMinor:e.requestedAmountMinor,requestedTenureMonths:e.requestedTenureMonths,downPaymentMinor:e.downPaymentMinor,purposeNotes:e.purposeNotes,...Object.fromEntries(Object.entries(raw).filter(([k])=>k!=='version'))});
+    const v=validateCreateLoanEnquiryInput({financialProfileId:p.id,leadId:t.leadId,loanProductId:e.loanProductId,policyRevisionId:e.policyRevisionId,currency:e.currency,requestedAmountMinor:raw.requestedAmountMinor === undefined ? e.requestedAmountMinor : raw.requestedAmountMinor,requestedTenureMonths:raw.requestedTenureMonths === undefined ? e.requestedTenureMonths : raw.requestedTenureMonths,downPaymentMinor:raw.downPaymentMinor === undefined ? e.downPaymentMinor : raw.downPaymentMinor,purposeNotes:raw.purposeNotes === undefined ? e.purposeNotes : raw.purposeNotes});
     const updated=await repo.updateEnquiryWithVersionCheck(t.tenantId,e.id,e.version,{requestedAmountMinor:v.requestedAmountMinor,requestedTenureMonths:v.requestedTenureMonths,downPaymentMinor:v.downPaymentMinor,purposeNotes:v.purposeNotes,version:e.version+1,updatedAt:new Date().toISOString(),updatedBy:t.ctx.actorUserId});
     if (!updated) return conflict();
     await audit(t.ctx,AuditEvents.FINANCIAL_ENQUIRY_UPDATED,'CustomerLoanEnquiry',e.id);

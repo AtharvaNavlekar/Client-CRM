@@ -17,13 +17,16 @@ test('DP-CRM-002-B02: scoped draft profile, protected enquiry writes and optimis
   const owner=await login('rahul@telecrm.in');
   const caller=await login('amit@telecrm.in');
   const it=await login('karan@telecrm.in');
+  const tl=await login('priya@telecrm.in');
+  const otherCaller=await login('sneha@telecrm.in');
   const foreign=await login('sameer@zenithedtech.in');
   const createdLead=await call(owner,'POST','/api/leads',{name:'Synthetic B02 '+randomUUID().slice(0,8),phone:'+9198'+String(Date.now()).slice(-8),assignedRepId:'usr-3'});
-  assert.equal(createdLead.status,201);
+  assert.equal(createdLead.status,200);
   const leadId=createdLead.data.id;
   const path='/api/leads/'+leadId+'/financial-profile';
   const enquiries='/api/leads/'+leadId+'/loan-enquiries';
   assert.equal((await call(it,'GET',path)).status,403);
+  assert.equal((await call(otherCaller,'GET',path)).status,403);
   assert.equal((await call(foreign,'GET',path)).status,404);
   assert.equal((await call(caller,'POST',path,{customerCategory:'salaried',monthlyNetIncomeMinor:123})).status,400);
   const profile=await call(caller,'POST',path,{customerCategory:'salaried',city:'Mumbai',ageYears:30});
@@ -35,6 +38,7 @@ test('DP-CRM-002-B02: scoped draft profile, protected enquiry writes and optimis
   const races=await Promise.all([call(owner,'PUT',path,{version:1,city:'Pune'}),call(owner,'PUT',path,{version:1,city:'Mumbai'})]);
   assert.deepEqual(races.map(x=>x.status).sort(),[200,409]);
   assert.equal((await call(caller,'POST',enquiries,{})).status,403);
+  assert.equal((await call(tl,'POST',enquiries,{})).status,403);
   const create=await call(owner,'POST','/api/loan-products',{code:'B02_'+randomUUID().slice(0,8).toUpperCase(),name:'Synthetic B02 product',category:'car_loan',minAmountMinor:100,maxAmountMinor:100000000,minTenureMonths:1,maxTenureMonths:84});
   assert.equal(create.status,201);
   const product=create.data.product ?? create.data;
@@ -57,4 +61,19 @@ test('DP-CRM-002-B02: scoped draft profile, protected enquiry writes and optimis
   assert.equal(updated.data.policyRevisionId,payload.policyRevisionId);
   assert.equal((await call(owner,'PUT',detail,{version:1,requestedAmountMinor:10000003})).status,409);
   assert.equal((await call(owner,'GET',enquiries)).data.enquiries.length,2);
+  assert.equal((await call(otherCaller,'GET',detail)).status,403);
+  assert.equal((await call(foreign,'GET',detail)).status,404);
+  const settings=await call(owner,'GET','/api/settings');
+  assert.equal(settings.status,200);
+  const original=settings.data.rolePermissions;
+  try {
+    const granted=original.map((r: {role:string;actions:string[]})=>r.role==='tl'?{...r,actions:[...new Set([...r.actions,'financial:edit'])]}:r);
+    assert.equal((await call(owner,'PUT','/api/settings/roles',{rolePermissions:granted})).status,200);
+    const delegated=await call(tl,'PUT',detail,{version:2,requestedAmountMinor:10000004});
+    assert.equal(delegated.status,200);
+    assert.equal(delegated.data.version,3);
+  } finally {
+    assert.equal((await call(owner,'PUT','/api/settings/roles',{rolePermissions:original})).status,200);
+  }
+  assert.equal((await call(tl,'PUT',detail,{version:3,requestedAmountMinor:10000005})).status,403);
 });

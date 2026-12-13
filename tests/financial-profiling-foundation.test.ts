@@ -846,7 +846,7 @@ describe('DP-CRM-002-B01: Narrowly Scoped Authorization Matrix (All 9 Canonical 
   });
 });
 
-describe('DP-CRM-002-B01: Live PostgreSQL RLS Isolation & Role Privilege Enforcement', () => {
+describe('DP-CRM-002-B01: Embedded PGlite RLS Isolation & Role Privilege Enforcement', () => {
   test('enforces zero no-context visibility, zero cross-tenant leakage, immutable revisions, and control-role denial', async () => {
     // 1. No tenant context under dialpulse_tenant_runtime returns 0 rows on all 6 tables
     await db.transaction(async (tx) => {
