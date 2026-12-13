@@ -504,7 +504,8 @@ export function enforceRoleDelegationOnPolicyUpdate(
     const existingActionSet = new Set<string>(existing?.actions || []);
     for (const act of proposed.actions || []) {
       const isNewlyAdded = !existingActionSet.has(act);
-      if (isNewlyAdded && !actorActionSet.has(act)) {
+      // Financial profiling delegation is reserved to the Owner, even when CTO holds the grant.
+      if (isNewlyAdded && (act === 'financial:edit' || !actorActionSet.has(act))) {
         throw new AppError(
           'FORBIDDEN_PRIVILEGE_ESCALATION',
           403,

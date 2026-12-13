@@ -27,6 +27,7 @@ export type Action =
   | 'compliance:update'
   | 'compliance:manage'
   | 'platform:manage'
+  | 'financial:edit'
   | 'ai:use';
 
 export type UserRole =

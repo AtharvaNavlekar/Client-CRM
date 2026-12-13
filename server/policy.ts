@@ -19,6 +19,7 @@ const actionMap: Record<Action, Action> = {
   'compliance:manage': 'MANAGE_COMPLIANCE_RULES',
   'platform:manage': 'PLATFORM_ADMIN',
   'ai:use': 'EDIT',
+  'financial:edit': 'financial:edit',
 
   // Identity mappings for backward compatibility
   'VIEW': 'VIEW',

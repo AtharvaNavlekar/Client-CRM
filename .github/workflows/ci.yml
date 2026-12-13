@@ -162,6 +162,15 @@ jobs:
         timeout-minutes: 4
         run: docker pull ghcr.io/zaproxy/zaproxy@sha256:291e3fde81b6f4d6ee840e1d01d92bbe28eb153a263183c34b2caa6981651e3d
 
+      - name: Run isolated financial profiling foundation (PGlite, not external PostgreSQL)
+        env:
+          NODE_ENV: test
+          REQUIRE_EXTERNAL_POSTGRES: "false"
+          USE_EMBEDDED_POSTGRES: "true"
+          DATABASE_URL: ""
+          TENANT_DATABASE_URL: ""
+        run: bun run test:financial:foundation
+
       - name: Run canonical regression, DP-CRM-001, Chromium and Redis-unavailable (R20) tests
         env:
           DP_BROWSER_E2E: "true"

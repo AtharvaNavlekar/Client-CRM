@@ -61,6 +61,7 @@ const ALL_AVAILABLE_ACTIONS: { id: Action; label: string; short: string; descrip
   { id: 'DELETE', label: 'Delete customer records', short: 'Delete', description: 'Permanently remove lead records' },
   { id: 'MANAGE_USERS', label: 'Manage employee accounts', short: 'Users', description: 'Provision and manage employee accounts and team assignments' },
   { id: 'MANAGE_POLICY', label: 'Configure workspace policies', short: 'Policies', description: 'Configure role permissions, pipeline stages, and custom fields' },
+  { id: 'financial:edit', label: 'Edit financial loan enquiries', short: 'Financial enquiries', description: 'Owner-delegated access to protected financial enquiry amounts and terms; callers remain restricted' },
   { id: 'MANAGE_COMPLIANCE_RULES', label: 'Manage outreach governance', short: 'Compliance', description: 'Configure calling frequency caps and quiet hours' },
 ];
 
