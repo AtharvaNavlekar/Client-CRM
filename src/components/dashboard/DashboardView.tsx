@@ -67,33 +67,33 @@ export interface DashboardViewProps {
 
 const ROLE_DISPLAY: Record<string, { title: string; subtitle: string; badge: string }> = {
   owner: {
-    title: 'Executive Operations Dashboard',
-    subtitle: 'Company-wide pipeline exposure, follow-up risk, team output, and workflow health.',
+    title: 'Executive Overview',
+    subtitle: 'Company-wide pipeline exposure, follow-up risk, team output, and governance health.',
     badge: 'Owner',
   },
   cto: {
-    title: 'Systems & Operations Dashboard',
-    subtitle: 'Workspace configuration readiness, compliance enforcement, and pipeline visibility.',
+    title: 'System Overview',
+    subtitle: 'Workspace configuration readiness, governance guardrails, integration status, and technical escalations.',
     badge: 'CTO',
   },
   it: {
-    title: 'IT & Workspace Operations Dashboard',
-    subtitle: 'Access governance, workflow configuration, support escalations, and operational queues.',
+    title: 'IT Operations Overview',
+    subtitle: 'User provisioning readiness, technical support tickets, and system audit visibility.',
     badge: 'IT Admin',
   },
   tl_head: {
-    title: 'Cross-Team Operations Dashboard',
-    subtitle: 'Multi-team workload balance, exception queue, and telesales output across managed teams.',
-    badge: 'TL Head',
+    title: 'Managed Teams Overview',
+    subtitle: 'Cross-team workload balance, exception queue, and sales execution across supervised teams.',
+    badge: 'Manager',
   },
   tl: {
-    title: 'Team Operations Dashboard',
-    subtitle: 'Branch follow-up priorities, active pipeline stages, and representative execution.',
-    badge: 'Team Lead',
+    title: 'Team Overview',
+    subtitle: 'Branch follow-up priorities, active pipeline stages, and team execution.',
+    badge: 'Team Leader',
   },
   telecaller: {
-    title: 'My Sales Workspace',
-    subtitle: 'Your due callbacks, uncontacted leads, personal pipeline, and call output.',
+    title: 'My Work',
+    subtitle: 'Who to call next, due follow-ups, active customers, and your daily calling progress.',
     badge: 'Telecaller',
   },
 };
@@ -185,8 +185,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onSelectLead,
   onStartCall,
 }) => {
-  const { currentUser, users, securityContext } = useAuth();
-  const { can } = usePolicy();
+  const { currentUser, users, securityContext, effectiveAccess } = useAuth();
+  const { can, hasCapability, hasModule } = usePolicy();
 
   const [period, setPeriod] = useState<DashboardPeriodId>('this_month');
   const [customStartDate, setCustomStartDate] = useState<string>(() => {
@@ -202,6 +202,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [lastSummarySyncedAt, setLastSummarySyncedAt] = useState<string | null>(null);
   const [refreshAnnouncement, setRefreshAnnouncement] = useState<string>('');
+
+  // Contextual active loan products quick-reference for Telecaller "My Work"
+  const [showQuickProducts, setShowQuickProducts] = useState<boolean>(false);
+  const [quickProducts, setQuickProducts] = useState<any[]>([]);
+  const [isLoadingQuickProducts, setIsLoadingQuickProducts] = useState<boolean>(false);
 
   // UI view toggles
   const [actionFilter, setActionFilter] = useState<'all' | DashboardActionItem['kind']>('all');
@@ -364,9 +369,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const roleMeta = ROLE_DISPLAY[effectiveRole] || ROLE_DISPLAY.telecaller;
   const isTelecaller = effectiveRole === 'telecaller';
   const isTechOrAdmin = effectiveRole === 'cto' || effectiveRole === 'it';
+  const isPureTechnicalWorkspace = isTechOrAdmin && !hasCapability('edit');
   const isAdmin = effectiveRole === 'owner' || effectiveRole === 'cto' || effectiveRole === 'it';
-  const isManagerOrExec = effectiveRole === 'owner' || effectiveRole === 'tl_head' || effectiveRole === 'tl' || effectiveRole === 'cto' || effectiveRole === 'it';
-  const canCall = can('calls:create') || can('EDIT');
+  const isManagerOrExec = effectiveRole === 'owner' || effectiveRole === 'tl_head' || effectiveRole === 'tl';
+  const canCall = hasCapability('useCommunication');
+
+  const handleToggleQuickProducts = async () => {
+    const next = !showQuickProducts;
+    setShowQuickProducts(next);
+    if (next && quickProducts.length === 0 && !isLoadingQuickProducts) {
+      setIsLoadingQuickProducts(true);
+      try {
+        const res = await api.getLoanProducts();
+        const list = Array.isArray(res) ? res : (res as any)?.products || [];
+        setQuickProducts(list.filter((p: any) => p.status === 'active').slice(0, 6));
+      } catch {
+        setQuickProducts([]);
+      } finally {
+        setIsLoadingQuickProducts(false);
+      }
+    }
+  };
 
   const leadLookup = useMemo(() => {
     const map = new Map<string, Lead>();
@@ -554,28 +577,43 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">Lead schema fields</div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigateToLoanProducts?.()}
-          className="p-3.5 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
-        >
-          <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center justify-between gap-1">
-            <span className="inline-flex items-center gap-1.5">
+        {hasModule('loan-products') ? (
+          <button
+            type="button"
+            onClick={() => onNavigateToLoanProducts?.()}
+            className="p-3.5 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+          >
+            <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center justify-between gap-1">
+              <span className="inline-flex items-center gap-1.5">
+                <Landmark className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                <span>Loan Products</span>
+              </span>
+              <ArrowRight className="w-3 h-3 text-[#64748B]" aria-hidden="true" />
+            </div>
+            <div className="mt-1 text-lg font-bold font-heading tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
+              {data.operationsReadiness.activeLoanProductsCount ?? '—'}
+            </div>
+            <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] tabular-nums">
+              Active
+              {data.operationsReadiness.inactiveLoanProductsCount !== null
+                ? ` · ${data.operationsReadiness.inactiveLoanProductsCount} inactive`
+                : ''}
+            </div>
+          </button>
+        ) : (
+          <div className="p-3.5">
+            <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center gap-1.5">
               <Landmark className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
-              <span>Loan Products</span>
-            </span>
-            <ArrowRight className="w-3 h-3 text-[#64748B]" aria-hidden="true" />
+              <span>Loan Catalog</span>
+            </div>
+            <div className="mt-1 text-lg font-bold font-heading tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
+              {data.operationsReadiness.activeLoanProductsCount ?? '—'}
+            </div>
+            <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">
+              Commercial Owner-managed
+            </div>
           </div>
-          <div className="mt-1 text-lg font-bold font-heading tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
-            {data.operationsReadiness.activeLoanProductsCount ?? '—'}
-          </div>
-          <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] tabular-nums">
-            Active
-            {data.operationsReadiness.inactiveLoanProductsCount !== null
-              ? ` · ${data.operationsReadiness.inactiveLoanProductsCount} inactive`
-              : ''}
-          </div>
-        </button>
+        )}
 
         <div className="p-3.5">
           <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center gap-1.5">
@@ -590,25 +628,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigateToCompliance?.()}
-          className="p-3.5 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
-        >
-          <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center justify-between gap-1">
-            <span className="inline-flex items-center gap-1.5">
+        {hasModule('compliance') ? (
+          <button
+            type="button"
+            onClick={() => onNavigateToCompliance?.()}
+            className="p-3.5 text-left hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#00695C]"
+          >
+            <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center justify-between gap-1">
+              <span className="inline-flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                <span>Compliance Policy</span>
+              </span>
+              <ArrowRight className="w-3 h-3 text-[#64748B]" aria-hidden="true" />
+            </div>
+            <div className="mt-1 text-xs font-bold text-[#0F172A] dark:text-[#F1F5F9] leading-snug">
+              {data.snapshots.compliance.quietHoursWindow}
+            </div>
+            <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] mt-0.5">
+              {data.snapshots.compliance.callCapSummary}
+            </div>
+          </button>
+        ) : (
+          <div className="p-3.5">
+            <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
               <span>Compliance Policy</span>
-            </span>
-            <ArrowRight className="w-3 h-3 text-[#64748B]" aria-hidden="true" />
+            </div>
+            <div className="mt-1 text-xs font-bold text-[#0F172A] dark:text-[#F1F5F9] leading-snug">
+              {data.snapshots.compliance.quietHoursWindow}
+            </div>
+            <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] mt-0.5">
+              Read-only summary
+            </div>
           </div>
-          <div className="mt-1 text-xs font-bold text-[#0F172A] dark:text-[#F1F5F9] leading-snug">
-            {data.snapshots.compliance.quietHoursWindow}
-          </div>
-          <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] mt-0.5">
-            {data.snapshots.compliance.callCapSummary}
-          </div>
-        </button>
+        )}
 
         <div className="p-3.5">
           <div className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8] flex items-center gap-1.5">
@@ -627,6 +680,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Honest Approval Workflow Disclosure for Governance Roles */}
+      {effectiveAccess?.approvals && (
+        <div className="px-4 py-2.5 border-t border-[#E2E8F0] dark:border-[#2A3331] bg-[#F8FAF9] dark:bg-[#111514] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#475569] dark:text-[#94A3B8]">
+          <span className="inline-flex items-center gap-1.5">
+            <Info className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
+            <span>
+              <strong className="font-semibold text-[#0F172A] dark:text-[#E2E8F0]">High-Impact Controls:</strong>{' '}
+              {effectiveAccess.approvals.note}
+            </span>
+          </span>
+        </div>
+      )}
     </section>
   );
 
@@ -788,8 +854,197 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
       </section>
 
-      {/* CTO / IT Priority Placement: Workspace Configuration & Operational Readiness above the fold */}
-      {isTechOrAdmin && renderConfigurationReadinessSection()}
+      {/* CTO / IT Dedicated Technical & Governance Workspace (Zero commercial sales clutter) */}
+      {isPureTechnicalWorkspace ? (
+        <>
+          {renderConfigurationReadinessSection()}
+
+          {/* Technical Operations & Integration Truthfulness Panel */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <section
+              aria-labelledby="heading-tech-status"
+              className="lg:col-span-7 bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-[var(--dp-radius-panel)] overflow-hidden"
+            >
+              <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#2A3331]">
+                <h2 id="heading-tech-status" className="text-sm font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9]">
+                  System &amp; Integration Status
+                </h2>
+                <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
+                  Accurate runtime posture for core services, security boundaries, and external connectors
+                </p>
+              </div>
+              <div className="divide-y divide-[#F1F5F4] dark:divide-[#202726] text-xs">
+                {[
+                  {
+                    service: 'Application & Tenant API',
+                    status: 'Operational',
+                    detail: 'PostgreSQL RLS tenant isolation and JWT + MFA controls active.',
+                    tone: 'ok',
+                  },
+                  {
+                    service: 'Customer Data Protection (Layer 5)',
+                    status: 'Masked for technical role',
+                    detail: 'Commercial notes, deal valuations, and direct customer PII are redacted by default.',
+                    tone: 'neutral',
+                  },
+                  {
+                    service: 'Voice Telephony Connector',
+                    status: 'Simulated logger',
+                    detail: 'Call Console operates in simulated audio logging mode; live SIP/PSTN trunk is not connected.',
+                    tone: 'warn',
+                  },
+                  {
+                    service: 'WhatsApp / SMS Gateway & Carrier CNAM',
+                    status: 'Not connected',
+                    detail: 'Messaging runs via local queue/sandbox; carrier CNAM attestation is not integrated.',
+                    tone: 'warn',
+                  },
+                  {
+                    service: 'Dual-Control Approval Queue',
+                    status: 'Not yet implemented',
+                    detail: 'Gated actions require explicit re-confirmation and immutable audit logging.',
+                    tone: 'neutral',
+                  },
+                ].map((row) => (
+                  <div key={row.service} className="px-4 py-2.5 flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">{row.service}</div>
+                      <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] mt-0.5">{row.detail}</div>
+                    </div>
+                    <span
+                      className={`shrink-0 px-2 py-0.5 rounded text-[11px] font-semibold ${
+                        row.tone === 'ok'
+                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200'
+                          : row.tone === 'warn'
+                          ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200'
+                          : 'bg-slate-100 dark:bg-slate-800 text-[#334155] dark:text-[#CBD5E1]'
+                      }`}
+                    >
+                      {row.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            {/* Technical Support & Governance Queue */}
+            <section
+              id="dashboard-action-center"
+              aria-labelledby="heading-tech-queue"
+              className="lg:col-span-5 bg-white dark:bg-[#161A19] border border-[#E2E8F0] dark:border-[#2A3331] rounded-[var(--dp-radius-panel)] p-4 flex flex-col justify-between gap-4"
+            >
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 id="heading-tech-queue" className="text-sm font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9]">
+                      Technical Queue &amp; Quick Actions
+                    </h2>
+                    <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
+                      Open technical support tickets and authorized administrative tools
+                    </p>
+                  </div>
+                  <span className="text-xs font-bold tabular-nums text-[#00695C] dark:text-[#80D5C4]">
+                    {data.snapshots.tickets.activeTotal} open
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {hasModule('support') && onNavigateToSupport && (
+                    <button
+                      type="button"
+                      onClick={onNavigateToSupport}
+                      className="p-3 rounded-lg border border-[#E2E8F0] dark:border-[#2A3331] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] text-left transition-colors"
+                    >
+                      <div className="flex items-center justify-between text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <LifeBuoy className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                          <span>Technical Support</span>
+                        </span>
+                        <span className="tabular-nums text-[#475569] dark:text-[#94A3B8]">
+                          {data.snapshots.tickets.activeTotal}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#475569] dark:text-[#94A3B8] mt-1">
+                        Review and resolve open user tickets
+                      </p>
+                    </button>
+                  )}
+
+                  {hasModule('settings') && onNavigateToSettings && (
+                    <button
+                      type="button"
+                      onClick={onNavigateToSettings}
+                      className="p-3 rounded-lg border border-[#E2E8F0] dark:border-[#2A3331] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] text-left transition-colors"
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                        <Settings className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                        <span>{effectiveRole === 'it' ? 'Users & Access' : 'System Settings'}</span>
+                      </div>
+                      <p className="text-[11px] text-[#475569] dark:text-[#94A3B8] mt-1">
+                        {effectiveRole === 'it'
+                          ? 'Provision and support employee accounts'
+                          : 'Manage users, roles, and workspace config'}
+                      </p>
+                    </button>
+                  )}
+
+                  {hasModule('activity') && onNavigateToActivity && (
+                    <button
+                      type="button"
+                      onClick={onNavigateToActivity}
+                      className="p-3 rounded-lg border border-[#E2E8F0] dark:border-[#2A3331] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] text-left transition-colors"
+                    >
+                      <div className="flex items-center justify-between text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Activity className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                          <span>Audit Trail</span>
+                        </span>
+                        <span className="tabular-nums text-[#475569] dark:text-[#94A3B8]">
+                          {data.operationsReadiness.recentAuditEventsCount ?? 0}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#475569] dark:text-[#94A3B8] mt-1">
+                        Inspect security, login, and policy events
+                      </p>
+                    </button>
+                  )}
+
+                  {hasModule('compliance') && onNavigateToCompliance && (
+                    <button
+                      type="button"
+                      onClick={onNavigateToCompliance}
+                      className="p-3 rounded-lg border border-[#E2E8F0] dark:border-[#2A3331] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] text-left transition-colors"
+                    >
+                      <div className="flex items-center justify-between text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <ShieldCheck className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                          <span>Governance Rules</span>
+                        </span>
+                        <span className="tabular-nums text-[#475569] dark:text-[#94A3B8]">
+                          {data.snapshots.compliance.totalFlaggedLeads}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#475569] dark:text-[#94A3B8] mt-1">
+                        Quiet hours, outreach caps, and guardrails
+                      </p>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-[#E2E8F0] dark:border-[#2A3331] text-[11px] text-[#475569] dark:text-[#94A3B8]">
+                <strong className="font-semibold text-[#0F172A] dark:text-[#E2E8F0]">Least-Privilege Boundary:</strong>{' '}
+                {effectiveRole === 'it'
+                  ? 'IT Administrators handle user onboarding and technical support. Organization policy and commercial customer data require explicit Owner delegation.'
+                  : 'CTO oversees technical governance, compliance policy, and system settings. Commercial sales editing, bulk customer export, and financial product publishing remain separated under Owner control.'}
+              </div>
+            </section>
+          </div>
+        </>
+      ) : (
+        <>
+          {/* CTO / IT with delegated commercial access still sees Readiness above the fold */}
+          {isTechOrAdmin && renderConfigurationReadinessSection()}
 
       {/* ===================================================================== */}
       {/* SECTION B: REQUIRES ATTENTION — OPERATIONAL ACTION CENTER              */}
@@ -810,7 +1065,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               id="heading-action-center"
               className="text-sm font-bold font-heading text-[#0F172A] dark:text-[#F1F5F9]"
             >
-              Requires Attention
+              {isTelecaller ? 'Next-Best-Call Queue' : 'Requires Attention'}
             </h2>
             <span className="text-xs font-semibold tabular-nums text-[#475569] dark:text-[#94A3B8]">
               ({data.actionCenter.totalItems} {data.actionCenter.totalItems === 1 ? 'item' : 'items'})
@@ -1617,10 +1872,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => onNavigateToLoanProducts?.()}
-                className="min-h-[34px] px-3 rounded-lg border border-[#CBD5E1] dark:border-[#334155] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120]"
+                onClick={() => void handleToggleQuickProducts()}
+                aria-expanded={showQuickProducts}
+                className="min-h-[34px] px-3 rounded-lg border border-[#CBD5E1] dark:border-[#334155] text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] inline-flex items-center gap-1.5"
               >
-                Loan product catalog
+                <Landmark className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                <span>{showQuickProducts ? 'Hide active loan products' : 'Active loan products'}</span>
               </button>
             </div>
           </div>
@@ -1641,7 +1898,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             </div>
             <div>
-              <div className="text-[#475569] dark:text-[#94A3B8]">Compliance-capped / opted out</div>
+              <div className="text-[#475569] dark:text-[#94A3B8]">Outreach-restricted leads</div>
               <div className="text-base font-bold text-[#0F172A] dark:text-[#F1F5F9] mt-0.5">
                 {data.snapshots.compliance.totalFlaggedLeads}
               </div>
@@ -1653,6 +1910,45 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Contextual Active Loan Products Drawer inside Telecaller My Work */}
+          {showQuickProducts && (
+            <div className="mt-4 pt-3 border-t border-[#E2E8F0] dark:border-[#2A3331] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-[#0F172A] dark:text-[#F1F5F9]">
+                  Active Loan Products — Quick Call Reference
+                </h3>
+                {onNavigateToLoanProducts && (
+                  <button
+                    type="button"
+                    onClick={onNavigateToLoanProducts}
+                    className="text-[11px] font-semibold text-[#00695C] dark:text-[#80D5C4] hover:underline"
+                  >
+                    Open full catalog
+                  </button>
+                )}
+              </div>
+              {isLoadingQuickProducts ? (
+                <p className="text-xs text-[#475569] dark:text-[#94A3B8]">Loading active products...</p>
+              ) : quickProducts.length === 0 ? (
+                <p className="text-xs text-[#475569] dark:text-[#94A3B8]">No active loan products configured yet.</p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {quickProducts.map((prod: any) => (
+                    <div
+                      key={prod.id}
+                      className="p-2.5 rounded-lg bg-[#F8FAF9] dark:bg-[#111514] border border-[#E2E8F0] dark:border-[#2A3331] text-xs"
+                    >
+                      <div className="font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate">{prod.name}</div>
+                      <div className="text-[11px] text-[#475569] dark:text-[#94A3B8] mt-0.5 tabular-nums">
+                        {prod.interestRateMin ?? '—'}% – {prod.interestRateMax ?? '—'}% p.a. · {prod.minTenureMonths ?? '—'}–{prod.maxTenureMonths ?? '—'}m
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </section>
       ) : null}
 
@@ -1825,7 +2121,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Quick Navigation &amp; Data Scope
             </h2>
             <div className="grid grid-cols-2 gap-2">
-              {!isTelecaller && onNavigateToReports && (
+              {hasModule('reports') && onNavigateToReports && (
                 <button
                   type="button"
                   onClick={onNavigateToReports}
@@ -1835,7 +2131,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <span>Reports</span>
                 </button>
               )}
-              {onNavigateToSupport && (
+              {hasModule('support') && onNavigateToSupport && (
                 <button
                   type="button"
                   onClick={onNavigateToSupport}
@@ -1850,7 +2146,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </span>
                 </button>
               )}
-              {onNavigateToCompliance && (
+              {hasModule('compliance') && onNavigateToCompliance && (
                 <button
                   type="button"
                   onClick={onNavigateToCompliance}
@@ -1858,14 +2154,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 >
                   <span className="inline-flex items-center gap-2">
                     <ShieldAlert className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0" aria-hidden="true" />
-                    <span>Compliance</span>
+                    <span>Governance</span>
                   </span>
                   <span className="text-[11px] tabular-nums text-[#475569] dark:text-[#94A3B8]">
                     {data.snapshots.compliance.totalFlaggedLeads}
                   </span>
                 </button>
               )}
-              {onNavigateToLoanProducts && (
+              {hasModule('loan-products') && onNavigateToLoanProducts && (
                 <button
                   type="button"
                   onClick={onNavigateToLoanProducts}
@@ -1888,6 +2184,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </section>
       </div>
+        </>
+      )}
     </div>
   );
 };

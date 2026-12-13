@@ -225,7 +225,7 @@ export const api = {
     return res.json();
   },
 
-  async login(email: string, password: string, mfaCode?: string, rememberMe?: boolean): Promise<{ user: User; token: string; securityContext?: any; permissions?: any }> {
+  async login(email: string, password: string, mfaCode?: string, rememberMe?: boolean): Promise<{ user: User; token: string; securityContext?: any; permissions?: any; effectiveAccess?: any }> {
     return withSessionCookieLock(async () => {
       const payload: Record<string, unknown> = { email, password };
       if (mfaCode !== undefined) payload.mfaCode = mfaCode;
@@ -284,7 +284,7 @@ export const api = {
 
   finishMfaSetup(): void { notifyUnauthorized(); },
 
-  async getCurrentUser(): Promise<{ user: User; securityContext?: any; permissions?: any }> {
+  async getCurrentUser(): Promise<{ user: User; securityContext?: any; permissions?: any; effectiveAccess?: any }> {
     const res = await authFetch('/api/auth/me');
     return res.json();
   },

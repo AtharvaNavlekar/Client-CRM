@@ -21,7 +21,7 @@ import {
 import { useAuth, usePolicy } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
-import { AppViewId, NavSectionId, canShowNavItem } from '../../utils/navigation';
+import { AppViewId, NavSectionId, canShowNavItem, getRoleModuleTitle } from '../../utils/navigation';
 import { AvatarBadge } from '../common/AvatarBadge';
 import { SidebarTooltip } from './SidebarTooltip';
 import {
@@ -71,7 +71,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   openTicketsCount = 0,
   leadsCount = 0,
 }) => {
-  const { currentUser, securityContext } = useAuth();
+  const { currentUser, securityContext, effectiveAccess } = useAuth();
   const { can } = usePolicy();
   const { density } = useTheme();
   const prefersReducedMotion = useReducedMotion();
@@ -115,6 +115,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const expandedWidthPx = density === 'spacious' ? 228 : 220;
   const collapsedWidthPx = 64;
 
+  const actorRole = effectiveAccess?.role || currentUser?.role;
+
   const rawGroups: NavGroup[] = useMemo(
     () => [
       ...(isPlatformStaff
@@ -124,7 +126,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               items: [
                 {
                   id: 'platform' as AppViewId,
-                  label: 'Platform Operations',
+                  label: getRoleModuleTitle('platform', actorRole),
                   icon: Server,
                 },
               ],
@@ -134,22 +136,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {
         section: 'Workspace',
         items: [
-          { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-          { id: 'home', label: 'Getting Started', icon: Compass },
+          { id: 'dashboard', label: getRoleModuleTitle('dashboard', actorRole), icon: LayoutDashboard },
+          { id: 'home', label: getRoleModuleTitle('home', actorRole), icon: Compass },
         ],
       },
       {
-        section: 'Lead Management',
+        section: 'Customer Operations',
         items: [
           {
             id: 'leads',
-            label: 'Leads',
+            label: getRoleModuleTitle('leads', actorRole),
             icon: Users,
             badge: leadsCount > 0 ? leadsCount : undefined,
             badgeTone: 'neutral',
           },
-          { id: 'pipeline', label: 'Pipeline', icon: GitBranch },
-          { id: 'loan-products', label: 'Loan Products', icon: Landmark },
+          { id: 'pipeline', label: getRoleModuleTitle('pipeline', actorRole), icon: GitBranch },
+          { id: 'loan-products', label: getRoleModuleTitle('loan-products', actorRole), icon: Landmark },
         ],
       },
       {
@@ -157,50 +159,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
         items: [
           {
             id: 'calls',
-            label: 'Calls',
+            label: getRoleModuleTitle('calls', actorRole),
             icon: PhoneCall,
             badge: callbacksDueCount > 0 ? callbacksDueCount : undefined,
             badgeLabel: callbacksDueCount > 0 ? `${callbacksDueCount} due` : undefined,
             badgeTone: 'amber',
           },
-          { id: 'whatsapp', label: 'Messages', icon: MessageSquare },
+          { id: 'whatsapp', label: getRoleModuleTitle('whatsapp', actorRole), icon: MessageSquare },
         ],
       },
       {
-        section: 'Operations',
+        section: 'Oversight & Insights',
         items: [
-          { id: 'reports', label: 'Reports', icon: BarChart3 },
-          { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
+          { id: 'leaderboard', label: getRoleModuleTitle('leaderboard', actorRole), icon: Trophy },
+          { id: 'reports', label: getRoleModuleTitle('reports', actorRole), icon: BarChart3 },
+          { id: 'compliance', label: getRoleModuleTitle('compliance', actorRole), icon: ShieldCheck },
           {
             id: 'support',
-            label: 'Support',
+            label: getRoleModuleTitle('support', actorRole),
             icon: HelpCircle,
             badge: openTicketsCount > 0 ? openTicketsCount : undefined,
             badgeTone: 'amber',
           },
-          { id: 'compliance', label: 'Compliance', icon: ShieldCheck },
         ],
       },
       {
         section: 'Administration',
         items: [
-          { id: 'activity', label: 'Activity & Audit', icon: Activity },
-          { id: 'settings', label: 'Settings', icon: Settings },
+          { id: 'activity', label: getRoleModuleTitle('activity', actorRole), icon: Activity },
+          { id: 'settings', label: getRoleModuleTitle('settings', actorRole), icon: Settings },
         ],
       },
     ],
-    [isPlatformStaff, leadsCount, callbacksDueCount, openTicketsCount]
+    [isPlatformStaff, actorRole, leadsCount, callbacksDueCount, openTicketsCount]
   );
 
-  // Filter out unauthorized routes based on role & effective permissions
+  // Filter strictly by backend EffectiveAccessProfile primary navigation modules
   const visibleGroups = useMemo(() => {
     return rawGroups
       .map((group) => ({
         ...group,
-        items: group.items.filter((item) => canShowNavItem(item.id, securityContext, can)),
+        items: group.items.filter((item) => canShowNavItem(item.id, securityContext, can, effectiveAccess)),
       }))
       .filter((group) => group.items.length > 0);
-  }, [rawGroups, securityContext, can]);
+  }, [rawGroups, securityContext, can, effectiveAccess]);
 
   // Precompute flat index for deterministic staggered label reveal/exit
   const flatIndexMap = useMemo(() => {
@@ -549,6 +551,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         isOpen={isAccountMenuOpen}
         onClose={() => setIsAccountMenuOpen(false)}
         onOpenSecurityModal={() => setIsSecurityModalOpen(true)}
+        onOpenSupport={() => handleNavClick('support')}
         anchorRect={accountAnchorRect}
         triggerRef={profileButtonRef}
       />

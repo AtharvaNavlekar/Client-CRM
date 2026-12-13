@@ -70,8 +70,14 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
   onUpdateStage,
   onAssignRep
 }) => {
-  const { can } = usePolicy();
-  const canReassign = can('leads:reassign');
+  const { can, hasCapability, getFieldAccess } = usePolicy();
+  const canReassign = can('leads:reassign') || hasCapability('reassign');
+  const canEditLead = hasCapability('edit');
+  const phoneAccess = getFieldAccess('phone');
+  const notesAccess = getFieldAccess('notes');
+  const valueAccess = getFieldAccess('dealValue');
+  const isPhoneMasked = phoneAccess === 'masked' || phoneAccess === 'hidden';
+  const canEditNotes = canEditLead && notesAccess === 'editable';
 
   const effectiveStages = useMemo(() => {
     const base = pipelineStages.length > 0 ? [...pipelineStages].sort((a, b) => a.order - b.order) : DEFAULT_STAGES;
@@ -476,25 +482,29 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
 
           {/* Quick Primary Actions */}
           <div className="flex items-center space-x-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => onStartCall(lead)}
-              aria-label={`Call ${lead.name}`}
-              className="min-h-[40px] inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#00695C] text-white hover:bg-[#004D40] shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] transition-colors whitespace-nowrap shrink-0"
-            >
-              <Phone className="w-3.5 h-3.5" />
-              <span>Call</span>
-            </button>
+            {canEditLead && !isPhoneMasked && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onStartCall(lead)}
+                  aria-label={`Call ${lead.name}`}
+                  className="min-h-[40px] inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#00695C] text-white hover:bg-[#004D40] shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>Call</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => onOpenWhatsApp(lead)}
-              aria-label={`Open WhatsApp chat with ${lead.name}`}
-              className="min-h-[40px] inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#25D366] text-white hover:bg-[#1EBE5D] shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#25D366] transition-colors whitespace-nowrap shrink-0"
-            >
-              <MessageSquare className="w-3.5 h-3.5" />
-              <span>WhatsApp</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenWhatsApp(lead)}
+                  aria-label={`Open WhatsApp chat with ${lead.name}`}
+                  className="min-h-[40px] inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#25D366] text-white hover:bg-[#1EBE5D] shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#25D366] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>WhatsApp</span>
+                </button>
+              </>
+            )}
 
             <button
               type="button"
@@ -624,10 +634,10 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
             {/* Estimated Value */}
             <div className="px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-left">
               <span className="block text-[10px] uppercase font-bold tracking-wider text-slate-500 dark:text-slate-400">
-                Estimated Value
+                Estimated Value {valueAccess === 'read_only' ? '(Read-only)' : ''}
               </span>
               <span className="text-sm font-extrabold text-[#00695C] dark:text-teal-400">
-                {formatCurrency(lead.value)}
+                {valueAccess === 'hidden' || valueAccess === 'masked' ? 'Restricted' : formatCurrency(lead.value)}
               </span>
             </div>
 
@@ -636,18 +646,24 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
               <label htmlFor="header-stage-select" className="block text-[10px] uppercase font-bold tracking-wider text-slate-500 dark:text-slate-400 mb-0.5">
                 Stage
               </label>
-              <select
-                id="header-stage-select"
-                value={lead.stage}
-                onChange={(e) => handleStageChange(e.target.value as LeadStage)}
-                className="text-xs font-bold text-slate-800 dark:text-slate-200 bg-transparent border-none p-0 focus:ring-0 cursor-pointer"
-              >
-                {effectiveStages.map((st) => (
-                  <option key={st.id} value={st.id} className="dark:bg-slate-900">
-                    {st.title}
-                  </option>
-                ))}
-              </select>
+              {canEditLead ? (
+                <select
+                  id="header-stage-select"
+                  value={lead.stage}
+                  onChange={(e) => handleStageChange(e.target.value as LeadStage)}
+                  className="text-xs font-bold text-slate-800 dark:text-slate-200 bg-transparent border-none p-0 focus:ring-0 cursor-pointer"
+                >
+                  {effectiveStages.map((st) => (
+                    <option key={st.id} value={st.id} className="dark:bg-slate-900">
+                      {st.title}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 block">
+                  {lead.stage}
+                </span>
+              )}
             </div>
 
             {/* Assigned Rep Quick Switcher */}
@@ -1420,39 +1436,42 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
               <textarea
                 rows={8}
                 value={notesInput}
+                readOnly={!canEditNotes}
                 onChange={(e) => setNotesInput(e.target.value)}
-                placeholder="Enter client talking points, product interests, budget objections, or follow-up notes..."
-                className="w-full p-4 text-base sm:text-xs bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C] leading-relaxed"
+                placeholder={canEditNotes ? 'Enter client talking points, product interests, budget objections, or follow-up notes...' : 'Notes are read-only for your role.'}
+                className="w-full p-4 text-base sm:text-xs bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00695C] leading-relaxed disabled:opacity-70"
               />
 
-              <div className="flex items-center justify-end space-x-3">
-                <button
-                  type="button"
-                  onClick={() => setNotesInput(lead.notes || '')}
-                  disabled={isSavingNotes || notesInput === (lead.notes || '')}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-                >
-                  Reset
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveNotes}
-                  disabled={isSavingNotes}
-                  className="inline-flex items-center space-x-1.5 px-5 py-2 rounded-xl text-xs font-bold bg-[#00695C] text-white hover:bg-[#004D40] disabled:opacity-50 shadow-xs focus:ring-2 focus:ring-[#00695C]"
-                >
-                  {isSavingNotes ? (
-                    <>
-                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      <span>Saving Notes...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Check className="w-4 h-4" />
-                      <span>Save Notes</span>
-                    </>
-                  )}
-                </button>
-              </div>
+              {canEditNotes && (
+                <div className="flex items-center justify-end space-x-3">
+                  <button
+                    type="button"
+                    onClick={() => setNotesInput(lead.notes || '')}
+                    disabled={isSavingNotes || notesInput === (lead.notes || '')}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveNotes}
+                    disabled={isSavingNotes}
+                    className="inline-flex items-center space-x-1.5 px-5 py-2 rounded-xl text-xs font-bold bg-[#00695C] text-white hover:bg-[#004D40] disabled:opacity-50 shadow-xs focus:ring-2 focus:ring-[#00695C]"
+                  >
+                    {isSavingNotes ? (
+                      <>
+                        <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                        <span>Saving Notes...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-4 h-4" />
+                        <span>Save Notes</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}

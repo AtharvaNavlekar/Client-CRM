@@ -25,7 +25,8 @@ import {
   resolveRouteFromPath,
   pushRoutePath,
   getDocumentTitleForView,
-  canAccessView
+  canAccessView,
+  getDefaultViewForAccess
 } from './utils/navigation';
 
 // Route-level code splitting for secondary CRM modules (DP-UX-008)
@@ -88,11 +89,10 @@ export const ENABLE_DEVTOOLS_DETERRENCE = true;
 export const ENABLE_AUTOMATION_DETECTION = true;
 
 const AppContent: React.FC<{ key?: string }> = () => {
-  const { currentUser, users, isLoading, logout, securityContext } = useAuth();
-  const { can } = usePolicy();
+  const { currentUser, users, isLoading, logout, securityContext, effectiveAccess } = useAuth();
+  const { can, hasCapability } = usePolicy();
 
-  const defaultView: AppViewId =
-    securityContext?.isPlatformStaff && !securityContext?.impersonating ? 'platform' : 'leads';
+  const defaultView: AppViewId = getDefaultViewForAccess(effectiveAccess, securityContext);
 
   // Feature 1 & 2 Security Deterrence Hooks
   const { isSecurityLocked } = useDevToolsDeterrence(ENABLE_DEVTOOLS_DETERRENCE, {
@@ -196,10 +196,14 @@ const AppContent: React.FC<{ key?: string }> = () => {
   // Update document <title> & polite screen-reader route announcement
   useEffect(() => {
     if (!currentUser) return;
-    const nextTitle = getDocumentTitleForView(isNotFoundRoute ? null : currentView, isNotFoundRoute);
+    const nextTitle = getDocumentTitleForView(
+      isNotFoundRoute ? null : currentView,
+      isNotFoundRoute,
+      effectiveAccess?.role || currentUser.role
+    );
     document.title = nextTitle;
     setRouteAnnouncement(`Navigated to ${nextTitle.replace(' · DialPulse Client CRM', '')}`);
-  }, [currentView, isNotFoundRoute, currentUser]);
+  }, [currentView, isNotFoundRoute, currentUser, effectiveAccess?.role]);
 
   // Real CRM State from backend APIs
   const [leads, setLeads] = useState<Lead[]>([]);
@@ -491,7 +495,7 @@ const AppContent: React.FC<{ key?: string }> = () => {
     );
   }
 
-  const hasAccessToCurrentView = canAccessView(currentView, securityContext, can);
+  const hasAccessToCurrentView = canAccessView(currentView, securityContext, can, effectiveAccess);
   const isInternalSplitPaneView =
     Boolean(selectedLeadForDetail) ||
     (!isNotFoundRoute &&
@@ -549,12 +553,13 @@ const AppContent: React.FC<{ key?: string }> = () => {
             onOpenAddLead={() => setIsAddLeadOpen(true)}
             onOpenBulkImport={() => setIsBulkImportOpen(true)}
             onQuickCall={() => {
-              if (leads.length > 0) handleStartCall(leads[0]);
+              if (leads.length > 0 && hasCapability('useCommunication')) handleStartCall(leads[0]);
             }}
             onRefreshData={handleRefreshAll}
+            onOpenSupport={() => navigateToView('support')}
             isRefreshing={isRefreshing}
             hideRefreshButton={currentView === 'dashboard'}
-            canQuickCall={leads.length > 0}
+            canQuickCall={leads.length > 0 && hasCapability('useCommunication')}
           />
 
           <ImpersonationBanner />
@@ -641,7 +646,7 @@ const AppContent: React.FC<{ key?: string }> = () => {
                     Access restricted
                   </h1>
                   <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
-                    Your current role does not have permission to open this workspace section. Contact your administrator if you need access.
+                    You do not have permission to perform this action or view this section. Contact your administrator if access is required.
                   </p>
                   <div className="flex items-center justify-center gap-2 pt-2">
                     <button
@@ -649,7 +654,7 @@ const AppContent: React.FC<{ key?: string }> = () => {
                       onClick={() => navigateToView(defaultView)}
                       className="min-h-[44px] px-5 py-2 rounded-full bg-[#00695C] hover:bg-[#005449] text-white text-xs font-semibold transition-colors"
                     >
-                      Return to Leads
+                      Go to My Workspace
                     </button>
                   </div>
                 </div>

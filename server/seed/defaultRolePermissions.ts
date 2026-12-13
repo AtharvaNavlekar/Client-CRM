@@ -1,32 +1,47 @@
 import { RolePermission } from '../../src/types';
 
+/**
+ * Canonical least-privilege default permissions for all 9 roles.
+ *
+ * Separation of responsibilities (DP-UX-RBAC-001):
+ * - owner: Full commercial & governance control within the organization.
+ * - cto: Technical architecture, system governance, security/compliance policy, and user management.
+ *        Does NOT receive commercial lead editing, reassignment, bulk export, deletion, or financial
+ *        loan-policy publishing by default unless explicitly delegated by the Owner.
+ * - it: Operational technical support and user provisioning only (VIEW + MANAGE_USERS, SYSTEM scope).
+ *       Does NOT receive policy/RBAC/compliance editing, commercial lead editing, export, or deletion.
+ * - tl_head: Cross-team commercial supervision over explicitly assigned teams (`ALL_TEAMS` scope).
+ * - tl: Single-team commercial supervision (`TEAM` scope).
+ * - telecaller: Operational execution on own assigned leads only (`SELF` scope).
+ * - platform_admin / platform_support / platform_security: Strictly platform-scoped; isolated from tenant workspaces.
+ */
 export const DEFAULT_ROLE_PERMISSIONS: RolePermission[] = [
   {
     role: 'owner',
     scope: 'COMPANY',
     actions: ['VIEW', 'EDIT', 'REASSIGN', 'EXPORT', 'DELETE', 'MANAGE_USERS', 'MANAGE_POLICY', 'MANAGE_COMPLIANCE_RULES'],
-    requiresApproval: ['EXPORT'],
+    requiresApproval: ['EXPORT', 'DELETE'],
     canViewAllLeads: true,
     canExportData: true,
     canManageTemplates: true
   },
   {
     role: 'cto',
-    scope: 'COMPANY',
-    actions: ['VIEW', 'EDIT', 'REASSIGN', 'EXPORT', 'DELETE', 'MANAGE_USERS', 'MANAGE_POLICY', 'MANAGE_COMPLIANCE_RULES'],
-    requiresApproval: ['EXPORT'],
-    canViewAllLeads: true,
-    canExportData: true,
-    canManageTemplates: true
+    scope: 'SYSTEM',
+    actions: ['VIEW', 'MANAGE_USERS', 'MANAGE_POLICY', 'MANAGE_COMPLIANCE_RULES'],
+    requiresApproval: [],
+    canViewAllLeads: false,
+    canExportData: false,
+    canManageTemplates: false
   },
   {
     role: 'it',
-    scope: 'COMPANY',
-    actions: ['VIEW', 'EDIT', 'MANAGE_USERS', 'MANAGE_POLICY', 'MANAGE_COMPLIANCE_RULES'],
+    scope: 'SYSTEM',
+    actions: ['VIEW', 'MANAGE_USERS'],
     requiresApproval: [],
-    canViewAllLeads: true,
+    canViewAllLeads: false,
     canExportData: false,
-    canManageTemplates: true
+    canManageTemplates: false
   },
   {
     role: 'tl_head',

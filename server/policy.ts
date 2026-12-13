@@ -265,7 +265,17 @@ export async function canManageLoanProducts(context: SecurityContext): Promise<b
   if (!context || context.isPlatformStaff || context.impersonating || !context.tenantId) {
     return false;
   }
-  return can(context, 'MANAGE_POLICY');
+  const hasPolicy = await can(context, 'MANAGE_POLICY');
+  if (!hasPolicy) {
+    return false;
+  }
+  const role = normalizeRoleName(context.actorRole);
+  if (role === 'owner') {
+    return true;
+  }
+  // Technical roles (CTO/IT) do not publish/mutate commercial financial loan products by default
+  // unless explicitly delegated commercial EDIT alongside MANAGE_POLICY by the Owner.
+  return can(context, 'EDIT');
 }
 
 export async function canViewInactiveLoanProducts(context: SecurityContext): Promise<boolean> {

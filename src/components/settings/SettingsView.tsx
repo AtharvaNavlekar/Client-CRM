@@ -44,7 +44,7 @@ import {
 } from '../../types';
 import { api } from '../../services/api';
 import { sessionSnapshot } from '../../services/browserSession';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth, usePolicy } from '../../context/AuthContext';
 import { useTheme, type UiDensity } from '../../context/ThemeContext';
 import { AccountSecurity } from '../auth/AccountSecurity';
 
@@ -54,20 +54,52 @@ interface SettingsViewProps {
 }
 
 const ALL_AVAILABLE_ACTIONS: { id: Action; label: string; short: string; description: string }[] = [
-  { id: 'VIEW', label: 'View Leads', short: 'VIEW', description: 'Read lead records within user view scope' },
-  { id: 'EDIT', label: 'Edit Leads', short: 'EDIT', description: 'Update lead stages, notes, and profile details' },
-  { id: 'REASSIGN', label: 'Reassign Leads', short: 'REASSIGN', description: 'Change owner or transfer to another sales rep' },
-  { id: 'EXPORT', label: 'Export Data', short: 'EXPORT', description: 'Export lead datasets to CSV or JSON formats' },
-  { id: 'DELETE', label: 'Delete Records', short: 'DELETE', description: 'Permanently remove lead records' },
-  { id: 'MANAGE_USERS', label: 'Manage Users', short: 'USERS', description: 'Provision, edit, and deactivate user accounts' },
-  { id: 'MANAGE_POLICY', label: 'Manage Policies', short: 'POLICY', description: 'Configure RBAC matrices, pipeline stages & custom fields' },
-  { id: 'MANAGE_COMPLIANCE_RULES', label: 'Compliance Rules', short: 'COMPLIANCE', description: 'Configure calling frequency caps and quiet hours' },
+  { id: 'VIEW', label: 'View customer records', short: 'View records', description: 'Read lead records within the role data scope' },
+  { id: 'EDIT', label: 'Edit customer details', short: 'Edit records', description: 'Update stages, follow-ups, notes, and record details' },
+  { id: 'REASSIGN', label: 'Transfer customer ownership', short: 'Reassign', description: 'Transfer lead ownership to another sales rep' },
+  { id: 'EXPORT', label: 'Export customer data', short: 'Export', description: 'Export lead datasets to CSV or JSON formats' },
+  { id: 'DELETE', label: 'Delete customer records', short: 'Delete', description: 'Permanently remove lead records' },
+  { id: 'MANAGE_USERS', label: 'Manage employee accounts', short: 'Users', description: 'Provision and manage employee accounts and team assignments' },
+  { id: 'MANAGE_POLICY', label: 'Configure workspace policies', short: 'Policies', description: 'Configure role permissions, pipeline stages, and custom fields' },
+  { id: 'MANAGE_COMPLIANCE_RULES', label: 'Manage outreach governance', short: 'Compliance', description: 'Configure calling frequency caps and quiet hours' },
 ];
 
+const ROLE_BUSINESS_LABELS: Record<string, { title: string; subtitle: string }> = {
+  owner: { title: 'Owner', subtitle: 'Company-wide executive & financial authority' },
+  cto: { title: 'CTO', subtitle: 'Technical architecture & workspace governance' },
+  it: { title: 'IT Admin', subtitle: 'User provisioning & operational support' },
+  tl_head: { title: 'Manager', subtitle: 'Cross-team sales operations & capacity' },
+  tl: { title: 'Team Leader', subtitle: 'Team coaching & daily execution' },
+  telecaller: { title: 'Telecaller', subtitle: 'Personal outreach & follow-up queue' },
+};
+
+const SCOPE_BUSINESS_LABELS: Record<string, string> = {
+  SELF: 'Own Records',
+  TEAM: 'Own Team',
+  ALL_TEAMS: 'Managed Teams',
+  SYSTEM: 'Technical Only',
+  COMPANY: 'Whole Company',
+};
+
 export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSettingsUpdated }) => {
-  const { currentUser, users, refreshUsers, securityContext } = useAuth();
+  const { currentUser, users, permissions: actorPermissions, refreshUsers, refreshPermissions, securityContext } = useAuth();
+  const { hasCapability, effectiveAccess } = usePolicy();
   const { theme, setTheme, density, setDensity } = useTheme();
-  const [activeTab, setActiveTab] = useState<'automation' | 'pipeline' | 'fields' | 'rbac' | 'security' | 'audit'>('pipeline');
+
+  const canConfigureWorkspace = hasCapability('configure');
+  const canManageRoles = hasCapability('manageTenantRoles');
+  const canManageUsers = hasCapability('manageUsers');
+  const canViewAudit = hasCapability('viewAudit');
+  const canAccessRbacTab = canManageRoles || canManageUsers;
+
+  const getDefaultTab = (): 'automation' | 'pipeline' | 'fields' | 'rbac' | 'security' | 'audit' => {
+    if (canConfigureWorkspace) return 'pipeline';
+    if (canAccessRbacTab) return 'rbac';
+    return 'security';
+  };
+
+  const [activeTab, setActiveTab] = useState<'automation' | 'pipeline' | 'fields' | 'rbac' | 'security' | 'audit'>(getDefaultTab);
+  const [previewRole, setPreviewRole] = useState<string>('telecaller');
 
   // Pipeline Stages State
   const [pipelineStages, setPipelineStages] = useState<PipelineStageConfig[]>([]);
@@ -154,12 +186,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
   };
 
   useEffect(() => {
+    if (
+      (activeTab === 'pipeline' && !canConfigureWorkspace) ||
+      (activeTab === 'fields' && !canConfigureWorkspace) ||
+      (activeTab === 'rbac' && !canAccessRbacTab) ||
+      (activeTab === 'audit' && !canViewAudit)
+    ) {
+      setActiveTab(getDefaultTab());
+    }
+  }, [activeTab, canConfigureWorkspace, canAccessRbacTab, canViewAudit]);
+
+  useEffect(() => {
     if (!canFetchTenantSettings) return;
     fetchSettings();
-    if (activeTab === 'audit') {
+    if (activeTab === 'audit' && canViewAudit) {
       fetchAuditLogs();
     }
-  }, [activeTab, canFetchTenantSettings]);
+  }, [activeTab, canFetchTenantSettings, canViewAudit]);
 
   // Handler: Save Custom Fields
   const handleAddCustomField = async (e: React.FormEvent) => {
@@ -258,10 +301,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
     setIsSavingRoles(true);
     try {
       await api.updateRolePermissions(rolePermissions);
-      showNotification('Multi-tier RBAC permission matrix updated successfully!');
-      fetchAuditLogs();
+      await refreshPermissions();
+      showNotification('Role access policies updated and applied.');
+      if (canViewAudit) fetchAuditLogs();
     } catch (e: any) {
-      showNotification(e.message || 'Failed to save permissions. Requires MANAGE_POLICY.', 'error');
+      showNotification(e.message || 'Unable to save role policies. Check delegation permissions.', 'error');
     } finally {
       setIsSavingRoles(false);
     }
@@ -471,81 +515,92 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
               }`}
             >
               <Zap className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-              <span>Assignment &amp; Theme</span>
+              <span>Display &amp; Density</span>
             </button>
 
-            <div className="hidden lg:block px-2.5 pt-3 pb-1 mt-1 border-t border-[#D8E0DD]/70 dark:border-[#34403C]/70 text-[10px] font-bold uppercase tracking-wider text-[#52605C] dark:text-[#AFBBB7]">
-              Workspace
-            </div>
-            <button
-              id="tab-pipeline"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'pipeline'}
-              onClick={() => setActiveTab('pipeline')}
-              className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center space-x-2.5 text-left ${
-                activeTab === 'pipeline'
-                  ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
-                  : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
-              }`}
-            >
-              <Layers className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Pipeline Stages</span>
-            </button>
+            {(canConfigureWorkspace || canAccessRbacTab || canViewAudit) && (
+              <div className="hidden lg:block px-2.5 pt-3 pb-1 mt-1 border-t border-[#D8E0DD]/70 dark:border-[#34403C]/70 text-[10px] font-bold uppercase tracking-wider text-[#52605C] dark:text-[#AFBBB7]">
+                Workspace
+              </div>
+            )}
 
-            <button
-              id="tab-fields"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'fields'}
-              onClick={() => setActiveTab('fields')}
-              className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center justify-between gap-2 text-left ${
-                activeTab === 'fields'
-                  ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
-                  : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
-              }`}
-            >
-              <span className="flex items-center space-x-2.5">
-                <Sliders className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Custom Fields</span>
-              </span>
-              <span className="text-[11px] font-bold tabular-nums opacity-80">{customFields.length}</span>
-            </button>
+            {canConfigureWorkspace && (
+              <button
+                id="tab-pipeline"
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'pipeline'}
+                onClick={() => setActiveTab('pipeline')}
+                className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center space-x-2.5 text-left ${
+                  activeTab === 'pipeline'
+                    ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
+                    : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
+                }`}
+              >
+                <Layers className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Pipeline Stages</span>
+              </button>
+            )}
 
-            <button
-              id="tab-rbac"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'rbac'}
-              onClick={() => setActiveTab('rbac')}
-              className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center space-x-2.5 text-left ${
-                activeTab === 'rbac'
-                  ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
-                  : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
-              }`}
-            >
-              <Shield className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
-              <span>Role Permissions</span>
-            </button>
+            {canConfigureWorkspace && (
+              <button
+                id="tab-fields"
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'fields'}
+                onClick={() => setActiveTab('fields')}
+                className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center justify-between gap-2 text-left ${
+                  activeTab === 'fields'
+                    ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
+                    : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
+                }`}
+              >
+                <span className="flex items-center space-x-2.5">
+                  <Sliders className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Custom Fields</span>
+                </span>
+                <span className="text-[11px] font-bold tabular-nums opacity-80">{customFields.length}</span>
+              </button>
+            )}
 
-            <button
-              id="tab-audit"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'audit'}
-              onClick={() => setActiveTab('audit')}
-              className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center justify-between gap-2 text-left ${
-                activeTab === 'audit'
-                  ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
-                  : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
-              }`}
-            >
-              <span className="flex items-center space-x-2.5">
-                <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Audit Trail</span>
-              </span>
-              <span className="text-[11px] font-bold tabular-nums opacity-80">{auditLogs.length}</span>
-            </button>
+            {canAccessRbacTab && (
+              <button
+                id="tab-rbac"
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'rbac'}
+                onClick={() => setActiveTab('rbac')}
+                className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center space-x-2.5 text-left ${
+                  activeTab === 'rbac'
+                    ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
+                    : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
+                }`}
+              >
+                <Shield className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                <span>{canManageRoles ? 'Roles & Users' : 'Users & Access'}</span>
+              </button>
+            )}
+
+            {canViewAudit && (
+              <button
+                id="tab-audit"
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'audit'}
+                onClick={() => setActiveTab('audit')}
+                className={`min-h-[44px] lg:min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 flex items-center justify-between gap-2 text-left ${
+                  activeTab === 'audit'
+                    ? 'bg-[#E7F2EF] dark:bg-[#143731] text-[#00695C] dark:text-[#7FD1C2] font-bold'
+                    : 'text-[#52605C] dark:text-[#AFBBB7] hover:bg-[#F1F5F3] dark:hover:bg-[#202825] hover:text-[#18211F] dark:hover:text-[#F1F5F3]'
+                }`}
+              >
+                <span className="flex items-center space-x-2.5">
+                  <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Audit Trail</span>
+                </span>
+                <span className="text-[11px] font-bold tabular-nums opacity-80">{auditLogs.length}</span>
+              </button>
+            )}
           </div>
         </aside>
 
@@ -964,16 +1019,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
       {/* TAB 4: RBAC & Team Management */}
       {activeTab === 'rbac' && (
         <div className="space-y-6">
-          {/* Permissions Matrix */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-xs">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+          {canManageRoles && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center space-x-2">
-                  <Shield className="w-4 h-4 text-emerald-600" />
-                  <span>Multi-Tier Role & Scope Permission Matrix</span>
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Server-enforced boundaries across 6 organizational tiers. Destructive & export actions require secondary approval confirmation.
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center space-x-2">
+                    <Shield className="w-4 h-4 text-emerald-600" />
+                    <span>Role Access &amp; Least-Privilege Policy</span>
+                  </h3>
+                  <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                    {effectiveAccess?.policySource === 'tenant_override' ? 'Tenant Override Active' : 'Default Policy'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-1">
+                  Enforced server-side across all 6 workspace roles. Changes take effect across navigation, routes, and APIs immediately after saving.
                 </p>
               </div>
 
@@ -984,36 +1044,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                 className="flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-[#1E293B] text-white hover:bg-[#162A45] text-xs font-bold transition-all shadow-xs self-start sm:self-auto"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>{isSavingRoles ? 'Saving...' : 'Save Permissions'}</span>
+                <span>{isSavingRoles ? 'Saving...' : 'Save Access Policies'}</span>
               </button>
             </div>
 
-            {/* Scope Legend Badges */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 mb-5 p-3 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-[11px]">
+            {currentUser?.role !== 'owner' && (
+              <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200 flex items-start space-x-2">
+                <Lock className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold">Delegation Ceiling Active:</span> Only the Owner can modify Owner policies or grant permissions that your role does not hold.
+                </div>
+              </div>
+            )}
+
+            {/* Honest Approval Disclosure */}
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 text-xs text-slate-600 dark:text-slate-300 flex items-start space-x-2">
+              <Info className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4] shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold text-slate-800 dark:text-slate-100">High-Impact Controls:</span> Actions marked as confirmation-gated require explicit re-confirmation and create an immutable audit log entry. Multi-person dual-control approval queues are not enabled in this release.
+              </div>
+            </div>
+
+            {/* Scope Legend */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 p-3 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-[11px]">
               <div className="flex items-center space-x-1.5">
                 <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                <span className="font-bold text-emerald-800 dark:text-emerald-300">SELF:</span>
-                <span className="text-slate-500">Own leads only</span>
+                <span className="font-bold text-emerald-800 dark:text-emerald-300">Own Records:</span>
+                <span className="text-slate-500">Assigned only</span>
               </div>
               <div className="flex items-center space-x-1.5">
                 <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
-                <span className="font-bold text-blue-800 dark:text-blue-300">TEAM:</span>
-                <span className="text-slate-500">Own branch/team</span>
+                <span className="font-bold text-blue-800 dark:text-blue-300">Own Team:</span>
+                <span className="text-slate-500">Branch team</span>
               </div>
               <div className="flex items-center space-x-1.5">
                 <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
-                <span className="font-bold text-amber-800 dark:text-amber-300">ALL_TEAMS:</span>
-                <span className="text-slate-500">All sales teams</span>
+                <span className="font-bold text-amber-800 dark:text-amber-300">Managed Teams:</span>
+                <span className="text-slate-500">Supervised teams</span>
               </div>
               <div className="flex items-center space-x-1.5">
                 <span className="w-2 h-2 rounded-full bg-cyan-500 shrink-0" />
-                <span className="font-bold text-cyan-800 dark:text-cyan-300">SYSTEM:</span>
-                <span className="text-slate-500">Accounts &amp; IT</span>
+                <span className="font-bold text-cyan-800 dark:text-cyan-300">Technical Only:</span>
+                <span className="text-slate-500">No commercial PII</span>
               </div>
               <div className="flex items-center space-x-1.5">
                 <span className="w-2 h-2 rounded-full bg-purple-500 shrink-0" />
-                <span className="font-bold text-purple-800 dark:text-purple-300">COMPANY:</span>
-                <span className="text-slate-500">Full organization</span>
+                <span className="font-bold text-purple-800 dark:text-purple-300">Whole Company:</span>
+                <span className="text-slate-500">All tenant data</span>
               </div>
             </div>
 
@@ -1026,21 +1103,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
               <table className="w-full min-w-[760px] text-left text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-semibold border-b border-slate-200 dark:border-slate-700">
-                    <th className="p-3 w-48">Role &amp; Tier</th>
-                    <th className="p-3 w-36">View Scope</th>
-                    <th className="p-3">Permitted Actions</th>
-                    <th className="p-3 w-48">Approval Gated</th>
+                    <th className="p-3 w-48">Workspace Role</th>
+                    <th className="p-3 w-40">Data Scope</th>
+                    <th className="p-3">Allowed Actions</th>
+                    <th className="p-3 w-44">High-Impact Guard</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {rolePermissions.map((rp) => {
-                    const roleTitle =
-                      rp.role === 'owner' ? 'Owner / Founder' :
-                      rp.role === 'cto' ? 'Chief Technology Officer' :
-                      rp.role === 'it' ? 'IT Administrator' :
-                      rp.role === 'tl_head' ? 'TL Head (Cross-Team)' :
-                      rp.role === 'tl' ? 'Team Lead (Branch)' :
-                      'Telecaller';
+                    const meta = ROLE_BUSINESS_LABELS[rp.role] || { title: rp.role, subtitle: 'Workspace role' };
+                    const isOwnerRowLocked = rp.role === 'owner' && currentUser?.role !== 'owner';
+                    const actorHeldActions = new Set(actorPermissions?.actions || []);
 
                     const scopeBadgeColor =
                       rp.scope === 'COMPANY' ? 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-800' :
@@ -1053,29 +1126,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                       <tr key={rp.role} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 align-top">
                         <td className="p-3 font-medium">
                           <div className="flex items-center space-x-2">
-                            <span className="font-mono font-bold text-xs text-slate-900 dark:text-slate-100 uppercase">
-                              {rp.role}
+                            <span className="font-bold text-xs text-slate-900 dark:text-slate-100">
+                              {meta.title}
                             </span>
+                            {isOwnerRowLocked && (
+                              <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 border border-slate-200 dark:border-slate-700">
+                                Protected
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-500 font-normal mt-0.5">
-                            {roleTitle}
+                            {meta.subtitle}
                           </div>
                         </td>
 
                         <td className="p-3">
-                          <MaterialDropdown
-                            value={rp.scope}
-                            onChange={(val) => handleChangeScope(rp.role, val as ViewScope)}
-                            variant="form"
-                            triggerClassName={`px-2 py-1 rounded-md text-[11px] font-bold ${scopeBadgeColor}`}
-                            options={[
-                              { value: 'SELF', label: 'SELF' },
-                              { value: 'TEAM', label: 'TEAM' },
-                              { value: 'ALL_TEAMS', label: 'ALL_TEAMS' },
-                              { value: 'SYSTEM', label: 'SYSTEM' },
-                              { value: 'COMPANY', label: 'COMPANY' },
-                            ]}
-                          />
+                          {isOwnerRowLocked ? (
+                            <span className={`inline-block px-2.5 py-1 rounded-md text-[11px] font-bold border ${scopeBadgeColor}`}>
+                              {SCOPE_BUSINESS_LABELS[rp.scope] || rp.scope}
+                            </span>
+                          ) : (
+                            <MaterialDropdown
+                              value={rp.scope}
+                              onChange={(val) => handleChangeScope(rp.role, val as ViewScope)}
+                              variant="form"
+                              triggerClassName={`px-2 py-1 rounded-md text-[11px] font-bold ${scopeBadgeColor}`}
+                              options={[
+                                { value: 'SELF', label: 'Own Records' },
+                                { value: 'TEAM', label: 'Own Team' },
+                                { value: 'ALL_TEAMS', label: 'Managed Teams' },
+                                { value: 'SYSTEM', label: 'Technical Only' },
+                                { value: 'COMPANY', label: 'Whole Company' },
+                              ]}
+                            />
+                          )}
                         </td>
 
                         <td className="p-3">
@@ -1083,16 +1167,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                             {ALL_AVAILABLE_ACTIONS.map((act) => {
                               const currentActions = rp.actions || (rp as any).permissions || [];
                               const isPermitted = currentActions.includes(act.id);
+                              const blockedByCeiling =
+                                isOwnerRowLocked ||
+                                (currentUser?.role !== 'owner' && !isPermitted && !actorHeldActions.has(act.id));
                               return (
                                 <button
                                   key={act.id}
                                   type="button"
+                                  disabled={blockedByCeiling}
                                   onClick={() => handleToggleAction(rp.role, act.id)}
-                                  title={`${act.label}: ${act.description}`}
+                                  title={
+                                    blockedByCeiling
+                                      ? `${act.label} — Restricted by delegation ceiling`
+                                      : `${act.label}: ${act.description}`
+                                  }
                                   className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition-all ${
-                                    isPermitted
-                                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300'
-                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 opacity-60 hover:opacity-100'
+                                    blockedByCeiling
+                                      ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 opacity-45 cursor-not-allowed'
+                                      : isPermitted
+                                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 opacity-75 hover:opacity-100'
                                   }`}
                                 >
                                   {isPermitted ? `✓ ${act.short}` : `+ ${act.short}`}
@@ -1107,18 +1201,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                             {(rp.actions || (rp as any).permissions || []).map((actId: Action) => {
                               const isApprovalRequired = (rp.requiresApproval || []).includes(actId);
                               if (!isApprovalRequired) return null;
+                              const label = ALL_AVAILABLE_ACTIONS.find((a) => a.id === actId)?.short || actId;
                               return (
                                 <span
                                   key={actId}
                                   className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700"
                                 >
                                   <ShieldAlert className="w-2.5 h-2.5 text-amber-600" />
-                                  <span>{actId} (202 Gated)</span>
+                                  <span>{label} (Re-confirm)</span>
                                 </span>
                               );
                             })}
                             {(!rp.requiresApproval || rp.requiresApproval.length === 0) && (
-                              <span className="text-[11px] text-slate-400">None (direct)</span>
+                              <span className="text-[11px] text-slate-400">Direct execution</span>
                             )}
                           </div>
                         </td>
@@ -1128,7 +1223,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                 </tbody>
               </table>
             </div>
+
+            {/* Effective-Permission Preview */}
+            {rolePermissions.length > 0 && (() => {
+              const target = rolePermissions.find((r) => r.role === previewRole) || rolePermissions[0];
+              const acts = new Set(target?.actions || []);
+              const isTech = target.role === 'cto' || target.role === 'it';
+              const hasCommercial = !isTech || acts.has('EDIT');
+              return (
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                      Effective Access Preview
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {rolePermissions.map((rp) => (
+                        <button
+                          key={rp.role}
+                          type="button"
+                          onClick={() => setPreviewRole(rp.role)}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                            target.role === rp.role
+                              ? 'bg-[#00695C] text-white border-[#00695C]'
+                              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {ROLE_BUSINESS_LABELS[rp.role]?.title || rp.role}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
+                    <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">Data Scope</span>
+                      <span className="font-bold text-slate-900 dark:text-slate-100 mt-0.5 block">
+                        {SCOPE_BUSINESS_LABELS[target.scope] || target.scope}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">Customer Contact PII</span>
+                      <span className="font-bold text-slate-900 dark:text-slate-100 mt-0.5 block">
+                        {hasCommercial ? 'Visible within scope' : 'Masked / Redacted by server'}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">Loan Product Catalog</span>
+                      <span className="font-bold text-slate-900 dark:text-slate-100 mt-0.5 block">
+                        {target.role === 'owner' || (acts.has('MANAGE_POLICY') && acts.has('EDIT'))
+                          ? 'Full catalog management'
+                          : 'Read-only reference'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
+          )}
 
           {/* Team Members List */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
@@ -1292,8 +1443,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                       u.role === 'owner' ? 'Owner' :
                       u.role === 'cto' ? 'CTO' :
                       u.role === 'it' ? 'IT Admin' :
-                      u.role === 'tl_head' ? 'TL Head' :
-                      u.role === 'tl' ? 'Team Lead' :
+                      u.role === 'tl_head' ? 'Manager' :
+                      u.role === 'tl' ? 'Team Leader' :
                       'Telecaller';
 
                     const matchedTeam = teams.find((t) => t.id === u.teamId);

@@ -210,12 +210,15 @@ async function main() {
       }
     });
 
-    await check('A4. Telecaller login enforces Reports RBAC without legacy role-switch demo buttons & hides restricted CSV export/import', async () => {
+    await check('A4. Telecaller login lands on My Work, enforces Reports RBAC without legacy role-switch demo buttons & hides restricted CSV export/import', async () => {
       await loginAs(page, 'amit@telecrm.in');
       await page.locator('#app-sidebar').waitFor({ state: 'visible' });
       await waitForRouteReady(page);
+      assert.equal(new URL(page.url()).pathname, '/dashboard');
 
-      // Verify Telecaller cannot access restricted CSV export/import actions in Leads overflow menu
+      // Navigate to Leads and verify Telecaller cannot access restricted CSV export/import actions in Leads overflow menu
+      await page.locator('#sidebar-nav-leads').click();
+      await waitForRouteReady(page);
       await page.locator('#btn-more-actions').click();
       assert.equal(await page.getByRole('menuitem', { name: 'Export Filtered CSV' }).count(), 0, 'Telecaller must not see Export Filtered CSV');
       assert.equal(await page.getByRole('menuitem', { name: 'Import Leads CSV' }).count(), 0, 'Telecaller must not see Import Leads CSV');
@@ -226,9 +229,9 @@ async function main() {
       assert.equal(await page.locator('#sidebar-nav-activity').count(), 0, 'Telecaller must not see Activity Log in sidebar');
       assert.equal(await page.locator('#sidebar-nav-settings').count(), 0, 'Telecaller must not see Settings in sidebar');
 
-      // Direct deep-link to /reports still enforces Reports RBAC without legacy role-switch demo buttons
+      // Direct deep-link to /reports enforces unified route-level Access Restricted without legacy role-switch demo buttons
       await page.goto(`${BASE_URL}/reports`, { waitUntil: 'domcontentloaded' });
-      await page.getByRole('heading', { name: 'Executive Reports Restricted' }).waitFor({ state: 'visible' });
+      await page.getByRole('heading', { name: /Access restricted|Executive Reports Restricted/i }).waitFor({ state: 'visible' });
       assert.equal(await page.getByRole('button', { name: 'Switch to Owner' }).count(), 0, 'Demo role-switch button must not exist');
       assert.equal(await page.getByRole('button', { name: 'Switch to Team Lead' }).count(), 0, 'Demo role-switch button must not exist');
       await signOut(page);
@@ -238,13 +241,13 @@ async function main() {
       await loginAs(page, 'priya@telecrm.in');
       await page.locator('#app-sidebar').waitFor({ state: 'visible' });
       await waitForRouteReady(page);
-      assert.equal(new URL(page.url()).pathname, '/leads');
+      assert.equal(new URL(page.url()).pathname, '/dashboard');
 
       // Navigate via Sidebar and verify URL + Title + History Back/Forward
-      await page.locator('#sidebar-nav-dashboard').click();
+      await page.locator('#sidebar-nav-leads').click();
       await waitForRouteReady(page);
-      assert.equal(new URL(page.url()).pathname, '/dashboard');
-      assert.match(await page.title(), /Dashboard/);
+      assert.equal(new URL(page.url()).pathname, '/leads');
+      assert.match(await page.title(), /Leads/);
 
       await page.locator('#sidebar-nav-loan-products').click();
       await waitForRouteReady(page);
@@ -253,7 +256,7 @@ async function main() {
 
       await page.goBack();
       await waitForRouteReady(page);
-      assert.equal(new URL(page.url()).pathname, '/dashboard');
+      assert.equal(new URL(page.url()).pathname, '/leads');
 
       await page.goForward();
       await waitForRouteReady(page);
@@ -271,12 +274,17 @@ async function main() {
       assert.equal(new URL(page.url()).pathname, '/unknown-ux-route');
       await page.getByRole('button', { name: 'Go to Workspace Home' }).click();
       await waitForRouteReady(page);
-      assert.equal(new URL(page.url()).pathname, '/leads');
+      assert.equal(new URL(page.url()).pathname, '/dashboard');
 
       // Unauthorized route (/platform) renders Access Restricted for tenant user
       await page.goto(`${BASE_URL}/platform`, { waitUntil: 'domcontentloaded' });
       await page.getByRole('heading', { name: 'Access restricted' }).waitFor({ state: 'visible' });
-      await page.getByRole('button', { name: 'Return to Leads' }).click();
+      await page.getByRole('button', { name: 'Go to My Workspace' }).click();
+      await waitForRouteReady(page);
+      assert.equal(new URL(page.url()).pathname, '/dashboard');
+
+      // Position on /leads for Suite B interactive workflows
+      await page.locator('#sidebar-nav-leads').click();
       await waitForRouteReady(page);
       assert.equal(new URL(page.url()).pathname, '/leads');
     });
@@ -375,8 +383,9 @@ async function main() {
       }
     });
 
-    await check('B5. Support Create Ticket dialog opens with accessible focus containment and closes on Escape', async () => {
-      await page.locator('#sidebar-nav-support').click();
+    await check('B5. Support Create Ticket dialog opens via Account Menu with accessible focus containment and closes on Escape', async () => {
+      await page.locator('#btn-sidebar-user-menu').click();
+      await page.getByRole('menuitem', { name: 'Help & Support' }).click();
       await waitForRouteReady(page);
       const createBtn = page.locator('#btn-new-ticket');
       await createBtn.waitFor({ state: 'visible', timeout: 8000 });
@@ -389,16 +398,14 @@ async function main() {
       await dialog.waitFor({ state: 'hidden' });
     });
 
-    await check('B6. Messages & Compliance disclose truthful simulation/unconnected carrier state', async () => {
+    await check('B6. Messages discloses truthful simulation state and Compliance is hidden from Team Lead sidebar', async () => {
       await page.locator('#sidebar-nav-whatsapp').click();
       await waitForRouteReady(page);
       const msgText = (await page.locator('main#main-content').textContent()) || '';
       assert.match(msgText, /Simulated|Sandbox|Queue/i, 'Messages must disclose truthful simulation/queue status');
 
-      await page.locator('#sidebar-nav-compliance').click();
-      await waitForRouteReady(page);
-      const compText = (await page.locator('main#main-content').textContent()) || '';
-      assert.match(compText, /Carrier CNAM not connected|not connected|unverified/i, 'Compliance must disclose unconnected CNAM status');
+      // Under DP-UX-RBAC-001 least-privilege, Compliance governance is hidden from Team Lead
+      assert.equal(await page.locator('#sidebar-nav-compliance').count(), 0, 'Compliance must be hidden from Team Lead sidebar');
     });
 
     await check('B7. Loan Products module loads catalog cleanly and supports detail inspection', async () => {

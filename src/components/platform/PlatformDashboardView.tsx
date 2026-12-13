@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { authFetch } from '../../services/api';
-import { useAuth } from '../../context/AuthContext';
+import { useAuth, usePolicy } from '../../context/AuthContext';
 import { Dialog } from '../ui/Dialog';
 import {
   Building2,
@@ -49,7 +49,15 @@ type PendingAction =
 
 export const PlatformDashboardView: React.FC = () => {
   const { currentUser } = useAuth();
-  const [activeTab, setActiveTab] = useState<'tenants' | 'soc' | 'impersonate' | 'billing' | 'features'>('tenants');
+  const { hasCapability } = usePolicy();
+  const platformRole = String(currentUser?.role || '').toLowerCase();
+  const isPlatformAdmin = platformRole === 'platform_admin' || hasCapability('managePlatform');
+  const canViewSoc = isPlatformAdmin || platformRole === 'platform_security' || hasCapability('viewPlatformSecurity');
+  const canImpersonate = isPlatformAdmin || platformRole === 'platform_support' || hasCapability('impersonateTenant');
+
+  const [activeTab, setActiveTab] = useState<'tenants' | 'soc' | 'impersonate' | 'billing' | 'features'>(
+    platformRole === 'platform_security' ? 'soc' : 'tenants'
+  );
 
   const [tenants, setTenants] = useState<TenantMetrics[]>([]);
   const [alerts, setAlerts] = useState<SecurityAlertItem[]>([]);
@@ -153,13 +161,14 @@ export const PlatformDashboardView: React.FC = () => {
     }
   };
 
-  const TABS = [
-    { id: 'tenants', label: 'Tenants', icon: Building2 },
-    { id: 'soc', label: 'Security (SOC)', icon: ShieldAlert },
-    { id: 'impersonate', label: 'Impersonation', icon: UserSquare2 },
-    { id: 'billing', label: 'Billing', icon: CreditCard },
-    { id: 'features', label: 'Features', icon: ToggleRight }
-  ] as const;
+  const ALL_TABS = [
+    { id: 'tenants' as const, label: 'Tenants', icon: Building2, visible: true },
+    { id: 'soc' as const, label: 'Security (SOC)', icon: ShieldAlert, visible: canViewSoc },
+    { id: 'impersonate' as const, label: 'Impersonation', icon: UserSquare2, visible: canViewSoc },
+    { id: 'billing' as const, label: 'Billing', icon: CreditCard, visible: isPlatformAdmin },
+    { id: 'features' as const, label: 'Features', icon: ToggleRight, visible: isPlatformAdmin }
+  ];
+  const TABS = ALL_TABS.filter((t) => t.visible);
 
   if (!currentUser?.isPlatformStaff) {
     return (
@@ -174,14 +183,26 @@ export const PlatformDashboardView: React.FC = () => {
   }
 
   const invoices = billing ? billing.allInvoices ?? billing.prioritizedInvoices ?? [] : [];
+  const platformTitle =
+    platformRole === 'platform_security'
+      ? 'Platform Security Operations'
+      : platformRole === 'platform_support'
+      ? 'Platform Support Directory'
+      : 'Platform Control Plane';
+  const platformSubtitle =
+    platformRole === 'platform_security'
+      ? 'Cross-tenant security alerts, audit trail review, and read-only tenant posture.'
+      : platformRole === 'platform_support'
+      ? 'Tenant directory lookup and support assistance (isolated from tenant customer data).'
+      : 'Manage tenant lifecycles, security alerts, impersonation history, billing, and feature flags.';
 
   return (
-    <div className="p-4 md:p-8 max-w-7xl mx-auto space-y-6">
+    <div id="platform-control-plane" data-platform-role={platformRole} className="p-4 md:p-8 max-w-7xl mx-auto space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-[#0F172A] dark:text-[#F1F5F9]">Platform Control Plane</h1>
+          <h1 className="text-2xl font-bold text-[#0F172A] dark:text-[#F1F5F9]">{platformTitle}</h1>
           <p className="text-sm text-[#475569] dark:text-[#94A3B8]">
-            Manage tenant lifecycles, security alerts, impersonation history, and billing.
+            {platformSubtitle}
           </p>
         </div>
       </div>
@@ -287,29 +308,36 @@ export const PlatformDashboardView: React.FC = () => {
                       <td className="px-6 py-4 text-right">{t.leadCount}</td>
                       <td className="px-6 py-4 text-right">{t.callVolume30d}</td>
                       <td className="px-6 py-4 text-center whitespace-nowrap space-x-3">
-                        <button
-                          type="button"
-                          onClick={() => openActionDialog({ type: 'impersonate', tenant: t })}
-                          className="min-h-[36px] inline-flex items-center px-2 font-medium text-[#00695C] dark:text-[#80D5C4] hover:underline"
-                        >
-                          Impersonate
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openActionDialog({
-                              type: t.status === 'active' ? 'suspend' : 'reactivate',
-                              tenant: t
-                            })
-                          }
-                          className={`min-h-[36px] inline-flex items-center px-2 font-medium ${
-                            t.status === 'active'
-                              ? 'text-[#BA1A1A] dark:text-[#FFB4AB]'
-                              : 'text-[#047857] dark:text-[#34D399]'
-                          } hover:underline`}
-                        >
-                          {t.status === 'active' ? 'Suspend' : 'Activate'}
-                        </button>
+                        {canImpersonate && (
+                          <button
+                            type="button"
+                            onClick={() => openActionDialog({ type: 'impersonate', tenant: t })}
+                            className="min-h-[36px] inline-flex items-center px-2 font-medium text-[#00695C] dark:text-[#80D5C4] hover:underline"
+                          >
+                            Impersonate
+                          </button>
+                        )}
+                        {isPlatformAdmin && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openActionDialog({
+                                type: t.status === 'active' ? 'suspend' : 'reactivate',
+                                tenant: t
+                              })
+                            }
+                            className={`min-h-[36px] inline-flex items-center px-2 font-medium ${
+                              t.status === 'active'
+                                ? 'text-[#BA1A1A] dark:text-[#FFB4AB]'
+                                : 'text-[#047857] dark:text-[#34D399]'
+                            } hover:underline`}
+                          >
+                            {t.status === 'active' ? 'Suspend' : 'Activate'}
+                          </button>
+                        )}
+                        {!canImpersonate && !isPlatformAdmin && (
+                          <span className="text-xs text-[#64748B] dark:text-[#94A3B8]">Read-only</span>
+                        )}
                       </td>
                     </tr>
                   ))}

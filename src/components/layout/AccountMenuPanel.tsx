@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { ShieldCheck, Keyboard, LogOut, X } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
+import { ShieldCheck, Keyboard, LogOut, X, HelpCircle } from 'lucide-react';
+import { useAuth, usePolicy } from '../../context/AuthContext';
 import { useTheme, type UiDensity } from '../../context/ThemeContext';
 import { AccountSecurity } from '../auth/AccountSecurity';
 import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
@@ -16,9 +16,9 @@ export function getRoleBadgeLabel(role?: string): string {
     case 'it':
       return 'IT Admin';
     case 'tl_head':
-      return 'TL Head';
+      return 'Manager';
     case 'tl':
-      return 'Team Lead';
+      return 'Team Leader';
     case 'platform_admin':
       return 'Platform Admin';
     case 'platform_support':
@@ -40,6 +40,7 @@ interface AccountMenuPanelProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenSecurityModal: () => void;
+  onOpenSupport?: () => void;
   /** When provided, renders via portal fixed near the anchor button (used by Sidebar to avoid overflow clipping). */
   anchorRect?: DOMRect | null;
   /** Reference to the trigger element so clicking it does not double-toggle via outside-click listener. */
@@ -50,10 +51,12 @@ export const AccountMenuPanel: React.FC<AccountMenuPanelProps> = ({
   isOpen,
   onClose,
   onOpenSecurityModal,
+  onOpenSupport,
   anchorRect,
   triggerRef,
 }) => {
   const { currentUser, logout, securityContext } = useAuth();
+  const { hasModule } = usePolicy();
   const { density, setDensity } = useTheme();
   const { slashShortcutEnabled, toggleSlashShortcut } = useSlashShortcutPreference();
   const menuRef = useRef<HTMLDivElement>(null);
@@ -63,6 +66,7 @@ export const AccountMenuPanel: React.FC<AccountMenuPanelProps> = ({
     Boolean(currentUser?.isPlatformStaff || securityContext?.isPlatformStaff),
     securityContext?.tenantId
   );
+  const canOpenSupport = Boolean(onOpenSupport && hasModule('support'));
 
   useEffect(() => {
     if (!isOpen) return;
@@ -143,6 +147,27 @@ export const AccountMenuPanel: React.FC<AccountMenuPanelProps> = ({
             </div>
           </div>
         </button>
+
+        {canOpenSupport && (
+          <button
+            id="btn-open-account-support"
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onClose();
+              onOpenSupport?.();
+            }}
+            className="w-full px-3.5 py-2.5 text-left text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9] hover:bg-[#F8FAF9] dark:hover:bg-[#1B2120] flex items-center gap-2.5 transition-colors"
+          >
+            <HelpCircle className="w-4 h-4 text-[#475569] dark:text-[#94A3B8] shrink-0" aria-hidden="true" />
+            <div>
+              <div className="font-semibold">Help &amp; Support</div>
+              <div className="text-[11px] text-[#475569] dark:text-[#94A3B8]">
+                Report an issue or view your support tickets
+              </div>
+            </div>
+          </button>
+        )}
 
         <button
           id="btn-toggle-slash-shortcut"

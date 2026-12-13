@@ -1,5 +1,15 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { User, UserRole, SecurityContext, RolePermission, Action } from '../types';
+import {
+  User,
+  UserRole,
+  SecurityContext,
+  RolePermission,
+  Action,
+  EffectiveAccessProfile,
+  GranularCapability,
+  FieldAccessLevel,
+  LeadFieldPermissions,
+} from '../types';
 import { api, getStoredToken, setStoredToken } from '../services/api';
 import { sessionSnapshot } from '../services/browserSession';
 
@@ -7,12 +17,14 @@ interface AuthContextType {
   currentUser: User | null;
   securityContext: SecurityContext | null;
   permissions: RolePermission | null;
+  effectiveAccess: EffectiveAccessProfile | null;
   users: User[];
   isLoading: boolean;
   sessionExpiredMessage: string | null;
   login: (email: string, password?: string, mfaCode?: string, rememberMe?: boolean) => Promise<void>;
   logout: () => Promise<void>;
   refreshUsers: () => Promise<void>;
+  refreshPermissions: () => Promise<void>;
   updateCurrentRole: (role: UserRole | string) => Promise<void>;
   clearSessionExpiredMessage: () => void;
 }
@@ -23,6 +35,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [securityContext, setSecurityContext] = useState<SecurityContext | null>(null);
   const [permissions, setPermissions] = useState<RolePermission | null>(null);
+  const [effectiveAccess, setEffectiveAccess] = useState<EffectiveAccessProfile | null>(null);
   const [users, setUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState<string | null>(null);
@@ -35,10 +48,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (sessionSnapshot().generation !== before.generation) return [];
       setUsers(userList);
       return userList;
-    } catch (e) {
+    } catch {
       return [];
     }
   };
+
+  const refreshPermissions = useCallback(async () => {
+    const before = sessionSnapshot();
+    if (!before.token) return;
+    try {
+      const me = await api.getCurrentUser();
+      if (sessionSnapshot().generation !== before.generation) return;
+      if (me?.user) setCurrentUser(me.user);
+      if (me?.securityContext) setSecurityContext(me.securityContext);
+      setPermissions(me?.permissions || null);
+      setEffectiveAccess(me?.effectiveAccess || null);
+    } catch {
+      // Non-fatal if background permission refresh fails
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -47,6 +75,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setCurrentUser(null);
       setSecurityContext(null);
       setPermissions(null);
+      setEffectiveAccess(null);
       setSessionExpiredMessage('Your session has expired or token is invalid. Please log in again.');
     };
 
@@ -69,6 +98,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setCurrentUser(me.user);
             setSecurityContext(me.securityContext || null);
             setPermissions(me.permissions || null);
+            setEffectiveAccess(me.effectiveAccess || null);
             if (!me.securityContext?.mfaSetupOnly) await fetchUsers();
             return;
           }
@@ -85,6 +115,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setCurrentUser(null);
         setSecurityContext(null);
         setPermissions(null);
+        setEffectiveAccess(null);
       }
     };
 
@@ -102,10 +133,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!password) throw new Error('Password is required');
     setSessionExpiredMessage(null);
     const res = await api.login(email, password, mfaCode, rememberMe);
-    if (!sessionSnapshot().token || sessionSnapshot().subject !== res.user.id) throw new Error('Authentication context changed. Sign in again.');
+    if (!sessionSnapshot().token || sessionSnapshot().subject !== res.user.id) {
+      throw new Error('Authentication context changed. Sign in again.');
+    }
     setCurrentUser(res.user);
     setSecurityContext(res.securityContext || null);
     setPermissions(res.permissions || null);
+    setEffectiveAccess(res.effectiveAccess || null);
     try {
       if (res.securityContext?.mfaSetupOnly) setUsers([]);
       else await fetchUsers();
@@ -118,7 +152,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsLoading(true);
     try {
       await api.logout();
-    } catch (e) {
+    } catch {
       setSessionExpiredMessage('Server logout could not be confirmed. Close this session and sign in again before using a shared device.');
       console.error('Logout request failed');
     } finally {
@@ -126,6 +160,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setCurrentUser(null);
       setSecurityContext(null);
       setPermissions(null);
+      setEffectiveAccess(null);
       setIsLoading(false);
     }
   };
@@ -157,6 +192,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (sessionSnapshot().generation !== before.generation) return;
       if (me.securityContext) setSecurityContext(me.securityContext);
       if (me.permissions) setPermissions(me.permissions);
+      setEffectiveAccess(me.effectiveAccess || null);
     } catch {
       // Non-fatal if me fails, user state is already updated
     }
@@ -168,12 +204,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         currentUser,
         securityContext,
         permissions,
+        effectiveAccess,
         users,
         isLoading,
         sessionExpiredMessage,
         login,
         logout,
         refreshUsers,
+        refreshPermissions,
         updateCurrentRole,
         clearSessionExpiredMessage
       }}
@@ -192,26 +230,31 @@ export const useAuth = () => {
 };
 
 /**
- * usePolicy hook allows components to conditionally render UI based on the backend's SecurityContext
- * Note: Actual data enforcement happens on the backend. This is just for UI presentation.
+ * usePolicy hook exposes backend-derived EffectiveAccessProfile helpers for UI presentation.
+ * Actual enforcement always occurs on the backend API and PostgreSQL RLS layers.
  */
 export const usePolicy = () => {
-  const { securityContext, permissions } = useAuth();
+  const { securityContext, permissions, effectiveAccess } = useAuth();
 
   const can = useCallback((action: Action | string): boolean => {
     if (!securityContext || !permissions) return false;
 
-    // 1. Platform Staff Override (if impersonating or platform admin)
-    if (securityContext.isPlatformStaff) {
-      if (['PLATFORM_ADMIN', 'PLATFORM_IMPERSONATE', 'platform:manage', 'users:impersonate_tenant'].includes(action)) {
-        return true;
+    // Platform staff check respects individual platform role permissions (never wildcarding support/security)
+    if (securityContext.isPlatformStaff && !securityContext.impersonating) {
+      const actionsList: string[] = (permissions.actions as string[]) || [];
+      if (action === 'platform:manage' || action === 'PLATFORM_ADMIN') {
+        return actionsList.includes('PLATFORM_ADMIN');
       }
-      if (securityContext.impersonating) {
-        return true;
+      if (action === 'users:impersonate_tenant' || action === 'PLATFORM_IMPERSONATE') {
+        return actionsList.includes('PLATFORM_IMPERSONATE');
       }
+      return actionsList.includes(action as string);
     }
 
-    // 2. Role Permissions check
+    if (securityContext.isPlatformStaff && securityContext.impersonating) {
+      return true;
+    }
+
     const actionMap: Record<string, string> = {
       'users:create': 'MANAGE_USERS',
       'users:impersonate_tenant': 'PLATFORM_IMPERSONATE',
@@ -237,5 +280,20 @@ export const usePolicy = () => {
     return actionsList.includes(mappedAction) || actionsList.includes(action as any);
   }, [securityContext, permissions]);
 
-  return { can, securityContext };
+  const hasCapability = useCallback((cap: GranularCapability): boolean => {
+    if (!effectiveAccess) return false;
+    return Boolean(effectiveAccess.capabilities[cap]);
+  }, [effectiveAccess]);
+
+  const hasModule = useCallback((moduleId: string): boolean => {
+    if (!effectiveAccess) return false;
+    return effectiveAccess.allowedModules.includes(moduleId);
+  }, [effectiveAccess]);
+
+  const getFieldAccess = useCallback((field: keyof LeadFieldPermissions): FieldAccessLevel => {
+    if (!effectiveAccess) return 'hidden';
+    return effectiveAccess.fieldPermissions[field] || 'hidden';
+  }, [effectiveAccess]);
+
+  return { can, hasCapability, hasModule, getFieldAccess, effectiveAccess, securityContext };
 };

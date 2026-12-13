@@ -186,6 +186,10 @@ export interface Lead {
   version?: number;
   updatedAt?: string;
   customFields?: Record<string, any>;
+  fieldRestrictions?: {
+    maskedFields: string[];
+    readOnlyFields: string[];
+  };
 }
 
 export type CallOutcome =
@@ -313,6 +317,64 @@ export interface RolePermission {
   canViewAllLeads?: boolean;
   canExportData?: boolean;
   canManageTemplates?: boolean;
+}
+
+export type GranularCapability =
+  | 'view'
+  | 'create'
+  | 'edit'
+  | 'assign'
+  | 'reassign'
+  | 'approve'
+  | 'reject'
+  | 'delete'
+  | 'import'
+  | 'export'
+  | 'configure'
+  | 'publish'
+  | 'manageUsers'
+  | 'manageCompliance'
+  | 'viewAudit'
+  | 'viewReports'
+  | 'manageTenantRoles'
+  | 'useCommunication'
+  | 'managePlatform'
+  | 'impersonateTenant'
+  | 'viewPlatformSecurity';
+
+export type FieldAccessLevel = 'hidden' | 'masked' | 'view' | 'edit';
+
+export interface LeadFieldPermissions {
+  phone: FieldAccessLevel;
+  email: FieldAccessLevel;
+  value: FieldAccessLevel;
+  notes: FieldAccessLevel;
+  assignedRepId: FieldAccessLevel;
+  blockedReason: FieldAccessLevel;
+  customFields: FieldAccessLevel;
+}
+
+export interface ApprovalWorkflowInfo {
+  implemented: boolean;
+  mode: 'confirmation_and_audit_only' | 'dual_control';
+  gatedActions: Action[];
+  note: string;
+}
+
+export interface EffectiveAccessProfile {
+  role: string;
+  roleDisplayName: string;
+  workspaceTitle: string;
+  scope: ViewScope;
+  scopeLabel: string;
+  policySource: 'default' | 'tenant_override' | 'platform_fixed';
+  defaultModule: string;
+  primaryNavModules: string[];
+  allowedModules: string[];
+  capabilities: Record<GranularCapability, boolean>;
+  fieldPermissions: LeadFieldPermissions;
+  approvals: ApprovalWorkflowInfo;
+  delegationCeiling: string[];
 }
 
 export interface PipelineStageConfig {

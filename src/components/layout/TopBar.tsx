@@ -36,6 +36,7 @@ interface TopBarProps {
   onOpenBulkImport: () => void;
   onQuickCall: () => void;
   onRefreshData: () => void;
+  onOpenSupport?: () => void;
   isRefreshing: boolean;
   hideRefreshButton?: boolean;
   canQuickCall?: boolean;
@@ -49,12 +50,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenBulkImport,
   onQuickCall,
   onRefreshData,
+  onOpenSupport,
   isRefreshing,
   hideRefreshButton = false,
   canQuickCall = true,
 }) => {
-  const { currentUser, securityContext } = useAuth();
-  const { can } = usePolicy();
+  const { currentUser, securityContext, effectiveAccess } = useAuth();
+  const { hasCapability, hasModule } = usePolicy();
   const { theme, toggleTheme } = useTheme();
   const { slashShortcutEnabled } = useSlashShortcutPreference();
 
@@ -100,8 +102,11 @@ export const TopBar: React.FC<TopBarProps> = ({
     securityContext?.tenantId
   );
 
-  const canImport = can('leads:import') || can('REASSIGN');
-  const canCreateLead = can('leads:create') || can('EDIT');
+  const canSearchLeads = hasModule('leads');
+  const canImport = hasCapability('import');
+  const canCreateLead = hasCapability('create');
+  const allowQuickCall = canQuickCall && hasCapability('useCommunication') && hasModule('calls');
+  const workspaceSubtitle = effectiveAccess?.workspaceTitle || workspaceLabel;
 
   return (
     <>
@@ -126,63 +131,75 @@ export const TopBar: React.FC<TopBarProps> = ({
             </span>
           </div>
 
-          {/* Desktop Lead-Scoped Search */}
-          <div className="hidden sm:flex items-center relative flex-1 max-w-md min-w-[180px]">
-            <Search
-              className="w-3.5 h-3.5 text-[#64748B] dark:text-[#94A3B8] absolute left-2.5 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              ref={searchInputRef}
-              id="topbar-search-input"
-              type="search"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search leads by name, phone, or email..."
-              aria-label="Search leads"
-              title={
-                slashShortcutEnabled
-                  ? 'Search leads (Press "/" to focus; configurable in Account menu)'
-                  : 'Search leads ("/" shortcut disabled in Account menu)'
-              }
-              className="w-full h-[var(--dp-control-height)] pl-8 pr-10 rounded-lg bg-[#F8FAF9] dark:bg-[#111514] border border-[#CBD5E1] dark:border-[#334155] text-xs text-[#0F172A] dark:text-[#F1F5F9] placeholder:text-[#64748B] dark:placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#00695C] dark:focus:ring-[#80D5C4] focus:border-transparent transition-colors"
-            />
-            {searchQuery ? (
+          {/* Desktop Lead-Scoped Search (only when user has customer record access) */}
+          {canSearchLeads ? (
+            <>
+              <div className="hidden sm:flex items-center relative flex-1 max-w-md min-w-[180px]">
+                <Search
+                  className="w-3.5 h-3.5 text-[#64748B] dark:text-[#94A3B8] absolute left-2.5 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={searchInputRef}
+                  id="topbar-search-input"
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => onSearchChange(e.target.value)}
+                  placeholder="Search customers by name, phone, or email..."
+                  aria-label="Search leads"
+                  title={
+                    slashShortcutEnabled
+                      ? 'Search customers (Press "/" to focus; configurable in Account menu)'
+                      : 'Search customers ("/" shortcut disabled in Account menu)'
+                  }
+                  className="w-full h-[var(--dp-control-height)] pl-8 pr-10 rounded-lg bg-[#F8FAF9] dark:bg-[#111514] border border-[#CBD5E1] dark:border-[#334155] text-xs text-[#0F172A] dark:text-[#F1F5F9] placeholder:text-[#64748B] dark:placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#00695C] dark:focus:ring-[#80D5C4] focus:border-transparent transition-colors"
+                />
+                {searchQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => onSearchChange('')}
+                    aria-label="Clear lead search"
+                    className="absolute right-2 p-1 rounded text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                ) : slashShortcutEnabled ? (
+                  <kbd
+                    aria-hidden="true"
+                    className="hidden md:inline-flex items-center justify-center absolute right-2.5 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-[#475569] dark:text-[#94A3B8] bg-white dark:bg-[#1B2120] border border-[#CBD5E1] dark:border-[#334155] rounded"
+                  >
+                    /
+                  </kbd>
+                ) : null}
+              </div>
+
+              {/* Mobile Search Toggle */}
               <button
                 type="button"
-                onClick={() => onSearchChange('')}
-                aria-label="Clear lead search"
-                className="absolute right-2 p-1 rounded text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
+                onClick={() => {
+                  setIsMobileSearchOpen((v) => !v);
+                  setTimeout(() => mobileSearchInputRef.current?.focus(), 60);
+                }}
+                aria-label="Search leads"
+                className="sm:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1B2120]"
               >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                <Search className="w-4 h-4" aria-hidden="true" />
               </button>
-            ) : slashShortcutEnabled ? (
-              <kbd
-                aria-hidden="true"
-                className="hidden md:inline-flex items-center justify-center absolute right-2.5 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-[#475569] dark:text-[#94A3B8] bg-white dark:bg-[#1B2120] border border-[#CBD5E1] dark:border-[#334155] rounded"
-              >
-                /
-              </kbd>
-            ) : null}
-          </div>
-
-          {/* Mobile Search Toggle */}
-          <button
-            type="button"
-            onClick={() => {
-              setIsMobileSearchOpen((v) => !v);
-              setTimeout(() => mobileSearchInputRef.current?.focus(), 60);
-            }}
-            aria-label="Search leads"
-            className="sm:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1B2120]"
-          >
-            <Search className="w-4 h-4" aria-hidden="true" />
-          </button>
+            </>
+          ) : (
+            <div className="flex items-center gap-2 text-xs text-[#475569] dark:text-[#94A3B8] truncate">
+              <span className="font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate">
+                {workspaceSubtitle}
+              </span>
+              <span className="hidden sm:inline text-[#64748B] dark:text-[#94A3B8]">·</span>
+              <span className="hidden sm:inline truncate">{roleBadgeLabel}</span>
+            </div>
+          )}
         </div>
 
         {/* Right: Primary Action + Utility Controls + Mobile/Tablet Account Menu (Desktop Account Menu lives in Sidebar Region C) */}
         <div className="flex items-center gap-1.5 shrink-0">
-          {canQuickCall && (
+          {allowQuickCall && (
             <button
               id="btn-quick-call"
               type="button"
@@ -282,6 +299,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               isOpen={isAccountMenuOpen}
               onClose={() => setIsAccountMenuOpen(false)}
               onOpenSecurityModal={() => setIsSecurityModalOpen(true)}
+              onOpenSupport={onOpenSupport}
               triggerRef={accountTriggerRef}
             />
           </div>
@@ -289,7 +307,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       </header>
 
       {/* Mobile Search Bar Drawer */}
-      {isMobileSearchOpen && (
+      {canSearchLeads && isMobileSearchOpen && (
         <div className="sm:hidden px-3 py-2 bg-white dark:bg-[#161A19] border-b border-[#E2E8F0] dark:border-[#2A3331] flex items-center gap-2 shrink-0">
           <Search className="w-4 h-4 text-[#64748B] shrink-0" aria-hidden="true" />
           <input

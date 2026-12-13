@@ -4,11 +4,20 @@ import {
   LayoutDashboard,
   Plus,
   PhoneCall,
-  MessageSquare
+  MessageSquare,
+  GitBranch,
+  BarChart3,
+  ShieldCheck,
+  HelpCircle,
+  Activity,
+  Settings,
+  Server,
+  Landmark,
+  Trophy,
+  Compass,
 } from 'lucide-react';
-import type { AppViewId } from '../../utils/navigation';
-
-export type BottomNavView = 'leads' | 'dashboard' | 'add' | 'calls' | 'whatsapp';
+import { useAuth } from '../../context/AuthContext';
+import { AppViewId, getMobileBottomNavItems, MobileBottomNavItemId } from '../../utils/navigation';
 
 interface BottomNavBarProps {
   currentView: string;
@@ -16,18 +25,31 @@ interface BottomNavBarProps {
   onAddLead: () => void;
 }
 
+const ICON_MAP: Record<MobileBottomNavItemId, React.ComponentType<{ className?: string; 'aria-hidden'?: boolean }>> = {
+  dashboard: LayoutDashboard,
+  leads: Table,
+  add: Plus,
+  calls: PhoneCall,
+  whatsapp: MessageSquare,
+  pipeline: GitBranch,
+  reports: BarChart3,
+  compliance: ShieldCheck,
+  support: HelpCircle,
+  activity: Activity,
+  settings: Settings,
+  platform: Server,
+  'loan-products': Landmark,
+  leaderboard: Trophy,
+  home: Compass,
+};
+
 export const BottomNavBar: React.FC<BottomNavBarProps> = ({
   currentView,
   onViewChange,
   onAddLead
 }) => {
-  const items: { id: BottomNavView; label: string; icon: React.FC<any>; action?: () => void }[] = [
-    { id: 'leads', label: 'Leads', icon: Table },
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'add', label: 'Add', icon: Plus, action: onAddLead },
-    { id: 'calls', label: 'Calls', icon: PhoneCall },
-    { id: 'whatsapp', label: 'Messages', icon: MessageSquare }
-  ];
+  const { securityContext, effectiveAccess } = useAuth();
+  const items = getMobileBottomNavItems(effectiveAccess, securityContext);
 
   return (
     <nav
@@ -38,7 +60,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
     >
       <div className="flex items-center justify-around h-14 max-w-lg mx-auto px-2">
         {items.map((item) => {
-          const Icon = item.icon;
+          const Icon = ICON_MAP[item.id] || LayoutDashboard;
           const isAdd = item.id === 'add';
           const isActive = !isAdd && currentView === item.id;
 
@@ -46,13 +68,14 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
             return (
               <button
                 key={item.id}
+                id="mobile-bottom-nav-add"
                 type="button"
-                onClick={item.action}
-                aria-label="Add new lead"
+                onClick={onAddLead}
+                aria-label="Add new customer"
                 className="flex flex-col items-center justify-center min-w-[48px] min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C] rounded-xl"
               >
                 <div className="w-10 h-10 rounded-xl bg-[#00695C] dark:bg-[#80D5C4] text-white dark:text-[#003830] flex items-center justify-center shadow-sm hover:bg-[#005449] active:scale-95 transition-all">
-                  <Icon className="w-5 h-5 stroke-[2.5]" aria-hidden="true" />
+                  <Icon className="w-5 h-5 stroke-[2.5]" aria-hidden={true} />
                 </div>
               </button>
             );
@@ -61,11 +84,12 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
           return (
             <button
               key={item.id}
+              id={`mobile-bottom-nav-${item.id}`}
               type="button"
               onClick={() => onViewChange(item.id as AppViewId)}
               aria-label={item.label}
               aria-current={isActive ? 'page' : undefined}
-              className="flex flex-col items-center justify-center min-w-[56px] min-h-[44px] px-2 py-1 group rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
+              className="flex flex-col items-center justify-center min-w-[52px] min-h-[44px] px-1.5 py-1 group rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00695C]"
             >
               <div
                 className={`w-11 h-6 rounded-lg flex items-center justify-center transition-all duration-150 ${
@@ -75,7 +99,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
                 }`}
               >
                 <Icon
-                  aria-hidden="true"
+                  aria-hidden={true}
                   className={`w-4 h-4 transition-colors ${
                     isActive
                       ? 'text-[#00695C] dark:text-[#80D5C4]'
@@ -84,7 +108,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
                 />
               </div>
               <span
-                className={`text-[10px] mt-0.5 leading-none transition-colors ${
+                className={`text-[10px] mt-0.5 leading-none transition-colors truncate max-w-[64px] ${
                   isActive
                     ? 'font-semibold text-[#00695C] dark:text-[#80D5C4]'
                     : 'font-medium text-[#475569] dark:text-[#94A3B8]'

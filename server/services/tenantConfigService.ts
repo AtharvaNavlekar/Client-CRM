@@ -13,6 +13,7 @@ import { DEFAULT_ROLE_PERMISSIONS } from '../seed/defaultRolePermissions';
 import { auditService } from './auditService';
 import { AuditEvents, AuditOutcomes } from '../constants/auditEvents';
 import { AppError } from '../middleware/errorHandler';
+import { enforceRoleDelegationOnPolicyUpdate } from '../security/rbacMatrix';
 
 export const DEFAULT_PIPELINE_STAGES: PipelineStageConfig[] = [
   { id: 'New', title: 'New', order: 0, color: 'border-t-blue-500', dotBg: 'bg-blue-500' },
@@ -592,6 +593,12 @@ export const tenantConfigService = {
     return Array.from(merged.values());
   },
 
+  async hasTenantRoleOverrides(tenantId?: string, executor: any = db): Promise<boolean> {
+    if (!tenantId) return false;
+    const settings = await readTenantSettingsRow(tenantId, executor);
+    return Array.isArray(settings.rolePermissions) && settings.rolePermissions.length > 0;
+  },
+
   async getEffectiveRolePermission(
     role: string,
     tenantId?: string,
@@ -664,6 +671,24 @@ export const tenantConfigService = {
       const [tenant] = await tx.select({ id: schema.tenants.id }).from(schema.tenants).where(eq(schema.tenants.id, tenantId)).for('update');
       if (!tenant) throw new AppError('NO_TENANT_SCOPE', 403, 'Tenant not found');
       const current = await readTenantSettingsRow(tenantId, tx);
+      const existingEffective = Array.isArray(current.rolePermissions) && current.rolePermissions.length > 0
+        ? current.rolePermissions
+        : getDefaultTenantRolePermissions();
+      const actorPerm = await this.getEffectiveRolePermission(
+        String(securityContext.actorRole || ''),
+        tenantId,
+        tx
+      );
+      if (!actorPerm) {
+        throw new AppError('FORBIDDEN_ROLE_MODIFICATION', 403, 'Unable to verify actor permissions for role update.');
+      }
+      enforceRoleDelegationOnPolicyUpdate(
+        String(securityContext.actorRole || ''),
+        actorPerm,
+        existingEffective,
+        validated
+      );
+
       const next: TenantSettingsPayload = {
         ...current,
         rolePermissions: validated,

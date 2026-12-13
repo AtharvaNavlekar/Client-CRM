@@ -52,6 +52,7 @@ import { generateOpaqueRefreshToken, hashToken } from './server/auth';
 import { rotateRefreshSession, revokeSessionFamily } from './server/services/sessionService';
 import { createAuthCsrfGuard } from './server/middleware/authCsrf';
 import { classifyIdentity, allowDemoUserSwitch } from './server/security/identity';
+import { resolveEffectiveAccessProfile, applyLeadFieldPermissions } from './server/security/rbacMatrix';
 import { consumeAuthenticationFactor, isMfaEnabled, startMfa, confirmMfa, stepUpMfa, requireFreshMfa, regenerateRecoveryCodes } from './server/services/mfaService';
 import { mfaKey } from './server/security/totp';
 import { db, closeDatabaseConnections } from './server/db/client';
@@ -608,26 +609,37 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     else res.cookie('refreshToken', rawRefreshToken, refreshCookieOptions(req, rememberSession ? sessionTtlMs : undefined));
 
     let rolePermission = null;
+    let hasTenantOverride = false;
     try {
       rolePermission = (await tenantConfigService.getEffectiveRolePermission(user.role, user.tenantId || undefined)) || null;
+      hasTenantOverride = await tenantConfigService.hasTenantRoleOverrides(user.tenantId || undefined);
     } catch (permErr: any) {
       console.warn(`[AUTH_ROLE_PERMS_WARN] requestId=${requestId}`, permErr?.message);
     }
+
+    const loginSecCtx = {
+      actorUserId: user.id,
+      actorRole: user.role,
+      tenantId: user.tenantId || undefined,
+      actorTeamId: user.teamId || undefined,
+      actorManagesTeamIds: (user.managesTeamIds as string[] | undefined) || undefined,
+      actingAsUserId: user.id,
+      sessionId,
+      mfaSetupOnly: setupOnly,
+      impersonating: false,
+      isPlatformStaff: Boolean(user.isPlatformStaff)
+    };
+    const effectiveAccess = setupOnly
+      ? null
+      : resolveEffectiveAccessProfile(loginSecCtx, rolePermission, { hasTenantOverride });
 
     res.json({ 
       user: sanitizeUser(user as any), 
       token, 
       expiresIn: JWT_EXPIRY,
-      securityContext: {
-        actorRole: user.role,
-        tenantId: user.tenantId,
-        actingAsUserId: user.id,
-        sessionId,
-        mfaSetupOnly: setupOnly,
-        impersonating: false,
-        isPlatformStaff: user.isPlatformStaff
-      },
-      permissions: setupOnly ? null : rolePermission
+      securityContext: loginSecCtx,
+      permissions: setupOnly ? null : rolePermission,
+      effectiveAccess
     });
   });
 
@@ -735,18 +747,31 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!user) return res.status(404).json({ error: 'User not found' });
 
     const effectiveTenantId = req.securityContext?.tenantId || user.tenantId || undefined;
-    const rolePermission = (await tenantConfigService.getEffectiveRolePermission(user.role, effectiveTenantId)) || null;
+    const [rolePermission, hasTenantOverride] = await Promise.all([
+      tenantConfigService.getEffectiveRolePermission(user.role, effectiveTenantId),
+      tenantConfigService.hasTenantRoleOverrides(effectiveTenantId)
+    ]);
+
+    const meSecCtx = req.securityContext || {
+      actorUserId: user.id,
+      actorRole: user.role,
+      tenantId: user.tenantId || undefined,
+      actorTeamId: user.teamId || undefined,
+      actorManagesTeamIds: (user.managesTeamIds as string[] | undefined) || undefined,
+      actingAsUserId: user.id,
+      impersonating: false,
+      isPlatformStaff: Boolean(user.isPlatformStaff),
+      mfaSetupOnly: false
+    };
+    const effectiveAccess = meSecCtx.mfaSetupOnly
+      ? null
+      : resolveEffectiveAccessProfile(meSecCtx, rolePermission || null, { hasTenantOverride });
 
     res.json({
       user: sanitizeUser(user as any),
-      permissions: rolePermission,
-      securityContext: req.securityContext || {
-        actorRole: user.role,
-        tenantId: user.tenantId,
-        actingAsUserId: user.id,
-        impersonating: false,
-        isPlatformStaff: user.isPlatformStaff
-      }
+      permissions: meSecCtx.mfaSetupOnly ? null : (rolePermission || null),
+      effectiveAccess,
+      securityContext: meSecCtx
     });
   });
 
@@ -1041,6 +1066,12 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       conditions.push(eq(schema.leads.assignedRepId, req.securityContext!.actorUserId));
     }
 
+    const actorPerm = await tenantConfigService.getEffectiveRolePermission(
+      String(req.securityContext!.actorRole || ''),
+      tenantId
+    );
+    const accessProfile = resolveEffectiveAccessProfile(req.securityContext!, actorPerm || null);
+
     const { repId, source, stage, search } = req.query;
     if (repId && typeof repId === 'string' && repId !== 'all') {
       conditions.push(eq(schema.leads.assignedRepId, repId));
@@ -1053,12 +1084,19 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     }
     if (search && typeof search === 'string' && search.trim().length > 0) {
       const q = `%${search.trim()}%`;
-      conditions.push(or(
-        ilike(schema.leads.name, q),
-        ilike(schema.leads.phone, q),
-        ilike(schema.leads.email, q),
-        ilike(schema.leads.notes, q)
-      )!);
+      // Layer 5 protection: prevent brute-force searching across masked/hidden PII fields
+      const canSearchPii =
+        accessProfile.fieldPermissions.phone === 'view' || accessProfile.fieldPermissions.phone === 'edit';
+      if (canSearchPii) {
+        conditions.push(or(
+          ilike(schema.leads.name, q),
+          ilike(schema.leads.phone, q),
+          ilike(schema.leads.email, q),
+          ilike(schema.leads.notes, q)
+        )!);
+      } else {
+        conditions.push(ilike(schema.leads.name, q));
+      }
     }
 
     const leads = await db
@@ -1067,7 +1105,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       .where(and(...conditions))
       .orderBy(desc(schema.leads.createdDate))
       .limit(200);
-    res.json(leads.map(normalizeImportedLead));
+    res.json(leads.map((l) => applyLeadFieldPermissions(normalizeImportedLead(l), accessProfile)));
   }));
 
   // Data Export API (gated by EXPORT permission, approval workflow, rate limit, and duplicate job guard)
@@ -1176,7 +1214,12 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!(await can(req.securityContext!, 'leads:read', { tenantId: lead.tenantId || undefined, teamId: lead.teamId ?? '', ownerId: lead.assignedRepId }))) {
       return denyLeadAccess(req, res, id, 'VIEW_LEAD');
     }
-    res.json(normalizeImportedLead(lead));
+    const actorPerm = await tenantConfigService.getEffectiveRolePermission(
+      String(req.securityContext!.actorRole || ''),
+      tenantId
+    );
+    const accessProfile = resolveEffectiveAccessProfile(req.securityContext!, actorPerm || null);
+    res.json(applyLeadFieldPermissions(normalizeImportedLead(lead), accessProfile));
   }));
 
   targetApp.get('/api/jobs/:id', tenantRoute(async (req, res) => {
@@ -1446,19 +1489,32 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       precondition = { updatedAt };
     }
 
-    // Protect compliance state fields from non-admin tampering
+    // Protect compliance state fields from non-compliance-admin tampering
     const hasComplianceFields =
       req.body.preferences !== undefined ||
       req.body.fatigueStatus !== undefined ||
       req.body.contactAttempts7d !== undefined ||
       req.body.blockedReason !== undefined;
+    const actorNormRole = normalizeRoleName(req.user!.role);
     const isComplianceAdmin =
-      ['owner', 'cto', 'it'].includes(normalizeRoleName(req.user!.role)) ||
+      actorNormRole === 'owner' ||
       (await can(req.securityContext!, 'compliance:manage'));
     if (hasComplianceFields && !isComplianceAdmin) {
       return res.status(403).json({
         error: 'Forbidden: Only compliance administrators may modify compliance or suppression fields.',
         code: 'COMPLIANCE_FIELD_FORBIDDEN'
+      });
+    }
+
+    // Layer 5 operational field protection: telecallers cannot modify commercial deal value
+    if (
+      actorNormRole === 'telecaller' &&
+      req.body.value !== undefined &&
+      Number(req.body.value || 0) !== Number(lead.value || 0)
+    ) {
+      return res.status(403).json({
+        error: 'You do not have permission to change commercial deal valuation. Contact your Team Leader.',
+        code: 'FIELD_EDIT_FORBIDDEN'
       });
     }
 
@@ -2565,6 +2621,10 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     assertNoQueryParams(req.query as Record<string, unknown>);
     const context = req.securityContext!;
     if (!(await can(context, 'leads:read')) || context.isPlatformStaff || context.impersonating) return res.status(403).json({ code: 'FORBIDDEN', error: 'Report access denied' });
+    const reportNormRole = normalizeRoleName(String(context.actorRole || ''));
+    if (reportNormRole === 'it' && !(await can(context, 'EDIT')) && !(await can(context, 'EXPORT'))) {
+      return res.status(403).json({ code: 'FORBIDDEN', error: 'Commercial reports require explicit authorization.' });
+    }
     const scope = await getScope(context);
     if (scope === 'DENY') return res.status(403).json({ code: 'FORBIDDEN', error: 'Report access denied' });
     const stats = await calculateReports(tenantId, scope, context);

@@ -312,8 +312,12 @@ runTest('10. Modal focus trap, Kanban keyboard movement, dropdown ARIA, and mobi
   assert.ok(leadCard.includes('ariaLabel={`Move ${lead.name} to stage`}'), 'LeadCard must have accessible stage selector');
 
   const bottomNav = readRel('src/components/layout/BottomNavBar.tsx');
-  assert.ok(bottomNav.includes("label: 'Messages'"), 'BottomNavBar must use unified "Messages" label');
-  assert.ok(!bottomNav.includes("label: 'Chat'"), 'BottomNavBar must not use inconsistent "Chat" label');
+  const navConfig = readRel('src/utils/navigation.ts');
+  assert.ok(
+    bottomNav.includes("label: 'Messages'") || navConfig.includes("label: 'Messages'"),
+    'Mobile bottom navigation must use unified "Messages" label'
+  );
+  assert.ok(!bottomNav.includes("label: 'Chat'") && !navConfig.includes("label: 'Chat'"), 'Mobile bottom navigation must not use inconsistent "Chat" label');
 
   const sidebar = readRel('src/components/layout/Sidebar.tsx');
   assert.ok(sidebar.includes('useModalFocusTrap'), 'Sidebar mobile drawer must trap focus');

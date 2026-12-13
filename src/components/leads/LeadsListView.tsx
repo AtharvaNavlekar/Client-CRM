@@ -96,9 +96,11 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   onOpenImport
 }) => {
   const { currentUser } = useAuth();
-  const { can } = usePolicy();
-  const canExportLeads = can('leads:export');
-  const canImportLeads = can('leads:import') || can('REASSIGN');
+  const { can, hasCapability } = usePolicy();
+  const canExportLeads = hasCapability('export') || can('leads:export');
+  const canImportLeads = hasCapability('import') || can('leads:import') || can('REASSIGN');
+  const canEditLeads = hasCapability('edit');
+  const canReassignLeads = hasCapability('reassign');
 
   const persistedState = useMemo(() => {
     if (typeof window === 'undefined') return null;
@@ -765,43 +767,47 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
           {/* Right: Primary Action Buttons */}
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {/* Bulk Edit Button */}
-            <button
-              type="button"
-              id="btn-bulk-edit"
-              disabled={selectedIds.size === 0}
-              onClick={() => setIsBulkEditOpen(true)}
-              className={`min-h-[44px] px-3 sm:px-4 text-xs font-medium rounded-full flex items-center space-x-1.5 sm:space-x-2 whitespace-nowrap shrink-0 transition-all ${
-                selectedIds.size > 0
-                  ? 'bg-[#1E293B] text-white hover:bg-[#0F172A] shadow-sm'
-                  : 'bg-[#F1F5F4] dark:bg-[#161A19] text-[#475569] dark:text-[#94A3B8] cursor-not-allowed border border-transparent'
-              }`}
-            >
-              <Edit3 className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">Bulk Edit</span>
-              <span className="sm:hidden">Edit</span>
-              {selectedIds.size > 0 && (
-                <span className="ml-1 px-2 py-0.5 rounded-full bg-[#CCE8E1] text-[#00201B] text-[10px] font-mono font-bold">
-                  {selectedIds.size}
-                </span>
-              )}
-            </button>
+            {canEditLeads && (
+              <button
+                type="button"
+                id="btn-bulk-edit"
+                disabled={selectedIds.size === 0}
+                onClick={() => setIsBulkEditOpen(true)}
+                className={`min-h-[44px] px-3 sm:px-4 text-xs font-medium rounded-full flex items-center space-x-1.5 sm:space-x-2 whitespace-nowrap shrink-0 transition-all ${
+                  selectedIds.size > 0
+                    ? 'bg-[#1E293B] text-white hover:bg-[#0F172A] shadow-sm'
+                    : 'bg-[#F1F5F4] dark:bg-[#161A19] text-[#475569] dark:text-[#94A3B8] cursor-not-allowed border border-transparent'
+                }`}
+              >
+                <Edit3 className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Bulk Edit</span>
+                <span className="sm:hidden">Edit</span>
+                {selectedIds.size > 0 && (
+                  <span className="ml-1 px-2 py-0.5 rounded-full bg-[#CCE8E1] text-[#00201B] text-[10px] font-mono font-bold">
+                    {selectedIds.size}
+                  </span>
+                )}
+              </button>
+            )}
 
             {/* Bulk WACA Message Button */}
-            <button
-              type="button"
-              id="btn-bulk-waca"
-              disabled={selectedIds.size === 0}
-              onClick={() => setIsBulkWacaOpen(true)}
-              className={`min-h-[44px] px-3 sm:px-4 text-xs font-medium rounded-full flex items-center space-x-1.5 sm:space-x-2 whitespace-nowrap shrink-0 transition-all ${
-                selectedIds.size > 0
-                  ? 'bg-[#00695C] text-white hover:bg-[#005449] shadow-sm'
-                  : 'bg-[#F1F5F4] dark:bg-[#161A19] text-[#475569] dark:text-[#94A3B8] cursor-not-allowed border border-transparent'
-              }`}
-            >
-              <MessageSquare className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">WhatsApp Broadcast</span>
-              <span className="sm:hidden">Broadcast</span>
-            </button>
+            {canEditLeads && (
+              <button
+                type="button"
+                id="btn-bulk-waca"
+                disabled={selectedIds.size === 0}
+                onClick={() => setIsBulkWacaOpen(true)}
+                className={`min-h-[44px] px-3 sm:px-4 text-xs font-medium rounded-full flex items-center space-x-1.5 sm:space-x-2 whitespace-nowrap shrink-0 transition-all ${
+                  selectedIds.size > 0
+                    ? 'bg-[#00695C] text-white hover:bg-[#005449] shadow-sm'
+                    : 'bg-[#F1F5F4] dark:bg-[#161A19] text-[#475569] dark:text-[#94A3B8] cursor-not-allowed border border-transparent'
+                }`}
+              >
+                <MessageSquare className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">WhatsApp Broadcast</span>
+                <span className="sm:hidden">Broadcast</span>
+              </button>
+            )}
 
             {/* Column Customizer Pill */}
             {!isMobile && (
@@ -1748,21 +1754,23 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-[#475569] dark:text-[#94A3B8] mb-1.5 uppercase tracking-wider">
-                  Reassign Lead Owner
-                </label>
-                <MaterialDropdown
-                  id="bulk-edit-assignee"
-                  value={bulkAssignee}
-                  onChange={(val) => setBulkAssignee(val)}
-                  variant="form"
-                  options={[
-                    { value: '', label: 'Leave Unchanged' },
-                    ...teamMembers.map((m) => ({ value: m.name, label: m.name })),
-                  ]}
-                />
-              </div>
+              {canReassignLeads && (
+                <div>
+                  <label className="block text-xs font-medium text-[#475569] dark:text-[#94A3B8] mb-1.5 uppercase tracking-wider">
+                    Reassign Lead Owner
+                  </label>
+                  <MaterialDropdown
+                    id="bulk-edit-assignee"
+                    value={bulkAssignee}
+                    onChange={(val) => setBulkAssignee(val)}
+                    variant="form"
+                    options={[
+                      { value: '', label: 'Leave Unchanged' },
+                      ...teamMembers.map((m) => ({ value: m.name, label: m.name })),
+                    ]}
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-[#475569] dark:text-[#94A3B8] mb-1.5 uppercase tracking-wider">
