@@ -213,6 +213,10 @@ export const AccountSecurity: React.FC<AccountSecurityProps> = ({
       );
     }
 
+    const isSetupSession = Boolean(setupOnly || status.setupOnly);
+    const requiresEnrollmentFlow = !status.enabled || isSetupSession;
+    const isReplacementFlow = isSetupSession && status.enabled;
+
     return (
       <div className="space-y-4 text-xs" data-testid="account-security-mfa">
         <div className="flex items-start justify-between gap-3 pb-3 border-b border-[var(--md-sys-color-outline-variant)]">
@@ -225,7 +229,9 @@ export const AccountSecurity: React.FC<AccountSecurityProps> = ({
                 Multi-Factor Authentication (TOTP)
               </p>
               <p className="text-xs text-[var(--md-sys-color-on-surface-variant)] mt-0.5">
-                {status.enabled
+                {isReplacementFlow
+                  ? 'You signed in with a one-time recovery code. Enroll and confirm a replacement authenticator app before accessing your workspace.'
+                  : !requiresEnrollmentFlow
                   ? 'Authenticator app protection is active on your account. Verify your current password and code to step up or rotate recovery codes.'
                   : 'Enroll an authenticator app to protect sensitive administrative and compliance operations.'}
               </p>
@@ -233,12 +239,12 @@ export const AccountSecurity: React.FC<AccountSecurityProps> = ({
           </div>
           <span
             className={`shrink-0 px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
-              status.enabled
+              !requiresEnrollmentFlow
                 ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                 : 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
             }`}
           >
-            {status.enabled ? 'Enabled' : 'Not enrolled'}
+            {isReplacementFlow ? 'Replacement required' : !requiresEnrollmentFlow ? 'Enabled' : 'Not enrolled'}
           </span>
         </div>
 
@@ -261,7 +267,7 @@ export const AccountSecurity: React.FC<AccountSecurityProps> = ({
             />
           </div>
 
-          {(status.enabled || secret) && (
+          {(!requiresEnrollmentFlow || secret) && (
             <div>
               <label
                 htmlFor="account-security-code"
@@ -284,7 +290,7 @@ export const AccountSecurity: React.FC<AccountSecurityProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!status.enabled ? (
+          {requiresEnrollmentFlow ? (
             <>
               <button
                 type="button"

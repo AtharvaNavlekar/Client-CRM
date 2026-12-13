@@ -25,11 +25,14 @@ export async function verifyBuiltUi(app: Express) {
       const address = server.address();
       assert.ok(address && typeof address !== 'string');
       const base = 'https://127.0.0.1:' + address.port;
+      let browserStage = 'passive-dast';
       // Passive scanner receives no user credentials, source tree or environment secrets.
       // The fixture is already constrained to synthetic CI and loopback HTTPS.
       if (process.env.DP_ZAP_BASELINE === 'true') await verifyPassiveDast(base);
+      browserStage = 'browser-launch';
       const browser = await chromium.launch({headless:true});
       try {
+        browserStage = 'csp-and-login-page';
         const context = await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1280,height:900}});
         const page = await context.newPage();
         page.setDefaultTimeout(15000);
@@ -41,12 +44,14 @@ export async function verifyBuiltUi(app: Express) {
         // Do not intercept, persist, or log authentication responses or credentials.
         const password = process.env.DIALPULSE_DEV_DEMO_PASSWORD!;
         assert.ok(password);
+        browserStage = 'telecaller-login-and-reload';
         await page.locator('#login-email-input').fill('amit@telecrm.in');
         await page.locator('#login-password-input').fill(password);
         await page.locator('#btn-login-submit').click();
         await page.getByRole('button', { name: 'User account and role menu' }).waitFor({ state: 'visible' });
         await page.reload();
         await page.getByRole('button', { name: 'User account and role menu' }).waitFor({ state: 'visible' });
+        browserStage = 'telecaller-cross-tab-logout';
         const sibling = await context.newPage();
         sibling.setDefaultTimeout(15000);
         await sibling.goto(base);
@@ -60,6 +65,7 @@ export async function verifyBuiltUi(app: Express) {
         await page.locator('#login-email-input').waitFor({ state: 'visible' });
         await context.close();
 
+        browserStage = 'privileged-mfa-setup-screen';
         const ownerContext = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
         const owner = await ownerContext.newPage();
         owner.setDefaultTimeout(15000);
@@ -73,6 +79,7 @@ export async function verifyBuiltUi(app: Express) {
         await ownerContext.close();
         console.log('RUNTIME_TEST_PASS: Chromium production CSP, synthetic login, reload, cross-tab logout and privileged setup screen');
 
+        browserStage = 'ephemeral-owner-initial-enrollment';
         const email = process.env.DP_BROWSER_MFA_FIXTURE_EMAIL || '';
         assert.ok(/^dp-mfa-test-[a-f0-9]+@example\.test$/.test(email));
         const firstContext = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
@@ -81,27 +88,37 @@ export async function verifyBuiltUi(app: Express) {
         await first.goto(base);
         await syntheticSignIn(first, email, password);
         await first.getByRole('heading', { name: 'Authenticator setup required' }).waitFor({ state: 'visible' });
-        const enrolled = await enrollSyntheticAuthenticator(first, password);
+        const enrolled = await enrollSyntheticAuthenticator(first, password, 'initial-enrollment');
+        browserStage = 'ephemeral-owner-totp-login';
         await syntheticSignIn(first, email, password, totpAt(enrolled.secret, enrolled.counter + 1));
         await first.getByRole('button', { name: 'User account and role menu' }).waitFor({ state: 'visible' });
+        browserStage = 'ephemeral-owner-recovery-login';
         const recoveryContext = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
         const recovery = await recoveryContext.newPage();
         recovery.setDefaultTimeout(15000);
         await recovery.goto(base);
         await syntheticSignIn(recovery, email, password, enrolled.recoveryCodes[0]);
         await recovery.getByRole('heading', { name: 'Authenticator setup required' }).waitFor({ state: 'visible' });
+        browserStage = 'ephemeral-owner-cross-context-revocation';
         // Recovery revokes the original browser's session, even across contexts.
         await first.reload();
         await first.locator('#login-email-input').waitFor({ state: 'visible' });
         await firstContext.close();
-        const replaced = await enrollSyntheticAuthenticator(recovery, password);
+        browserStage = 'ephemeral-owner-recovery-replacement';
+        const replaced = await enrollSyntheticAuthenticator(recovery, password, 'recovery-replacement');
+        browserStage = 'ephemeral-owner-replacement-totp-login';
         await syntheticSignIn(recovery, email, password, totpAt(replaced.secret, replaced.counter + 1));
         await recovery.getByRole('button', { name: 'User account and role menu' }).waitFor({ state: 'visible' });
+        browserStage = 'ephemeral-owner-final-signout';
         await recovery.getByRole('button', { name: 'User account and role menu' }).click();
         await recovery.getByRole('menuitem', { name: 'Sign Out', exact: true }).click();
         await recovery.locator('#login-email-input').waitFor({ state: 'visible' });
         await recoveryContext.close();
         console.log('RUNTIME_TEST_PASS: Chromium production MFA lifecycle');
+      } catch (error) {
+        // Log only fixed sanitized stage identifiers, never credentials, tokens, secrets or customer data.
+        console.log('RUNTIME_TEST_FAIL: Chromium stage=' + browserStage);
+        throw error;
       } finally { await browser.close(); }
     } finally {
       server.closeAllConnections();
@@ -112,9 +129,9 @@ export async function verifyBuiltUi(app: Express) {
 
 /** Generates authenticator responses exclusively for the dedicated ephemeral
  * CI identity. No screenshot, trace, storage export or credential logging. */
-async function enrollSyntheticAuthenticator(page: Page, password: string) {
+async function enrollSyntheticAuthenticator(page: Page, password: string, phase: 'initial-enrollment' | 'recovery-replacement') {
   await page.getByLabel('Current password').fill(password);
-  await assertMfaResponse(page, '/api/auth/mfa/start', 'Start authenticator setup');
+  await assertMfaResponse(page, '/api/auth/mfa/start', 'Start authenticator setup', phase);
   const setup = page.getByTestId('mfa-setup-secret');
   await setup.waitFor({ state: 'visible' });
   const key = (await setup.textContent() || '').trim();
@@ -130,7 +147,7 @@ async function enrollSyntheticAuthenticator(page: Page, password: string) {
   const counter = Math.floor(Date.now() / 30000);
   await page.getByLabel('Current password').fill(password);
   await page.getByLabel('Authenticator or recovery code').fill(totpAt(secret, counter));
-  await assertMfaResponse(page, '/api/auth/mfa/confirm', 'Confirm authenticator');
+  await assertMfaResponse(page, '/api/auth/mfa/confirm', 'Confirm authenticator', phase);
   const acknowledge = page.getByRole('button', { name: 'Continue to sign in' });
   await acknowledge.waitFor({ state: 'visible' });
   const recoveryCodes = (await page.locator('[data-testid="mfa-recovery-codes"] li').allTextContents()).map((v) => v.trim());
@@ -148,18 +165,18 @@ async function syntheticSignIn(page: Page, email: string, password: string, code
 }
 
 // Log only a fixed operation name and HTTP status, never request/response bodies.
-async function assertMfaResponse(page: Page, endpoint: string, button: string) {
+async function assertMfaResponse(page: Page, endpoint: string, button: string, phase: 'initial-enrollment' | 'recovery-replacement') {
   try {
     const [response] = await Promise.all([
       page.waitForResponse(r => new URL(r.url()).pathname === endpoint && r.request().method() === 'POST'),
       page.getByRole('button', { name: button, exact: true }).click()
     ]);
     if (response.status() !== 200) {
-      console.log('RUNTIME_TEST_FAIL: Chromium ' + endpoint + ' HTTP ' + response.status());
+      console.log('RUNTIME_TEST_FAIL: Chromium ' + phase + ' ' + endpoint + ' HTTP ' + response.status());
       throw new Error('MFA operation failed');
     }
   } catch (error) {
-    console.log('RUNTIME_TEST_FAIL: Chromium ' + endpoint + ' did not complete successfully');
+    console.log('RUNTIME_TEST_FAIL: Chromium ' + phase + ' ' + endpoint + ' did not complete successfully');
     throw error;
   }
 }
