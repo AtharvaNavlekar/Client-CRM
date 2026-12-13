@@ -246,11 +246,150 @@ async function main() {
     );
     assert.equal(secImpersonate.status, 403, `platform_security impersonate must be 403, got ${secImpersonate.status}`);
 
+    const secSuspend = await apiRequest(
+      tokens.platform_security.token,
+      'POST',
+      '/api/platform/tenants/tenant-apex/suspend',
+      { reason: 'RBAC negative test' }
+    );
+    assert.equal(secSuspend.status, 403, `platform_security suspend must be 403, got ${secSuspend.status}`);
+
+    const secReactivate = await apiRequest(
+      tokens.platform_security.token,
+      'POST',
+      '/api/platform/tenants/tenant-apex/reactivate'
+    );
+    assert.equal(secReactivate.status, 403, `platform_security reactivate must be 403, got ${secReactivate.status}`);
+
     // All 3 platform staff roles blocked from raw tenant CRM leads without impersonation
     for (const pRole of ['platform_admin', 'platform_support', 'platform_security']) {
       const leadsRes = await apiRequest(tokens[pRole].token, 'GET', '/api/leads');
       assert.equal(leadsRes.status, 403, `${pRole} GET /api/leads without impersonation must be 403`);
     }
+  });
+
+  await check('API-7. Sensitive-field masking enforced server-side across calls, messages, activity, dashboard summary, and exports', async () => {
+    const ownerLeadsRes = await apiRequest(tokens.owner.token, 'GET', '/api/leads');
+    assert.equal(ownerLeadsRes.status, 200);
+    const ownerLeads = ownerLeadsRes.data as any[];
+    assert.ok(ownerLeads.length > 0, 'Need seeded tenant leads');
+    const sampleLead = ownerLeads[0];
+    const rawDigits = String(sampleLead.phone || '').replace(/\D/g, '').slice(-10);
+    assert.ok(rawDigits.length >= 8, 'Owner must receive full unmasked phone digits');
+
+    for (const techRole of ['cto', 'it']) {
+      // 1. /api/calls must mask leadPhone and redact commercial notes
+      const callsRes = await apiRequest(tokens[techRole].token, 'GET', '/api/calls');
+      assert.equal(callsRes.status, 200, `${techRole} GET /api/calls expected 200`);
+      for (const c of (callsRes.data as any[]) || []) {
+        if (c.leadPhone) {
+          assert.ok(
+            String(c.leadPhone).includes('••••') || String(c.leadPhone) === '[Restricted]',
+            `${techRole} /api/calls leaked unmasked phone: ${c.leadPhone}`
+          );
+        }
+        assert.match(String(c.notes || ''), /Restricted|Masked/, `${techRole} /api/calls leaked raw call notes`);
+      }
+
+      // 2. /api/leads/:id/activity must mask nested call phones & notes
+      const actRes = await apiRequest(tokens[techRole].token, 'GET', `/api/leads/${sampleLead.id}/activity`);
+      assert.equal(actRes.status, 200, `${techRole} GET /api/leads/:id/activity expected 200`);
+      for (const c of (actRes.data?.calls as any[]) || []) {
+        if (c.leadPhone) {
+          assert.ok(
+            String(c.leadPhone).includes('••••') || String(c.leadPhone) === '[Restricted]',
+            `${techRole} /api/leads/:id/activity leaked unmasked phone: ${c.leadPhone}`
+          );
+        }
+        assert.match(String(c.notes || ''), /Restricted|Masked/, `${techRole} /api/leads/:id/activity leaked raw notes`);
+      }
+
+      // 3. /api/messages must redact customer conversation bodies
+      const msgRes = await apiRequest(tokens[techRole].token, 'GET', '/api/messages');
+      assert.equal(msgRes.status, 200, `${techRole} GET /api/messages expected 200`);
+      for (const m of (msgRes.data as any[]) || []) {
+        assert.match(String(m.text || ''), /Restricted|Masked/, `${techRole} /api/messages leaked customer message text`);
+      }
+
+      // 4. /api/dashboard/summary must never leak unmasked customer phone numbers or deal values
+      const dashRes = await apiRequest(tokens[techRole].token, 'GET', '/api/dashboard/summary?period=this_month');
+      assert.equal(dashRes.status, 200, `${techRole} GET /api/dashboard/summary expected 200`);
+      const dashJson = JSON.stringify(dashRes.data || {});
+      assert.equal(dashJson.includes(rawDigits), false, `${techRole} /api/dashboard/summary leaked unmasked phone digits`);
+      for (const bucket of ['overdue', 'dueToday', 'upcoming']) {
+        for (const item of dashRes.data?.followUps?.[bucket] || []) {
+          if (item.leadPhone) {
+            assert.ok(
+              String(item.leadPhone).includes('••••') || String(item.leadPhone) === '[Restricted]',
+              `${techRole} dashboard followUps.${bucket} leaked unmasked phone: ${item.leadPhone}`
+            );
+          }
+          assert.equal(Number(item.valueInr || 0), 0, `${techRole} dashboard followUps.${bucket} leaked commercial valueInr`);
+        }
+      }
+
+      // 5. /api/leads/export must be strictly denied (403)
+      const exportRes = await apiRequest(tokens[techRole].token, 'GET', '/api/leads/export?format=csv');
+      assert.equal(exportRes.status, 403, `${techRole} GET /api/leads/export must return 403`);
+    }
+
+    // Telecaller & TL also cannot export
+    for (const nonExportRole of ['telecaller', 'tl']) {
+      const exportRes = await apiRequest(tokens[nonExportRole].token, 'GET', '/api/leads/export?format=csv');
+      assert.equal(exportRes.status, 403, `${nonExportRole} GET /api/leads/export must return 403`);
+    }
+  });
+
+  await check('API-8. Live HTTP permission revocation immediately invalidates EffectiveAccessProfile and blocks mutations without re-login', async () => {
+    const settingsRes = await apiRequest(tokens.owner.token, 'GET', '/api/settings');
+    assert.equal(settingsRes.status, 200);
+    const originalRoles = (settingsRes.data?.rolePermissions || []) as any[];
+    assert.ok(originalRoles.length >= 6, 'Tenant settings must include all 6 configurable roles');
+
+    const tlLeadsRes = await apiRequest(tokens.tl.token, 'GET', '/api/leads');
+    assert.equal(tlLeadsRes.status, 200);
+    const targetLead = (tlLeadsRes.data as any[])[0];
+    assert.ok(targetLead?.id, 'TL must have at least one team lead');
+
+    try {
+      // Revoke EDIT from tl while priya's session remains active
+      const revokedRoles = originalRoles.map((r) =>
+        r.role === 'tl' ? { ...r, actions: ['VIEW'] } : r
+      );
+      const saveRevoke = await apiRequest(tokens.owner.token, 'PUT', '/api/settings/roles', {
+        rolePermissions: revokedRoles,
+      });
+      assert.equal(saveRevoke.status, 200, `Owner role update must succeed, got ${saveRevoke.status}`);
+
+      // Verify Priya's existing session token immediately reflects revoked EffectiveAccessProfile
+      const meAfterRevoke = await apiRequest(tokens.tl.token, 'GET', '/api/auth/me');
+      assert.equal(meAfterRevoke.status, 200);
+      assert.equal(
+        meAfterRevoke.data?.effectiveAccess?.capabilities?.edit,
+        false,
+        'Revoked EDIT must immediately reflect as capabilities.edit=false on /api/auth/me'
+      );
+
+      // Verify Priya's existing token is immediately blocked (403) from mutating her own team's lead
+      const mutateAfterRevoke = await apiRequest(tokens.tl.token, 'PUT', `/api/leads/${targetLead.id}`, {
+        version: targetLead.version ?? 1,
+        notes: 'must-not-persist-after-live-revocation',
+      });
+      assert.equal(
+        mutateAfterRevoke.status,
+        403,
+        `PUT /api/leads/:id after live permission revocation must return 403, got ${mutateAfterRevoke.status}`
+      );
+    } finally {
+      // Always restore original role permissions
+      await apiRequest(tokens.owner.token, 'PUT', '/api/settings/roles', {
+        rolePermissions: originalRoles,
+      });
+    }
+
+    // Confirm restored profile is live immediately
+    const meRestored = await apiRequest(tokens.tl.token, 'GET', '/api/auth/me');
+    assert.equal(meRestored.data?.effectiveAccess?.capabilities?.edit, true, 'Restored TL EDIT must immediately return true');
   });
 
   // -------------------------------------------------------------------------
@@ -483,10 +622,26 @@ async function main() {
           fullPage: false,
         });
 
-        // 8. Return to desktop & clean logout
+        // 8. Return to desktop & clean logout (for telecaller, also verify sibling-tab Account Menu & cross-tab Sign Out mirroring browser-ui.ts)
         await page.setViewportSize({ width: 1280, height: 900 });
         await page.waitForTimeout(300);
-        await browserSignOut(page);
+        if (spec.role === 'telecaller') {
+          const sibling = await context.newPage();
+          sibling.setDefaultTimeout(15000);
+          try {
+            await sibling.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+            await sibling.getByRole('button', { name: 'User account and role menu' }).waitFor({ state: 'visible' });
+            await sibling.getByRole('button', { name: 'User account and role menu' }).click();
+            await sibling.locator('#btn-open-account-security').waitFor({ state: 'visible' });
+            await sibling.getByRole('menuitem', { name: 'Sign Out', exact: true }).click();
+            await sibling.locator('#login-email-input').waitFor({ state: 'visible' });
+            await page.locator('#login-email-input').waitFor({ state: 'visible' });
+          } finally {
+            await sibling.close();
+          }
+        } else {
+          await browserSignOut(page);
+        }
       });
     }
   } finally {

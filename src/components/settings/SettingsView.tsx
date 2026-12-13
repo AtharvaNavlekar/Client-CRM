@@ -456,7 +456,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
               System Settings &amp; CRM Configurations
             </h1>
             <p className="text-xs text-[#52605C] dark:text-[#AFBBB7]">
-              Personal security preferences alongside workspace pipeline stages, custom fields, RBAC governance, and audit trail
+              Personal security preferences alongside workspace pipeline stages, custom fields, roles and permissions, and audit trail
             </p>
           </div>
         </div>
@@ -1332,12 +1332,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                       onChange={(val) => setNewUserRole(val as UserRole)}
                       variant="form"
                       options={[
-                        { value: 'telecaller', label: 'Telecaller (SELF Scope)' },
-                        { value: 'tl', label: 'Team Lead (TEAM Scope)' },
-                        { value: 'tl_head', label: 'TL Head (ALL_TEAMS Scope)' },
-                        { value: 'it', label: 'IT Admin (SYSTEM Scope)' },
-                        { value: 'owner', label: 'Owner (COMPANY Scope)' },
-                        { value: 'cto', label: 'CTO (COMPANY Scope)' },
+                        { value: 'telecaller', label: 'Telecaller — Own Assigned Records' },
+                        { value: 'tl', label: 'Team Leader — Assigned Team' },
+                        { value: 'tl_head', label: 'Manager — Managed Teams' },
+                        { value: 'it', label: 'IT Administrator — Technical & User Support' },
+                        { value: 'cto', label: 'CTO — Technical & Policy Governance' },
+                        { value: 'owner', label: 'Owner — Whole Organization' },
                       ].filter(option => currentUser?.role === 'owner' || (currentUser?.role === 'cto' && option.value !== 'owner') || (currentUser?.role === 'it' && ['telecaller', 'tl', 'tl_head'].includes(option.value)))}
                     />
                   </div>

@@ -725,7 +725,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </span>
             </div>
             <p className="text-xs text-[#475569] dark:text-[#94A3B8] mt-0.5">
-              {data.workspace.tenantName} · Scope: <strong className="font-semibold text-[#0F172A] dark:text-[#E2E8F0]">{data.workspace.actorScope}</strong> · {tz} · {roleMeta.subtitle}
+              {data.workspace.tenantName} ·{' '}
+              <strong className="font-semibold text-[#0F172A] dark:text-[#E2E8F0]">
+                {data.workspace.actorScope === 'SELF'
+                  ? 'My Assigned Records'
+                  : data.workspace.actorScope === 'TEAM'
+                  ? 'My Team'
+                  : data.workspace.actorScope === 'ALL_TEAMS'
+                  ? 'Managed Teams'
+                  : data.workspace.actorScope === 'SYSTEM'
+                  ? 'Technical Operations'
+                  : data.workspace.actorScope === 'COMPANY'
+                  ? 'Whole Organization'
+                  : data.workspace.actorScope}
+              </strong>{' '}
+              · {tz} · {roleMeta.subtitle}
             </p>
           </div>
 

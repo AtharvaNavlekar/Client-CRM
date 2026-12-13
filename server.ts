@@ -52,7 +52,12 @@ import { generateOpaqueRefreshToken, hashToken } from './server/auth';
 import { rotateRefreshSession, revokeSessionFamily } from './server/services/sessionService';
 import { createAuthCsrfGuard } from './server/middleware/authCsrf';
 import { classifyIdentity, allowDemoUserSwitch } from './server/security/identity';
-import { resolveEffectiveAccessProfile, applyLeadFieldPermissions } from './server/security/rbacMatrix';
+import {
+  resolveEffectiveAccessProfile,
+  applyLeadFieldPermissions,
+  applyCallFieldPermissions,
+  applyMessageFieldPermissions,
+} from './server/security/rbacMatrix';
 import { consumeAuthenticationFactor, isMfaEnabled, startMfa, confirmMfa, stepUpMfa, requireFreshMfa, regenerateRecoveryCodes } from './server/services/mfaService';
 import { mfaKey } from './server/security/totp';
 import { db, closeDatabaseConnections } from './server/db/client';
@@ -1193,9 +1198,15 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
         .limit(100)
     ]);
 
+    const actorPerm = await tenantConfigService.getEffectiveRolePermission(
+      String(req.securityContext!.actorRole || ''),
+      tenantId
+    );
+    const accessProfile = resolveEffectiveAccessProfile(req.securityContext!, actorPerm || null);
+
     res.json({
       leadId: id,
-      calls: leadCalls,
+      calls: leadCalls.map((c) => applyCallFieldPermissions(c, accessProfile)),
       auditHistory: leadAuditHistory
     });
   }));
@@ -1990,8 +2001,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       conditions.push(eq(schema.calls.repId, requestedRepId));
     }
 
+    const actorPerm = await tenantConfigService.getEffectiveRolePermission(
+      String(req.securityContext!.actorRole || ''),
+      tenantId
+    );
+    const accessProfile = resolveEffectiveAccessProfile(req.securityContext!, actorPerm || null);
     const calls = await db.select().from(schema.calls).where(and(...conditions)).orderBy(desc(schema.calls.timestamp)).limit(200);
-    res.json(calls);
+    res.json(calls.map((c) => applyCallFieldPermissions(c, accessProfile)));
   }));
 
   targetApp.post('/api/calls', tenantRoute(async (req, res) => {
@@ -2153,8 +2169,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       conditions.push(eq(schema.messages.repId, req.securityContext!.actorUserId));
     }
 
+    const actorPerm = await tenantConfigService.getEffectiveRolePermission(
+      String(req.securityContext!.actorRole || ''),
+      tenantId
+    );
+    const accessProfile = resolveEffectiveAccessProfile(req.securityContext!, actorPerm || null);
     const msgs = await db.select().from(schema.messages).where(and(...conditions)).orderBy(desc(schema.messages.timestamp)).limit(200);
-    res.json(msgs);
+    res.json(msgs.map((m) => applyMessageFieldPermissions(m, accessProfile)));
   }));
 
   targetApp.get('/api/messages/health', tenantRoute(async (req, res) => {
@@ -2778,6 +2799,15 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       loanProductsCounts = { active, inactive };
     }
 
+    const actorPerm = await tenantConfigService.getEffectiveRolePermission(
+      String(context.actorRole || ''),
+      tenantId
+    );
+    const accessProfile = resolveEffectiveAccessProfile(context, actorPerm || null);
+    const maskedLeadsForSummary = normalizedLeads.map((l) => applyLeadFieldPermissions(l, accessProfile));
+    const maskedCallsForSummary = scopedCallsRaw.map((c) => applyCallFieldPermissions(c, accessProfile));
+    const maskedMessagesForSummary = scopedMessagesRaw.map((m) => applyMessageFieldPermissions(m, accessProfile));
+
     const summary = computeDashboardSummary({
       tenantId,
       tenantName: tenantRow?.name || tenantId,
@@ -2787,9 +2817,9 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       actorUserId: context.actorUserId,
       actorName: req.user?.name || context.actorUserId,
       period: resolvedPeriod.range,
-      leads: normalizedLeads as any,
-      calls: scopedCallsRaw as any,
-      messages: scopedMessagesRaw as any,
+      leads: maskedLeadsForSummary as any,
+      calls: maskedCallsForSummary as any,
+      messages: maskedMessagesForSummary as any,
       tickets: scopedTicketsRaw.map((t) => ({ ...t, replies: [] })) as any,
       users: scopedUsersRaw as any,
       teamsCount: scopedTeamsRaw.length,
@@ -3040,7 +3070,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   });
 
   targetApp.post('/api/platform/tenants/:id/suspend', rateLimiters.sensitiveAdmin, async (req, res) => {
-    if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
+    if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
     assertNoQueryParams(req.query as Record<string, unknown>);
     const { id } = req.params;
     if (!validateBoundedText(id, 1, 200)) return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid tenant ID' });
@@ -3075,7 +3105,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   });
 
   targetApp.post('/api/platform/tenants/:id/reactivate', rateLimiters.sensitiveAdmin, async (req, res) => {
-    if (!isVerifiedPlatformStaff(req) || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
+    if (!isVerifiedPlatformStaff(req) || req.user?.role !== 'platform_admin' || !(await can(req.securityContext!, 'platform:manage'))) return res.status(403).json({ error: 'Forbidden' });
     assertNoQueryParams(req.query as Record<string, unknown>);
     assertEmptyBody(req.body, 'tenant reactivation request');
     const { id } = req.params;

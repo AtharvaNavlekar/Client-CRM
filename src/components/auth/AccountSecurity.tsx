@@ -333,7 +333,10 @@ export const AccountSecurity: React.FC<AccountSecurityProps> = ({
             <p className="text-[11px] font-semibold text-[var(--md-sys-color-on-surface-variant)] mb-1">
               Authenticator setup key (copy to your TOTP app):
             </p>
-            <code className="block font-mono text-xs text-[var(--md-sys-color-on-surface)] break-all select-all">
+            <code
+              data-testid="mfa-setup-secret"
+              className="block font-mono text-xs text-[var(--md-sys-color-on-surface)] break-all select-all"
+            >
               {secret}
             </code>
           </div>
@@ -344,9 +347,19 @@ export const AccountSecurity: React.FC<AccountSecurityProps> = ({
             <p className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
               Save these one-time recovery codes now:
             </p>
-            <code className="block font-mono text-xs text-[var(--md-sys-color-on-surface)] break-words select-all">
-              {recoveryCodes.join('  ')}
-            </code>
+            <ul
+              data-testid="mfa-recovery-codes"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono text-xs text-[var(--md-sys-color-on-surface)]"
+            >
+              {recoveryCodes.map((rc) => (
+                <li
+                  key={rc}
+                  className="px-2 py-1 rounded bg-white/80 dark:bg-[#101513] border border-amber-200/80 dark:border-amber-800/80 select-all"
+                >
+                  {rc}
+                </li>
+              ))}
+            </ul>
             <button
               type="button"
               onClick={() => api.finishMfaSetup()}

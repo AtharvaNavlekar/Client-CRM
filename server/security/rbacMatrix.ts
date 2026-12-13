@@ -400,6 +400,58 @@ export function applyLeadFieldPermissions<T extends Record<string, any>>(
 }
 
 /**
+ * Layer 5 backend enforcement for call records: masks customer phone numbers
+ * and redacts commercial call notes for roles lacking commercial field visibility.
+ */
+export function applyCallFieldPermissions<T extends Record<string, any>>(
+  call: T,
+  profile: EffectiveAccessProfile
+): T {
+  const fp = profile.fieldPermissions;
+  const next: Record<string, any> = { ...call };
+
+  if (fp.phone === 'masked') {
+    next.leadPhone = maskPhoneValue(next.leadPhone);
+  } else if (fp.phone === 'hidden') {
+    next.leadPhone = '[Restricted]';
+  }
+
+  if (fp.notes === 'masked') {
+    next.notes = '[Masked — commercial access required]';
+  } else if (fp.notes === 'hidden') {
+    next.notes = '[Restricted — commercial access required]';
+  }
+
+  return next as T;
+}
+
+/**
+ * Layer 5 backend enforcement for message records: redacts customer conversation text
+ * for roles without commercial field visibility.
+ */
+export function applyMessageFieldPermissions<T extends Record<string, any>>(
+  message: T,
+  profile: EffectiveAccessProfile
+): T {
+  const fp = profile.fieldPermissions;
+  const next: Record<string, any> = { ...message };
+
+  if (fp.notes === 'masked' || fp.notes === 'hidden') {
+    next.text = '[Restricted — commercial access required]';
+  }
+
+  if (next.phone !== undefined) {
+    if (fp.phone === 'masked') {
+      next.phone = maskPhoneValue(next.phone);
+    } else if (fp.phone === 'hidden') {
+      next.phone = '[Restricted]';
+    }
+  }
+
+  return next as T;
+}
+
+/**
  * Enforces delegation ceilings when saving tenant role permissions via PUT /api/settings/roles.
  * - Owner can configure any tenant role within allowed tenant scopes/actions.
  * - CTO cannot modify Owner permissions, cannot grant actions CTO does not possess,
