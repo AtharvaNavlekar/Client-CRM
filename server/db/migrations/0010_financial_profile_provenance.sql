@@ -1,0 +1,4 @@
+ALTER TABLE "customer_financial_profiles" ADD COLUMN "information_source" text DEFAULT 'not_recorded' NOT NULL;--> statement-breakpoint
+ALTER TABLE "customer_financial_profiles" ADD COLUMN "verification_status" text DEFAULT 'unverified' NOT NULL;--> statement-breakpoint
+ALTER TABLE "customer_financial_profiles" ADD CONSTRAINT "cfp_information_source_check" CHECK ("customer_financial_profiles"."information_source" IN ('not_recorded','customer_reported','staff_entered'));--> statement-breakpoint
+ALTER TABLE "customer_financial_profiles" ADD CONSTRAINT "cfp_verification_status_check" CHECK ("customer_financial_profiles"."verification_status" IN ('unverified','customer_confirmed'));

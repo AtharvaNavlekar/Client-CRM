@@ -15,7 +15,7 @@ import { auditService } from '../services/auditService';
 import { AuditEvents, AuditOutcomes } from '../constants/auditEvents';
 import type { SecurityContext, CustomerFinancialProfile, CustomerLoanEnquiry } from '../../src/types';
 
-const basicKeys = new Set(['customerCategory','residenceType','ageYears','city','state']);
+const basicKeys = new Set(['customerCategory','residenceType','ageYears','city','state','informationSource','verificationStatus']);
 const enquiryKeys = new Set(['loanProductId','policyRevisionId','requestedAmountMinor','requestedTenureMonths','downPaymentMinor','purposeNotes']);
 const bad = (message: string): never => { throw new AppError('VALIDATION_ERROR',400,message); };
 const missing = (): never => { throw new AppError('NOT_FOUND',404,'Record not found'); };
@@ -58,13 +58,25 @@ async function financialEdit(t: Target): Promise<boolean> {
   if (!perm || perm.requiresApproval?.includes('financial:edit')) return false;
   return role === 'owner' || await can(t.ctx,'financial:edit',{tenantId:t.tenantId,teamId:t.resource.teamId ?? null,ownerId:t.resource.assignedRepId});
 }
+// Confirmation is an authorized staff attestation, not identity/KYC verification.
+async function provenance(t: Target, source: unknown, status: unknown, fallbackSource: CustomerFinancialProfile['informationSource'] = 'not_recorded') {
+  if (source !== undefined && source !== 'not_recorded' && source !== 'customer_reported' && source !== 'staff_entered') return bad('Invalid informationSource');
+  if (status !== undefined && status !== 'unverified' && status !== 'customer_confirmed') return bad('Invalid verificationStatus');
+  const informationSource = source === undefined ? fallbackSource : source;
+  const verificationStatus = status === undefined ? 'unverified' : status;
+  if (verificationStatus === 'customer_confirmed') {
+    if (!(await financialEdit(t))) return forbidden();
+    if (informationSource === 'not_recorded') return bad('Record an information source before confirmation');
+  }
+  return {informationSource,verificationStatus};
+}
 async function profile(t: Target) {
   const p = await repo.findProfileByLeadId(t.tenantId,t.leadId);
   return p ?? missing();
 }
 function projectProfile(p: CustomerFinancialProfile, edit: boolean) {
   // Deliberately exclude future-phase sensitive fields, totals and raw revision snapshots.
-  return {id:p.id,leadId:p.leadId,customerCategory:p.customerCategory,residenceType:p.residenceType,ageYears:p.ageYears,city:p.city,state:p.state,currency:p.currency,profileStatus:p.profileStatus,version:p.version,createdAt:p.createdAt,updatedAt:p.updatedAt,canEditFinancial:edit,informationSource:'not_recorded',verificationStatus:'unverified'};
+  return {id:p.id,leadId:p.leadId,customerCategory:p.customerCategory,residenceType:p.residenceType,ageYears:p.ageYears,city:p.city,state:p.state,currency:p.currency,profileStatus:p.profileStatus,version:p.version,createdAt:p.createdAt,updatedAt:p.updatedAt,canEditFinancial:edit,informationSource:p.informationSource,verificationStatus:p.verificationStatus};
 }
 function projectEnquiry(e: CustomerLoanEnquiry) {
   return {id:e.id,leadId:e.leadId,financialProfileId:e.financialProfileId,loanProductId:e.loanProductId,policyRevisionId:e.policyRevisionId,enquiryCode:e.enquiryCode,status:e.status,currency:e.currency,requestedAmountMinor:e.requestedAmountMinor,requestedTenureMonths:e.requestedTenureMonths,downPaymentMinor:e.downPaymentMinor,purposeNotes:e.purposeNotes,version:e.version,createdAt:e.createdAt,updatedAt:e.updatedAt};
@@ -94,20 +106,24 @@ export const financialProfilingHandlers = {
   },
   async createProfile(req: Request,res: Response) {
     const t = await target(req,true);
-    const raw = body(req,basicKeys);
+    const {informationSource,verificationStatus,...raw} = body(req,basicKeys);
     const v = validateCreateFinancialProfileInput({...raw,leadId:t.leadId});
+    const metadata = await provenance(t,informationSource,verificationStatus);
     if (await repo.findProfileByLeadId(t.tenantId,t.leadId)) return conflict();
     const now = new Date().toISOString();
-    const p = await repo.insertProfile({id:randomUUID(),tenantId:t.tenantId,leadId:t.leadId,customerCategory:v.customerCategory,residenceType:v.residenceType,city:v.city,state:v.state,ageYears:v.ageYears,currency:'INR',profileStatus:'draft',createdAt:now,updatedAt:now,createdBy:t.ctx.actorUserId,updatedBy:t.ctx.actorUserId});
+    const p = await repo.insertProfile({id:randomUUID(),tenantId:t.tenantId,leadId:t.leadId,customerCategory:v.customerCategory,residenceType:v.residenceType,city:v.city,state:v.state,ageYears:v.ageYears,...metadata,currency:'INR',profileStatus:'draft',createdAt:now,updatedAt:now,createdBy:t.ctx.actorUserId,updatedBy:t.ctx.actorUserId});
     await audit(t.ctx,AuditEvents.FINANCIAL_PROFILE_CREATED,'CustomerFinancialProfile',p.id);
     return res.status(201).json(projectProfile(p,await financialEdit(t)));
   },
   async updateProfile(req: Request,res: Response) {
     const t = await target(req,true);
-    const v = validateUpdateFinancialProfileInput(body(req,basicKeys,true));
+    const {informationSource,verificationStatus,...raw} = body(req,basicKeys,true);
+    const v = validateUpdateFinancialProfileInput(raw);
     const p = await profile(t);
     if (p.profileStatus !== 'draft' || p.version !== v.version) return conflict();
-    const patch: Partial<typeof schema.customerFinancialProfiles.$inferInsert> = {version:v.version+1,updatedAt:new Date().toISOString(),updatedBy:t.ctx.actorUserId};
+    // Any edit invalidates old confirmation unless explicitly re-attested by an authorized actor.
+    const metadata = await provenance(t,informationSource,verificationStatus,p.informationSource);
+    const patch: Partial<typeof schema.customerFinancialProfiles.$inferInsert> = {...metadata,version:v.version+1,updatedAt:new Date().toISOString(),updatedBy:t.ctx.actorUserId};
     if (v.customerCategory !== undefined) patch.customerCategory=v.customerCategory;
     if (v.residenceType !== undefined) patch.residenceType=v.residenceType;
     if (v.city !== undefined) patch.city=v.city;

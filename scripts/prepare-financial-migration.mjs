@@ -1,6 +1,6 @@
 // Read-only preparation of Drizzle-generated migration metadata in a temporary workspace.
 // Does not connect to a database, mutate tracked migrations, or deploy.
-import { mkdtempSync, cpSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
+import { mkdtempSync, cpSync, readFileSync, writeFileSync, rmSync, readdirSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -24,6 +24,15 @@ try {
   cpSync(original,out,{recursive:true});
   const journalPath=path.join(out,'meta/_journal.json');
   const existingJournal=JSON.parse(readFileSync(journalPath,'utf8'));
+  if (existsSync(path.join(out,'meta/0010_snapshot.json'))) {
+    assert.ok(existsSync(path.join(out,'meta/0009_snapshot.json')));
+    assert.ok(existingJournal.entries.some(e=>e.tag==='0010_financial_profile_provenance'));
+    writeFileSync(schemaPath,readFileSync(path.join(root,'server/db/schema.ts'),'utf8'));
+    generate('schema_drift_check');
+    const after=JSON.parse(readFileSync(journalPath,'utf8'));
+    assert.deepEqual(after,existingJournal,'Schema drift: unexpected migration generated');
+    console.log('Verified committed Drizzle metadata: no pending schema changes.');
+  } else {
   const b01=existingJournal.entries.find(e=>e.idx===9);
   assert.equal(b01.tag,'0009_customer_financial_profiling');
   const originalSql=readFileSync(path.join(out,b01.tag+'.sql'),'utf8');
@@ -66,6 +75,7 @@ try {
     writeFileSync(path.join(generated,'_journal.json'),JSON.stringify(latest,null,2));
     writeFileSync(path.join(generated,'schema.ts'),nextSchema);
     console.log('Generated candidate: '+readdirSync(generated).join(', '));
+  }
   }
 } finally {
   rmSync(scratch,{recursive:true,force:true});

@@ -68,6 +68,9 @@ export type VehicleRelationshipType =
 
 export type VehicleCondition = 'new' | 'used';
 
+export type FinancialInformationSource = 'not_recorded' | 'customer_reported' | 'staff_entered';
+export type FinancialVerificationStatus = 'unverified' | 'customer_confirmed';
+
 export interface CustomerFinancialProfile {
   id: string;
   tenantId: string;
@@ -82,6 +85,8 @@ export interface CustomerFinancialProfile {
   bankingVintageMonths: number | null;
   primaryBankName: string | null;
   creditScoreBand: CustomerCreditScoreBand;
+  informationSource: FinancialInformationSource;
+  verificationStatus: FinancialVerificationStatus;
   currency: string;
   monthlyNetIncomeMinor: number;
   monthlyExistingObligationsMinor: number;

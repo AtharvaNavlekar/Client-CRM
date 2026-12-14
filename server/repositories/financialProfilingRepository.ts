@@ -82,6 +82,8 @@ function toFinancialProfile(
     bankingVintageMonths: row.bankingVintageMonths ?? null,
     primaryBankName: row.primaryBankName ?? null,
     creditScoreBand: row.creditScoreBand as CustomerCreditScoreBand,
+    informationSource: row.informationSource as CustomerFinancialProfile['informationSource'],
+    verificationStatus: row.verificationStatus as CustomerFinancialProfile['verificationStatus'],
     currency: row.currency,
     monthlyNetIncomeMinor: toExactMinorUnits(row.monthlyNetIncomeMinor, 'monthlyNetIncomeMinor'),
     monthlyExistingObligationsMinor: toExactMinorUnits(
