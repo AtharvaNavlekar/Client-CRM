@@ -1222,10 +1222,22 @@ export function validateMergedObligationConsistency(state: ObligationConsistency
     validationError('Settled obligations cannot be classified as repaid closed or foreclosed');
   }
   if (
-    state.toBeForeclosed &&
-    (state.lifecycleStatus === 'closed' || state.lifecycleStatus === 'foreclosed')
+    state.isSettled &&
+    state.lifecycleStatus !== 'settled' &&
+    state.lifecycleStatus !== 'written_off'
   ) {
-    validationError('toBeForeclosed cannot be true for an already closed or foreclosed obligation');
+    validationError('isSettled cannot be true unless lifecycleStatus is "settled" or "written_off"');
+  }
+  if (
+    state.toBeForeclosed &&
+    (state.lifecycleStatus === 'closed' ||
+      state.lifecycleStatus === 'foreclosed' ||
+      state.lifecycleStatus === 'settled' ||
+      state.lifecycleStatus === 'written_off')
+  ) {
+    validationError(
+      'toBeForeclosed cannot be true for an already closed, foreclosed, settled, or written_off obligation'
+    );
   }
   if (
     state.closureDate !== null &&

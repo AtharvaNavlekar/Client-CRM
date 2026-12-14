@@ -380,7 +380,7 @@ describe('DP-CRM-002-B04: Financial Obligations & Existing Loan Profiling', () =
     assert.equal(writtenOffRes.data.aggregate.closedObligationCount, 0);
   });
 
-  test('10. Record toBeForeclosed active loan (excluded from ongoing monthly sum until toggled)', async () => {
+  test('10. Record toBeForeclosed active loan (REMAINS included in current monthly sum; toggling flag does not drop liability)', async () => {
     const res = await call(owner, 'POST', obligA, {
       obligationType: 'two_wheeler_loan',
       lenderName: 'Synthetic Bike Finance',
@@ -389,23 +389,30 @@ describe('DP-CRM-002-B04: Financial Obligations & Existing Loan Profiling', () =
     });
     assert.equal(res.status, 201, JSON.stringify(res.data));
     toBeForeclosedId = res.data.data.id;
-    assert.equal(res.data.aggregate.knownActiveMonthlyObligationsMinor, 5_600_000);
+    // Active loan planned for foreclosure MUST remain included in current monthly liabilities
+    assert.equal(res.data.aggregate.knownActiveMonthlyObligationsMinor, 6_000_000);
+    assert.equal(res.data.aggregate.plannedForeclosureCount, 1);
+    assert.equal(res.data.aggregate.plannedForeclosureKnownMonthlyMinor, 400_000);
 
-    // Toggle toBeForeclosed to false -> adds 400_000 cleanly
+    // Toggle toBeForeclosed to false -> current monthly liability MUST NOT change (remains 6_000_000)
     const toggled = await call(owner, 'PUT', `${obligA}/${toBeForeclosedId}`, {
       version: 1,
       toBeForeclosed: false,
     });
     assert.equal(toggled.status, 200);
     assert.equal(toggled.data.aggregate.knownActiveMonthlyObligationsMinor, 6_000_000);
+    assert.equal(toggled.data.aggregate.plannedForeclosureCount, 0);
+    assert.equal(toggled.data.aggregate.plannedForeclosureKnownMonthlyMinor, 0);
 
-    // Toggle back to true -> restores 5_600_000
+    // Toggle back to true -> current monthly liability STILL stays 6_000_000 (planned foreclosure metadata updates only)
     const restored = await call(owner, 'PUT', `${obligA}/${toBeForeclosedId}`, {
       version: 2,
       toBeForeclosed: true,
     });
     assert.equal(restored.status, 200);
-    assert.equal(restored.data.aggregate.knownActiveMonthlyObligationsMinor, 5_600_000);
+    assert.equal(restored.data.aggregate.knownActiveMonthlyObligationsMinor, 6_000_000);
+    assert.equal(restored.data.aggregate.plannedForeclosureCount, 1);
+    assert.equal(restored.data.aggregate.plannedForeclosureKnownMonthlyMinor, 400_000);
   });
 
   test('11. Real-world consistencyReviewRequired flag when outstandingPrincipalMinor > originalSanctionedAmountMinor', async () => {
@@ -426,7 +433,7 @@ describe('DP-CRM-002-B04: Financial Obligations & Existing Loan Profiling', () =
     const byCategory = await call(owner, 'GET', `${obligA}?obligationCategory=revolving_credit`);
     assert.equal(byCategory.status, 200);
     assert.equal(byCategory.data.items.length, 2);
-    assert.equal(byCategory.data.aggregate.knownActiveMonthlyObligationsMinor, 5_600_000);
+    assert.equal(byCategory.data.aggregate.knownActiveMonthlyObligationsMinor, 6_000_000);
 
     const byRel = await call(owner, 'GET', `${obligA}?borrowerRelationship=guarantor`);
     assert.equal(byRel.status, 200);
@@ -446,7 +453,7 @@ describe('DP-CRM-002-B04: Financial Obligations & Existing Loan Profiling', () =
       customerAttributableMonthlyMinor: 1_500_000,
     });
     assert.equal(upd1.status, 200);
-    assert.equal(upd1.data.aggregate.knownActiveMonthlyObligationsMinor, 7_100_000);
+    assert.equal(upd1.data.aggregate.knownActiveMonthlyObligationsMinor, 7_500_000);
     assert.equal(upd1.data.aggregate.unknownRepaymentCount, 1);
     assert.equal(upd1.data.aggregate.completenessStatus, 'incomplete');
 
@@ -457,7 +464,7 @@ describe('DP-CRM-002-B04: Financial Obligations & Existing Loan Profiling', () =
       monthlyEmiMinor: 300_000,
     });
     assert.equal(upd2.status, 200);
-    assert.equal(upd2.data.aggregate.knownActiveMonthlyObligationsMinor, 7_400_000);
+    assert.equal(upd2.data.aggregate.knownActiveMonthlyObligationsMinor, 7_800_000);
     assert.equal(upd2.data.aggregate.unknownRepaymentCount, 0);
     // Settled + written_off still active -> completeness is requires_review
     assert.equal(upd2.data.aggregate.completenessStatus, 'requires_review');
@@ -472,7 +479,7 @@ describe('DP-CRM-002-B04: Financial Obligations & Existing Loan Profiling', () =
     assert.equal(deact.data.data.active, false);
     assert.equal(deact.data.data.lifecycleStatus, 'active');
     assert.equal(deact.data.data.version, 2);
-    assert.equal(deact.data.aggregate.knownActiveMonthlyObligationsMinor, 7_400_000 - 149_975);
+    assert.equal(deact.data.aggregate.knownActiveMonthlyObligationsMinor, 7_800_000 - 149_975);
     assert.equal(deact.data.verificationStatus, 'unverified');
 
     // Double deactivate rejected (409)
@@ -502,7 +509,7 @@ describe('DP-CRM-002-B04: Financial Obligations & Existing Loan Profiling', () =
     assert.equal(react.status, 200, JSON.stringify(react.data));
     assert.equal(react.data.data.active, true);
     assert.equal(react.data.data.version, 3);
-    assert.equal(react.data.aggregate.knownActiveMonthlyObligationsMinor, 7_400_000);
+    assert.equal(react.data.aggregate.knownActiveMonthlyObligationsMinor, 7_800_000);
     assert.equal(react.data.verificationStatus, 'unverified');
 
     // Double reactivate rejected (409)
@@ -551,7 +558,7 @@ describe('DP-CRM-002-B04: Financial Obligations & Existing Loan Profiling', () =
     assert.equal(foreclosed.data.data.originalSanctionedAmountMinor, 65_000_000); // preserved!
     assert.equal(foreclosed.data.data.version, 2);
     assert.equal(foreclosed.data.aggregate.closedObligationCount, 1);
-    assert.equal(foreclosed.data.aggregate.knownActiveMonthlyObligationsMinor, 7_400_000 - 1_825_033);
+    assert.equal(foreclosed.data.aggregate.knownActiveMonthlyObligationsMinor, 7_800_000 - 1_825_033);
     assert.equal(foreclosed.data.verificationStatus, 'unverified');
 
     // Re-closing already foreclosed obligation rejected (409)
@@ -571,7 +578,7 @@ describe('DP-CRM-002-B04: Financial Obligations & Existing Loan Profiling', () =
     assert.equal(closedBnpl.data.aggregate.closedObligationCount, 2);
     assert.equal(
       closedBnpl.data.aggregate.knownActiveMonthlyObligationsMinor,
-      7_400_000 - 1_825_033 - 149_975
+      7_800_000 - 1_825_033 - 149_975
     );
   });
 
@@ -1155,6 +1162,217 @@ describe('DP-CRM-002-B04: Financial Obligations & Existing Loan Profiling', () =
         false,
         `Audit log metadata must not leak raw obligation figure or text "${sensitive}"`
       );
+    }
+  });
+
+  // =========================================================================
+  // GROUP 5: DP-CRM-002-B04-H01 FINANCIAL ACCURACY & COMPATIBILITY HOTFIX
+  // =========================================================================
+  test('29. Active planned-foreclosure loan with unknown repayment keeps aggregate incomplete (never masks missing EMI)', async () => {
+    const before = await call(owner, 'GET', obligB);
+    assert.equal(before.status, 200);
+    const beforeTotal = before.data.aggregate.knownActiveMonthlyObligationsMinor as number;
+    const beforeUnknown = before.data.aggregate.unknownRepaymentCount as number;
+    const beforePlannedCount = before.data.aggregate.plannedForeclosureCount as number;
+
+    const unknownPlanned = await call(owner, 'POST', obligB, {
+      obligationType: 'gold_loan',
+      lenderName: 'Synthetic Gold Finance',
+      repaymentKnown: false,
+      monthlyEmiMinor: null,
+      toBeForeclosed: true,
+    });
+    assert.equal(unknownPlanned.status, 201, JSON.stringify(unknownPlanned.data));
+    assert.equal(unknownPlanned.data.aggregate.knownActiveMonthlyObligationsMinor, beforeTotal);
+    assert.equal(unknownPlanned.data.aggregate.unknownRepaymentCount, beforeUnknown + 1);
+    assert.equal(unknownPlanned.data.aggregate.plannedForeclosureCount, beforePlannedCount + 1);
+    assert.equal(unknownPlanned.data.aggregate.completenessStatus, 'incomplete');
+  });
+
+  test('30. Confirmed foreclosure on a planned-foreclosure loan excludes its monthly repayment and clears plannedForeclosure metadata', async () => {
+    const before = await call(owner, 'GET', obligA);
+    assert.equal(before.status, 200);
+    const beforeTotal = before.data.aggregate.knownActiveMonthlyObligationsMinor as number;
+    const beforePlannedCount = before.data.aggregate.plannedForeclosureCount as number;
+    const beforePlannedMinor = before.data.aggregate.plannedForeclosureKnownMonthlyMinor as number;
+    assert.ok(beforePlannedCount >= 1);
+    assert.ok(beforePlannedMinor >= 400_000);
+
+    // Close toBeForeclosedId (version 3, monthlyEmiMinor: 400_000) as confirmed foreclosed
+    const closed = await call(owner, 'POST', `${obligA}/${toBeForeclosedId}/close`, {
+      version: 3,
+      closureStatus: 'foreclosed',
+      closureDate: '2026-12-13',
+      notes: 'Confirmed foreclosure receipt verified',
+    });
+    assert.equal(closed.status, 200, JSON.stringify(closed.data));
+    assert.equal(closed.data.data.lifecycleStatus, 'foreclosed');
+    assert.equal(closed.data.data.toBeForeclosed, false);
+    assert.equal(closed.data.data.monthlyEmiMinor, 400_000); // historical EMI preserved
+    assert.equal(closed.data.aggregate.knownActiveMonthlyObligationsMinor, beforeTotal - 400_000);
+    assert.equal(closed.data.aggregate.plannedForeclosureCount, beforePlannedCount - 1);
+    assert.equal(
+      closed.data.aggregate.plannedForeclosureKnownMonthlyMinor,
+      beforePlannedMinor - 400_000
+    );
+  });
+
+  test('31. Joint/co-borrower planned-foreclosure loan includes ONLY declared customerAttributableMonthlyMinor and remains incomplete when unattributed', async () => {
+    const before = await call(owner, 'GET', obligB);
+    assert.equal(before.status, 200);
+    const beforeTotal = before.data.aggregate.knownActiveMonthlyObligationsMinor as number;
+    const beforePlannedMinor = before.data.aggregate.plannedForeclosureKnownMonthlyMinor as number;
+
+    // Joint planned-foreclosure WITH explicit attributable share -> includes attributable share only (not full EMI)
+    const attributed = await call(owner, 'POST', obligB, {
+      obligationType: 'home_loan',
+      lenderName: 'Synthetic Joint Planned Bank',
+      borrowerRelationship: 'joint_borrower',
+      repaymentKnown: true,
+      monthlyEmiMinor: 3_000_000,
+      customerAttributableMonthlyMinor: 1_250_000,
+      toBeForeclosed: true,
+    });
+    assert.equal(attributed.status, 201, JSON.stringify(attributed.data));
+    assert.equal(attributed.data.aggregate.knownActiveMonthlyObligationsMinor, beforeTotal + 1_250_000);
+    assert.equal(
+      attributed.data.aggregate.plannedForeclosureKnownMonthlyMinor,
+      beforePlannedMinor + 1_250_000
+    );
+
+    // Co-borrower planned-foreclosure WITHOUT attributable share -> does NOT add full EMI, increments unknownRepaymentCount
+    const unattributed = await call(owner, 'POST', obligB, {
+      obligationType: 'car_loan',
+      lenderName: 'Synthetic Joint Unattributed Planned Bank',
+      borrowerRelationship: 'co_borrower',
+      repaymentKnown: true,
+      monthlyEmiMinor: 900_000,
+      customerAttributableMonthlyMinor: null,
+      toBeForeclosed: true,
+    });
+    assert.equal(unattributed.status, 201, JSON.stringify(unattributed.data));
+    assert.equal(
+      unattributed.data.aggregate.knownActiveMonthlyObligationsMinor,
+      beforeTotal + 1_250_000
+    );
+    assert.equal(unattributed.data.aggregate.completenessStatus, 'incomplete');
+  });
+
+  test('32. Guarantor remains strictly contingent even if toBeForeclosed is set; settled/written_off reject toBeForeclosed and contradictory isSettled', async () => {
+    const before = await call(owner, 'GET', obligB);
+    assert.equal(before.status, 200);
+    const beforeTotal = before.data.aggregate.knownActiveMonthlyObligationsMinor as number;
+    const beforeContingent = before.data.aggregate.contingentLiabilityCount as number;
+    const beforePlannedCount = before.data.aggregate.plannedForeclosureCount as number;
+
+    const guarantorPlanned = await call(owner, 'POST', obligB, {
+      obligationType: 'business_loan',
+      lenderName: 'Synthetic Guarantor Planned Bank',
+      borrowerRelationship: 'guarantor',
+      monthlyEmiMinor: 2_500_000,
+      toBeForeclosed: true,
+    });
+    assert.equal(guarantorPlanned.status, 201, JSON.stringify(guarantorPlanned.data));
+    assert.equal(guarantorPlanned.data.aggregate.knownActiveMonthlyObligationsMinor, beforeTotal);
+    assert.equal(guarantorPlanned.data.aggregate.contingentLiabilityCount, beforeContingent + 1);
+    assert.equal(guarantorPlanned.data.aggregate.plannedForeclosureCount, beforePlannedCount);
+
+    // Settled or written_off with toBeForeclosed=true MUST be rejected (400)
+    assert.equal(
+      (
+        await call(owner, 'POST', obligB, {
+          obligationType: 'personal_loan',
+          monthlyEmiMinor: 100_000,
+          lifecycleStatus: 'settled',
+          isSettled: true,
+          toBeForeclosed: true,
+        })
+      ).status,
+      400
+    );
+    assert.equal(
+      (
+        await call(owner, 'POST', obligB, {
+          obligationType: 'personal_loan',
+          monthlyEmiMinor: 100_000,
+          lifecycleStatus: 'written_off',
+          toBeForeclosed: true,
+        })
+      ).status,
+      400
+    );
+
+    // Contradictory isSettled=true with lifecycleStatus='active' MUST be rejected (400)
+    assert.equal(
+      (
+        await call(owner, 'POST', obligB, {
+          obligationType: 'personal_loan',
+          monthlyEmiMinor: 100_000,
+          lifecycleStatus: 'active',
+          isSettled: true,
+        })
+      ).status,
+      400
+    );
+  });
+
+  test('33. Persisted obligations recompute to exact server aggregate and profileVersion stays in sync without leaking totals on basic profile', async () => {
+    const [profileRes, obligationsRes] = await Promise.all([
+      call(owner, 'GET', `/api/leads/${leadB.leadId}/financial-profile`),
+      call(owner, 'GET', `${obligB}?includeInactive=true`),
+    ]);
+    assert.equal(profileRes.status, 200);
+    assert.equal(obligationsRes.status, 200);
+    // Basic profile keeps version synchronized and never leaks raw monetary totals
+    assert.equal(profileRes.data.version, obligationsRes.data.profileVersion);
+    assert.equal('monthlyExistingObligationsMinor' in profileRes.data, false);
+    // Independent exact recomputation over persisted server items matches server aggregate bit-for-bit
+    const recomputed = computeObligationAggregate(
+      obligationsRes.data.items.map((item: Record<string, unknown>) => ({
+        ...item,
+        tenantId: 'tenant-apex',
+      })),
+      obligationsRes.data.currency
+    );
+    assert.deepEqual(obligationsRes.data.aggregate, recomputed);
+  });
+
+  test('34. Historical obligation types (home_loan, auto_loan, car_loan, credit_card, personal_loan, other) map deterministically and support retrieve & update', async () => {
+    const historicalCases: Array<{
+      obligationType: string;
+      expectedCategory: string;
+      expectedSecured: boolean | null;
+    }> = [
+      { obligationType: 'home_loan', expectedCategory: 'secured_loan', expectedSecured: true },
+      { obligationType: 'auto_loan', expectedCategory: 'secured_loan', expectedSecured: true },
+      { obligationType: 'car_loan', expectedCategory: 'secured_loan', expectedSecured: true },
+      { obligationType: 'credit_card', expectedCategory: 'revolving_credit', expectedSecured: false },
+      { obligationType: 'personal_loan', expectedCategory: 'unsecured_loan', expectedSecured: false },
+      { obligationType: 'other', expectedCategory: 'other_declared', expectedSecured: null },
+    ];
+
+    for (const tc of historicalCases) {
+      const created = await call(owner, 'POST', obligB, {
+        obligationType: tc.obligationType,
+        lenderName: `Synthetic Historical ${tc.obligationType}`,
+        monthlyEmiMinor: 100_000,
+      });
+      assert.equal(created.status, 201, `${tc.obligationType}: ${JSON.stringify(created.data)}`);
+      assert.equal(created.data.data.obligationCategory, tc.expectedCategory);
+      assert.equal(created.data.data.isSecured, tc.expectedSecured);
+
+      // Retrieve and update without resending obligationType/obligationCategory
+      const fetched = await call(owner, 'GET', `${obligB}/${created.data.data.id}`);
+      assert.equal(fetched.status, 200);
+      assert.equal(fetched.data.data.obligationCategory, tc.expectedCategory);
+
+      const updated = await call(owner, 'PUT', `${obligB}/${created.data.data.id}`, {
+        version: 1,
+        notes: `Updated historical ${tc.obligationType}`,
+      });
+      assert.equal(updated.status, 200, `${tc.obligationType} update: ${JSON.stringify(updated.data)}`);
+      assert.equal(updated.data.data.obligationCategory, tc.expectedCategory);
+      assert.equal(updated.data.data.version, 2);
     }
   });
 });

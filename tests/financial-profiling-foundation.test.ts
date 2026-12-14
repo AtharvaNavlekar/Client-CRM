@@ -476,7 +476,7 @@ describe('DP-CRM-002-B01: Referential Integrity, Constraints, and Exact Minor-Un
     assert.equal(primaryIncome.netMonthlyIncomeMinor, 21_450_025);
     assert.equal(secondaryIncome.netMonthlyIncomeMinor, 3_500_050);
 
-    // Active ongoing EMI + one obligation marked toBeForeclosed (excluded from active ongoing total)
+    // Active ongoing EMI + one active obligation marked toBeForeclosed (MUST REMAIN included until actually closed/foreclosed)
     await financialProfilingRepository.insertObligation({
       id: `cfo_1_${randomUUID().slice(0, 8)}`,
       tenantId: 'tenant-apex',
@@ -501,7 +501,7 @@ describe('DP-CRM-002-B01: Referential Integrity, Constraints, and Exact Minor-Un
       obligationType: 'auto_loan',
       lenderName: 'Synthetic Auto Finance',
       currency: 'INR',
-      monthlyEmiMinor: 1_950_000, // ₹19,500.00 (to be foreclosed)
+      monthlyEmiMinor: 1_950_000, // ₹19,500.00 (active, planned to be foreclosed)
       outstandingPrincipalMinor: 12_000_000,
       remainingTenureMonths: 7,
       toBeForeclosed: true,
@@ -517,7 +517,9 @@ describe('DP-CRM-002-B01: Referential Integrity, Constraints, and Exact Minor-Un
       apexOwner.id
     );
     assert.equal(totals.monthlyNetIncomeMinor, 21_450_025 + 3_500_050);
-    assert.equal(totals.monthlyExistingObligationsMinor, 4_825_033);
+    assert.equal(totals.monthlyExistingObligationsMinor, 4_825_033 + 1_950_000);
+    assert.equal(totals.obligationAggregate.plannedForeclosureCount, 1);
+    assert.equal(totals.obligationAggregate.plannedForeclosureKnownMonthlyMinor, 1_950_000);
 
     // Create enquiry bound to valid (product, policy_revision) with large exact paise amount
     const enquiryId = `cle_ok_${randomUUID().slice(0, 8)}`;
@@ -1300,5 +1302,232 @@ describe('DP-CRM-002-B04: Obligation Database Constraints & Transaction Rollback
     assert.equal(afterProfile?.monthlyExistingObligationsMinor, beforeTotal);
   });
 });
+
+describe('DP-CRM-002-B04-H01: Category Consistency Constraint, Idempotent Reconciliation, Revision Immutability & Cross-Tenant Isolation', () => {
+  test('enforces cfo_category_type_consistency_check, reconciles understated working profiles idempotently without altering immutable revisions, and enforces tenant isolation', async () => {
+    const now = new Date().toISOString();
+    const leadId = `lead_h01_${randomUUID().slice(0, 8)}`;
+    const profileId = `cfp_h01_${randomUUID().slice(0, 8)}`;
+
+    await db.insert(schema.leads).values({
+      id: leadId,
+      tenantId: 'tenant-apex',
+      name: 'Synthetic H01 Reconciliation Lead',
+      phone: '+919820011223',
+      source: 'Inbound',
+      stage: 'New',
+      assignedRepId: apexOwner.id,
+      createdDate: now,
+    });
+
+    await financialProfilingRepository.insertProfile({
+      id: profileId,
+      tenantId: 'tenant-apex',
+      leadId,
+      customerCategory: 'salaried',
+      residenceType: 'owned_family',
+      creditScoreBand: '750_plus',
+      informationSource: 'customer_reported',
+      verificationStatus: 'customer_confirmed',
+      currency: 'INR',
+      monthlyNetIncomeMinor: 15_000_000,
+      // Simulate a pre-H01 persisted understatement where active toBeForeclosed loan (1_200_000) was omitted
+      monthlyExistingObligationsMinor: 2_500_000,
+      profileStatus: 'draft',
+      currentRevisionNumber: 1,
+      version: 3,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: apexOwner.id,
+      updatedBy: apexOwner.id,
+    });
+
+    // 1. DB CHECK constraint rejects category/type mismatch and secured_loan with isSecured=false
+    await assert.rejects(
+      db.insert(schema.customerFinancialObligations).values({
+        id: `cfo_bad_cat_${randomUUID().slice(0, 8)}`,
+        tenantId: 'tenant-apex',
+        financialProfileId: profileId,
+        obligationCategory: 'other_declared',
+        obligationType: 'home_loan',
+        currency: 'INR',
+        repaymentKnown: true,
+        monthlyEmiMinor: 2_500_000,
+        active: true,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'Expected cfo_category_type_consistency_check to reject other_declared on home_loan'
+    );
+
+    await assert.rejects(
+      db.insert(schema.customerFinancialObligations).values({
+        id: `cfo_bad_sec_${randomUUID().slice(0, 8)}`,
+        tenantId: 'tenant-apex',
+        financialProfileId: profileId,
+        obligationCategory: 'secured_loan',
+        obligationType: 'car_loan',
+        isSecured: false,
+        currency: 'INR',
+        repaymentKnown: true,
+        monthlyEmiMinor: 1_000_000,
+        active: true,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'Expected cfo_category_type_consistency_check to reject is_secured=false on secured_loan'
+    );
+
+    // 2. Insert active home loan + active planned-foreclosure auto loan (omitting category verifies safe deterministic default)
+    const homeLoan = await financialProfilingRepository.insertObligation({
+      id: `cfo_h01_home_${randomUUID().slice(0, 8)}`,
+      tenantId: 'tenant-apex',
+      financialProfileId: profileId,
+      obligationType: 'home_loan',
+      lenderName: 'Synthetic Home Lender',
+      currency: 'INR',
+      repaymentKnown: true,
+      monthlyEmiMinor: 2_500_000,
+      toBeForeclosed: false,
+      active: true,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    assert.equal(homeLoan.obligationCategory, 'secured_loan');
+    assert.equal(homeLoan.isSecured, true);
+
+    const plannedAuto = await financialProfilingRepository.insertObligation({
+      id: `cfo_h01_auto_${randomUUID().slice(0, 8)}`,
+      tenantId: 'tenant-apex',
+      financialProfileId: profileId,
+      obligationType: 'auto_loan',
+      lenderName: 'Synthetic Auto Lender',
+      currency: 'INR',
+      repaymentKnown: true,
+      monthlyEmiMinor: 1_200_000,
+      toBeForeclosed: true,
+      active: true,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    assert.equal(plannedAuto.obligationCategory, 'secured_loan');
+    assert.equal(plannedAuto.isSecured, true);
+
+    // Capture an immutable historical revision BEFORE reconciliation (records historical 2_500_000)
+    const revBefore = await financialProfilingRepository.captureImmutableRevision(
+      'tenant-apex',
+      profileId,
+      'Pre-reconciliation historical snapshot',
+      apexOwner.id
+    );
+    assert.equal(revBefore.monthlyExistingObligationsMinor, 2_500_000);
+
+    // 3. Dry-run detects understatement and verification invalidation without mutating DB
+    const dryRunRes = await withTenantTransaction('tenant-apex', apexOwner.id, (tx) =>
+      financialProfilingRepository.reconcileProfileObligationAggregate(
+        'tenant-apex',
+        profileId,
+        apexOwner.id,
+        tx,
+        { dryRun: true }
+      )
+    );
+    assert.ok(dryRunRes);
+    assert.equal(dryRunRes.changed, true);
+    assert.equal(dryRunRes.dryRun, true);
+    assert.equal(dryRunRes.previousMonthlyExistingObligationsMinor, 2_500_000);
+    assert.equal(dryRunRes.nextMonthlyExistingObligationsMinor, 3_700_000);
+    assert.equal(dryRunRes.verificationInvalidated, true);
+
+    const afterDryRun = await financialProfilingRepository.findProfileById('tenant-apex', profileId);
+    assert.equal(afterDryRun?.monthlyExistingObligationsMinor, 2_500_000);
+    assert.equal(afterDryRun?.verificationStatus, 'customer_confirmed');
+    assert.equal(afterDryRun?.version, 3);
+
+    // 4. Cross-tenant reconciliation attempt (tenant-zenith targeting tenant-apex profile) MUST return null and mutate nothing
+    const crossTenantAttempt = await withTenantTransaction('tenant-zenith', zenithOwner.id, (tx) =>
+      financialProfilingRepository.reconcileProfileObligationAggregate(
+        'tenant-zenith',
+        profileId,
+        zenithOwner.id,
+        tx,
+        { dryRun: false }
+      )
+    );
+    assert.equal(crossTenantAttempt, null);
+
+    // 5. Apply reconciliation inside tenant-apex RLS transaction -> updates working profile, bumps version, invalidates confirmation
+    const appliedRes = await withTenantTransaction('tenant-apex', apexOwner.id, (tx) =>
+      financialProfilingRepository.reconcileProfileObligationAggregate(
+        'tenant-apex',
+        profileId,
+        apexOwner.id,
+        tx,
+        { dryRun: false }
+      )
+    );
+    assert.ok(appliedRes);
+    assert.equal(appliedRes.changed, true);
+    assert.equal(appliedRes.previousMonthlyExistingObligationsMinor, 2_500_000);
+    assert.equal(appliedRes.nextMonthlyExistingObligationsMinor, 3_700_000);
+    assert.equal(appliedRes.previousProfileVersion, 3);
+    assert.equal(appliedRes.nextProfileVersion, 4);
+    assert.equal(appliedRes.verificationInvalidated, true);
+    assert.equal(appliedRes.nextVerificationStatus, 'unverified');
+    assert.equal(appliedRes.aggregate?.plannedForeclosureCount, 1);
+    assert.equal(appliedRes.aggregate?.plannedForeclosureKnownMonthlyMinor, 1_200_000);
+
+    const afterApply = await financialProfilingRepository.findProfileById('tenant-apex', profileId);
+    assert.equal(afterApply?.monthlyExistingObligationsMinor, 3_700_000);
+    assert.equal(afterApply?.verificationStatus, 'unverified');
+    assert.equal(afterApply?.version, 4);
+
+    // 6. Immutable revision captured prior to reconciliation MUST remain completely untouched
+    const revAfter = await financialProfilingRepository.findRevisionByNumber(
+      'tenant-apex',
+      profileId,
+      revBefore.revisionNumber
+    );
+    assert.ok(revAfter);
+    assert.equal(revAfter.monthlyExistingObligationsMinor, 2_500_000);
+    assert.equal(revAfter.snapshot.profile.monthlyExistingObligationsMinor, 2_500_000);
+
+    // 7. Re-running reconciliation is 100% idempotent (no-op, zero version bump, zero confirmation invalidation)
+    const repeatRes = await withTenantTransaction('tenant-apex', apexOwner.id, (tx) =>
+      financialProfilingRepository.reconcileProfileObligationAggregate(
+        'tenant-apex',
+        profileId,
+        apexOwner.id,
+        tx,
+        { dryRun: false }
+      )
+    );
+    assert.ok(repeatRes);
+    assert.equal(repeatRes.changed, false);
+    assert.equal(repeatRes.previousProfileVersion, 4);
+    assert.equal(repeatRes.nextProfileVersion, 4);
+    assert.equal(repeatRes.verificationInvalidated, false);
+
+    // 8. Tenant-wide reconciliation helper scans safely inside RLS and reports unchanged on already-reconciled profiles
+    const tenantSummary = await withTenantTransaction('tenant-apex', apexOwner.id, (tx) =>
+      financialProfilingRepository.reconcileTenantObligationAggregates(
+        'tenant-apex',
+        apexOwner.id,
+        tx,
+        { dryRun: false }
+      )
+    );
+    assert.equal(tenantSummary.tenantId, 'tenant-apex');
+    assert.ok(tenantSummary.scannedCount >= 1);
+    const matched = tenantSummary.results.find((r) => r.financialProfileId === profileId);
+    assert.ok(matched);
+    assert.equal(matched.changed, false);
+  });
+});
+
 
 

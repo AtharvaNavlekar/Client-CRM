@@ -287,6 +287,11 @@ export interface CustomerFinancialObligationView
 
 export interface CustomerObligationAggregateSummary {
   currency: string;
+  /**
+   * Exact minor-unit sum of current known monthly repayments for active direct/attributable
+   * obligations. Active loans marked `toBeForeclosed: true` REMAIN INCLUDED until actually
+   * closed or foreclosed; planned foreclosure metadata is strictly informational.
+   */
   knownActiveMonthlyObligationsMinor: number;
   activeObligationCount: number;
   totalObligationCount: number;
@@ -295,7 +300,54 @@ export interface CustomerObligationAggregateSummary {
   contingentLiabilityCount: number;
   closedObligationCount: number;
   unresolvedSpecialStatusCount: number;
+  /**
+   * Informational count of active non-closed, non-settled, non-written-off, non-guarantor
+   * obligations currently flagged as planned for future foreclosure (`toBeForeclosed === true`).
+   */
+  plannedForeclosureCount: number;
+  /**
+   * Informational minor-unit sum of known direct/attributable monthly repayments on active
+   * obligations flagged `toBeForeclosed === true`. Already included in
+   * `knownActiveMonthlyObligationsMinor` and NEVER subtracted from current liabilities.
+   */
+  plannedForeclosureKnownMonthlyMinor: number;
   completenessStatus: ObligationAggregateCompletenessStatus;
+}
+
+export type ObligationReconciliationReviewReason =
+  | 'incomplete_obligations'
+  | 'unresolved_special_status'
+  | 'consistency_review_required'
+  | 'currency_mismatch';
+
+export interface ObligationReconciliationProfileResult {
+  financialProfileId: string;
+  leadId: string;
+  profileStatus: CustomerFinancialProfileStatus;
+  currency: string;
+  changed: boolean;
+  dryRun: boolean;
+  previousMonthlyExistingObligationsMinor: number;
+  nextMonthlyExistingObligationsMinor: number;
+  previousProfileVersion: number;
+  nextProfileVersion: number;
+  previousVerificationStatus: FinancialVerificationStatus;
+  nextVerificationStatus: FinancialVerificationStatus;
+  verificationInvalidated: boolean;
+  manualReviewRequired: boolean;
+  reviewReasons: ObligationReconciliationReviewReason[];
+  aggregate: CustomerObligationAggregateSummary | null;
+}
+
+export interface ObligationReconciliationSummary {
+  tenantId: string;
+  dryRun: boolean;
+  scannedCount: number;
+  reconciledCount: number;
+  unchangedCount: number;
+  verificationInvalidatedCount: number;
+  manualReviewCount: number;
+  results: ObligationReconciliationProfileResult[];
 }
 
 export interface CustomerFinancialObligationListResponse {

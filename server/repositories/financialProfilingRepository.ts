@@ -4,6 +4,7 @@ import { db } from '../db/client';
 import * as schema from '../db/schema';
 import { AppError } from '../middleware/errorHandler';
 import { MAX_LOAN_AMOUNT_MINOR } from '../security/loanProductValidation';
+import { OBLIGATION_TYPE_TO_CATEGORY } from '../security/financialProfilingValidation';
 import type {
   CustomerCreditScoreBand,
   CustomerEmploymentType,
@@ -29,6 +30,9 @@ import type {
   ObligationInterestRateType,
   ObligationLifecycleStatus,
   ObligationOverdueStatus,
+  ObligationReconciliationProfileResult,
+  ObligationReconciliationReviewReason,
+  ObligationReconciliationSummary,
   VehicleCondition,
   VehicleRelationshipType,
 } from '../../src/types';
@@ -75,8 +79,11 @@ export function sumExactMinorUnits(values: readonly number[], field: string): nu
 
 /**
  * Pure server-side exact aggregation of financial obligations.
- * - Excludes inactive records, confirmed closed/foreclosed loans, toBeForeclosed loans,
+ * - Excludes inactive records, confirmed closed/foreclosed loans,
  *   guarantor contingent liabilities, settled/written_off special statuses, and unknown repayments.
+ * - Active loans marked `toBeForeclosed: true` REMAIN INCLUDED in current monthly liabilities
+ *   until actually closed or foreclosed; planned foreclosure metadata is tracked separately for
+ *   informational purposes only and is NEVER subtracted from `knownActiveMonthlyObligationsMinor`.
  * - Never invents minimum payments or treats outstanding balance/credit limit as monthly EMI.
  * - For co-borrower / joint / other responsible roles, sums ONLY declared customerAttributableMonthlyMinor;
  *   if undeclared, flags as unknown repayment (aggregate marked incomplete) rather than guessing 100% or 0.
@@ -87,11 +94,13 @@ export function computeObligationAggregate(
 ): CustomerObligationAggregateSummary {
   const activeRows = obligations.filter((o) => o.active);
   const directMonthlyValues: number[] = [];
+  const plannedForeclosureMonthlyValues: number[] = [];
   let knownRepaymentCount = 0;
   let unknownRepaymentCount = 0;
   let contingentLiabilityCount = 0;
   let closedObligationCount = 0;
   let unresolvedSpecialStatusCount = 0;
+  let plannedForeclosureCount = 0;
 
   for (const o of activeRows) {
     if (o.currency !== currency) {
@@ -119,12 +128,15 @@ export function computeObligationAggregate(
 
     if (o.lifecycleStatus === 'unknown') {
       unknownRepaymentCount += 1;
+      if (o.toBeForeclosed) {
+        plannedForeclosureCount += 1;
+      }
       continue;
     }
 
-    // Active direct or shared obligation
+    // Active direct or shared obligation — planned foreclosure remains a current active liability
     if (o.toBeForeclosed) {
-      continue;
+      plannedForeclosureCount += 1;
     }
 
     if (o.borrowerRelationship === 'primary_borrower') {
@@ -132,6 +144,9 @@ export function computeObligationAggregate(
         const directMinor = o.customerAttributableMonthlyMinor ?? o.monthlyEmiMinor;
         directMonthlyValues.push(directMinor);
         knownRepaymentCount += 1;
+        if (o.toBeForeclosed) {
+          plannedForeclosureMonthlyValues.push(directMinor);
+        }
       } else {
         unknownRepaymentCount += 1;
       }
@@ -142,6 +157,9 @@ export function computeObligationAggregate(
     if (o.repaymentKnown && o.customerAttributableMonthlyMinor !== null) {
       directMonthlyValues.push(o.customerAttributableMonthlyMinor);
       knownRepaymentCount += 1;
+      if (o.toBeForeclosed) {
+        plannedForeclosureMonthlyValues.push(o.customerAttributableMonthlyMinor);
+      }
     } else {
       unknownRepaymentCount += 1;
     }
@@ -150,6 +168,10 @@ export function computeObligationAggregate(
   const knownActiveMonthlyObligationsMinor = sumExactMinorUnits(
     directMonthlyValues,
     'monthlyExistingObligationsMinor'
+  );
+  const plannedForeclosureKnownMonthlyMinor = sumExactMinorUnits(
+    plannedForeclosureMonthlyValues,
+    'plannedForeclosureKnownMonthlyMinor'
   );
 
   const completenessStatus =
@@ -169,6 +191,8 @@ export function computeObligationAggregate(
     contingentLiabilityCount,
     closedObligationCount,
     unresolvedSpecialStatusCount,
+    plannedForeclosureCount,
+    plannedForeclosureKnownMonthlyMinor,
     completenessStatus,
   };
 }
@@ -757,9 +781,24 @@ export const financialProfilingRepository = {
     values: typeof schema.customerFinancialObligations.$inferInsert,
     executor: any = db
   ): Promise<CustomerFinancialObligation> {
+    const derivedCategory =
+      OBLIGATION_TYPE_TO_CATEGORY[values.obligationType as FinancialObligationType];
+    const resolvedCategory = values.obligationCategory ?? derivedCategory ?? 'other_declared';
+    const resolvedIsSecured =
+      values.isSecured !== undefined
+        ? values.isSecured
+        : resolvedCategory === 'secured_loan'
+          ? true
+          : resolvedCategory === 'unsecured_loan'
+            ? false
+            : null;
     const [row] = await executor
       .insert(schema.customerFinancialObligations)
-      .values(values)
+      .values({
+        ...values,
+        obligationCategory: resolvedCategory,
+        isSecured: resolvedIsSecured,
+      })
       .returning();
     return toObligation(row);
   },
@@ -981,6 +1020,194 @@ export const financialProfilingRepository = {
       verificationInvalidated,
       activeIncomeCount: incomes.length,
       obligationAggregate,
+    };
+  },
+
+  /**
+   * Idempotently reconciles a single current working profile's persisted
+   * `monthly_existing_obligations_minor` against corrected active obligation aggregation.
+   * - Runs strictly within the caller's tenant-scoped executor (never bypasses RLS).
+   * - Never mutates immutable `customer_financial_profile_revisions` snapshots.
+   * - No-ops without version bump or verification invalidation when the persisted total is already exact.
+   * - Invalidates `customer_confirmed` verification status and increments `version` only on material change.
+   */
+  async reconcileProfileObligationAggregate(
+    tenantId: string,
+    financialProfileId: string,
+    actorUserId: string,
+    executor: any = db,
+    options: { dryRun?: boolean } = {}
+  ): Promise<ObligationReconciliationProfileResult | null> {
+    const dryRun = Boolean(options.dryRun);
+    const profile = await this.findProfileById(
+      tenantId,
+      financialProfileId,
+      { forUpdate: !dryRun },
+      executor
+    );
+    if (!profile) {
+      return null;
+    }
+
+    const allObligations = await this.listObligationsByProfileId(
+      tenantId,
+      financialProfileId,
+      { activeOnly: false },
+      executor
+    );
+
+    const reviewReasons: ObligationReconciliationReviewReason[] = [];
+    const hasConsistencyReview = allObligations.some(
+      (o) =>
+        o.active &&
+        o.outstandingPrincipalMinor !== null &&
+        o.originalSanctionedAmountMinor !== null &&
+        o.outstandingPrincipalMinor > o.originalSanctionedAmountMinor
+    );
+    if (hasConsistencyReview) {
+      reviewReasons.push('consistency_review_required');
+    }
+
+    let obligationAggregate: CustomerObligationAggregateSummary | null = null;
+    try {
+      obligationAggregate = computeObligationAggregate(allObligations, profile.currency);
+    } catch (err) {
+      if (err instanceof AppError && err.category === 'VALIDATION_ERROR') {
+        reviewReasons.push('currency_mismatch');
+        return {
+          financialProfileId: profile.id,
+          leadId: profile.leadId,
+          profileStatus: profile.profileStatus,
+          currency: profile.currency,
+          changed: false,
+          dryRun,
+          previousMonthlyExistingObligationsMinor: profile.monthlyExistingObligationsMinor,
+          nextMonthlyExistingObligationsMinor: profile.monthlyExistingObligationsMinor,
+          previousProfileVersion: profile.version,
+          nextProfileVersion: profile.version,
+          previousVerificationStatus: profile.verificationStatus,
+          nextVerificationStatus: profile.verificationStatus,
+          verificationInvalidated: false,
+          manualReviewRequired: true,
+          reviewReasons,
+          aggregate: null,
+        };
+      }
+      throw err;
+    }
+
+    if (obligationAggregate.unknownRepaymentCount > 0) {
+      reviewReasons.push('incomplete_obligations');
+    }
+    if (obligationAggregate.unresolvedSpecialStatusCount > 0) {
+      reviewReasons.push('unresolved_special_status');
+    }
+
+    const nextTotalMinor = obligationAggregate.knownActiveMonthlyObligationsMinor;
+    const changed = profile.monthlyExistingObligationsMinor !== nextTotalMinor;
+    const verificationInvalidated =
+      changed && profile.verificationStatus === 'customer_confirmed';
+    const nextVerificationStatus = verificationInvalidated
+      ? 'unverified'
+      : profile.verificationStatus;
+    const nextVersion = changed ? profile.version + 1 : profile.version;
+
+    if (changed && !dryRun) {
+      await executor
+        .update(schema.customerFinancialProfiles)
+        .set({
+          monthlyExistingObligationsMinor: nextTotalMinor,
+          verificationStatus: nextVerificationStatus,
+          version: nextVersion,
+          updatedAt: new Date().toISOString(),
+          updatedBy: actorUserId,
+        })
+        .where(
+          and(
+            eq(schema.customerFinancialProfiles.tenantId, tenantId),
+            eq(schema.customerFinancialProfiles.id, financialProfileId),
+            eq(schema.customerFinancialProfiles.version, profile.version)
+          )
+        );
+    }
+
+    return {
+      financialProfileId: profile.id,
+      leadId: profile.leadId,
+      profileStatus: profile.profileStatus,
+      currency: profile.currency,
+      changed,
+      dryRun,
+      previousMonthlyExistingObligationsMinor: profile.monthlyExistingObligationsMinor,
+      nextMonthlyExistingObligationsMinor: nextTotalMinor,
+      previousProfileVersion: profile.version,
+      nextProfileVersion: dryRun ? profile.version : nextVersion,
+      previousVerificationStatus: profile.verificationStatus,
+      nextVerificationStatus: dryRun ? profile.verificationStatus : nextVerificationStatus,
+      verificationInvalidated,
+      manualReviewRequired: reviewReasons.length > 0,
+      reviewReasons,
+      aggregate: obligationAggregate,
+    };
+  },
+
+  /**
+   * Idempotently reconciles current working financial profiles for a single tenant.
+   * Must be executed inside an active tenant-scoped RLS transaction.
+   */
+  async reconcileTenantObligationAggregates(
+    tenantId: string,
+    actorUserId: string,
+    executor: any = db,
+    options: { dryRun?: boolean; limit?: number } = {}
+  ): Promise<ObligationReconciliationSummary> {
+    const dryRun = Boolean(options.dryRun);
+    const limit = Math.min(Math.max(1, options.limit ?? 1000), 5000);
+    const profileRows = await executor
+      .select({ id: schema.customerFinancialProfiles.id })
+      .from(schema.customerFinancialProfiles)
+      .where(eq(schema.customerFinancialProfiles.tenantId, tenantId))
+      .orderBy(asc(schema.customerFinancialProfiles.createdAt), asc(schema.customerFinancialProfiles.id))
+      .limit(limit);
+
+    const results: ObligationReconciliationProfileResult[] = [];
+    let reconciledCount = 0;
+    let unchangedCount = 0;
+    let verificationInvalidatedCount = 0;
+    let manualReviewCount = 0;
+
+    for (const row of profileRows) {
+      const result = await this.reconcileProfileObligationAggregate(
+        tenantId,
+        row.id,
+        actorUserId,
+        executor,
+        { dryRun }
+      );
+      if (!result) continue;
+      results.push(result);
+      if (result.changed) {
+        reconciledCount += 1;
+      } else {
+        unchangedCount += 1;
+      }
+      if (result.verificationInvalidated) {
+        verificationInvalidatedCount += 1;
+      }
+      if (result.manualReviewRequired) {
+        manualReviewCount += 1;
+      }
+    }
+
+    return {
+      tenantId,
+      dryRun,
+      scannedCount: results.length,
+      reconciledCount,
+      unchangedCount,
+      verificationInvalidatedCount,
+      manualReviewCount,
+      results,
     };
   },
 

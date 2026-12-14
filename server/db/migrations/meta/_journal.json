@@ -92,6 +92,13 @@
       "when": 1797269187909,
       "tag": "0012_financial_obligations_profiling",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797270705983,
+      "tag": "0013_obligation_category_compatibility",
+      "breakpoints": true
     }
   ]
 }

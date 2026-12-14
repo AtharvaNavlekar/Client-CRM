@@ -1123,6 +1123,7 @@ export const financialProfilingHandlers = {
         totalObligationCount: totals.obligationAggregate.totalObligationCount,
         knownRepaymentCount: totals.obligationAggregate.knownRepaymentCount,
         unknownRepaymentCount: totals.obligationAggregate.unknownRepaymentCount,
+        plannedForeclosureCount: totals.obligationAggregate.plannedForeclosureCount,
         completenessStatus: totals.obligationAggregate.completenessStatus,
         profileVersion: totals.profileVersion,
       }
@@ -1171,16 +1172,26 @@ export const financialProfilingHandlers = {
     }
 
     const nextType = v.obligationType ?? existing.obligationType;
+    const canonicalCategoryForNextType = OBLIGATION_TYPE_TO_CATEGORY[nextType];
+    const reconcilingLegacyCategory =
+      v.obligationCategory === undefined &&
+      v.obligationType === undefined &&
+      existing.obligationCategory === 'other_declared' &&
+      canonicalCategoryForNextType !== 'other_declared';
     const nextCategory =
       v.obligationCategory ??
-      (v.obligationType !== undefined
-        ? OBLIGATION_TYPE_TO_CATEGORY[v.obligationType]
+      (v.obligationType !== undefined || reconcilingLegacyCategory
+        ? canonicalCategoryForNextType
         : existing.obligationCategory);
 
     let nextIsSecured: boolean | null;
     if (v.isSecured !== undefined) {
       nextIsSecured = v.isSecured;
-    } else if (v.obligationType !== undefined || v.obligationCategory !== undefined) {
+    } else if (
+      v.obligationType !== undefined ||
+      v.obligationCategory !== undefined ||
+      reconcilingLegacyCategory
+    ) {
       nextIsSecured =
         nextCategory === 'secured_loan'
           ? true
@@ -1229,6 +1240,12 @@ export const financialProfilingHandlers = {
     if (v.isSettled === true && v.lifecycleStatus === undefined) {
       nextLifecycleStatus = 'settled';
     }
+    const nextToBeForeclosed =
+      v.toBeForeclosed !== undefined
+        ? v.toBeForeclosed
+        : nextLifecycleStatus === 'settled' || nextLifecycleStatus === 'written_off'
+          ? false
+          : existing.toBeForeclosed;
 
     const nextOverdueStatus = v.overdueStatus ?? existing.overdueStatus;
     const nextOverdueAmountMinor =
@@ -1279,7 +1296,7 @@ export const financialProfilingHandlers = {
       missedCount12m: v.missedCount12m !== undefined ? v.missedCount12m : existing.missedCount12m,
       isSettled: nextIsSettled,
       lifecycleStatus: nextLifecycleStatus,
-      toBeForeclosed: v.toBeForeclosed !== undefined ? v.toBeForeclosed : existing.toBeForeclosed,
+      toBeForeclosed: nextToBeForeclosed,
     };
 
     validateMergedObligationConsistency(merged);
@@ -1397,6 +1414,7 @@ export const financialProfilingHandlers = {
         totalObligationCount: totals.obligationAggregate.totalObligationCount,
         knownRepaymentCount: totals.obligationAggregate.knownRepaymentCount,
         unknownRepaymentCount: totals.obligationAggregate.unknownRepaymentCount,
+        plannedForeclosureCount: totals.obligationAggregate.plannedForeclosureCount,
         completenessStatus: totals.obligationAggregate.completenessStatus,
         profileVersion: totals.profileVersion,
       }
@@ -1482,6 +1500,7 @@ export const financialProfilingHandlers = {
         totalObligationCount: totals.obligationAggregate.totalObligationCount,
         knownRepaymentCount: totals.obligationAggregate.knownRepaymentCount,
         unknownRepaymentCount: totals.obligationAggregate.unknownRepaymentCount,
+        plannedForeclosureCount: totals.obligationAggregate.plannedForeclosureCount,
         completenessStatus: totals.obligationAggregate.completenessStatus,
         profileVersion: totals.profileVersion,
       }
@@ -1569,6 +1588,7 @@ export const financialProfilingHandlers = {
         totalObligationCount: totals.obligationAggregate.totalObligationCount,
         knownRepaymentCount: totals.obligationAggregate.knownRepaymentCount,
         unknownRepaymentCount: totals.obligationAggregate.unknownRepaymentCount,
+        plannedForeclosureCount: totals.obligationAggregate.plannedForeclosureCount,
         completenessStatus: totals.obligationAggregate.completenessStatus,
         profileVersion: totals.profileVersion,
       }
@@ -1687,6 +1707,7 @@ export const financialProfilingHandlers = {
         activeObligationCount: totals.obligationAggregate.activeObligationCount,
         totalObligationCount: totals.obligationAggregate.totalObligationCount,
         closedObligationCount: totals.obligationAggregate.closedObligationCount,
+        plannedForeclosureCount: totals.obligationAggregate.plannedForeclosureCount,
         completenessStatus: totals.obligationAggregate.completenessStatus,
         profileVersion: totals.profileVersion,
       }
