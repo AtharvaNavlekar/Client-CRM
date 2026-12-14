@@ -17,8 +17,7 @@ concurrency:
 
 jobs:
   financial-migration-candidate:
-    name: Generate and compare B01/B02 Drizzle metadata (draft only)
-    if: github.event_name == 'pull_request' && github.head_ref == 'feat/dp-crm-002-b02'
+    name: Verify committed Drizzle migration metadata
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -31,12 +30,6 @@ jobs:
           bun-version: "1.4.5"
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: node scripts/prepare-financial-migration.mjs
-      - name: Emit generated schema-only candidate for review
-        if: always()
-        run: |
-          if [ -d financial-migration-candidate ]; then
-            node --input-type=module -e 'import fs from "node:fs"; for(const name of fs.readdirSync("financial-migration-candidate")){const b=fs.readFileSync("financial-migration-candidate/"+name).toString("base64");for(let i=0;i<b.length;i+=6000)console.log("B02_GENERATED|"+name+"|"+(i/6000)+"|"+b.slice(i,i+6000))}'
-          fi
 
   core-regression:
     name: Core Regression (PostgreSQL, Redis-Unavailable Fail-Closed)
@@ -142,6 +135,9 @@ jobs:
 
       - name: Verify patched migration generation toolchain
         run: ./node_modules/.bin/drizzle-kit generate --dialect=postgresql --schema=./server/db/schema.ts --out="$RUNNER_TEMP/dp-schema-check"
+
+      - name: Verify real PostgreSQL upgrade from migration 0009 to 0010
+        run: ./node_modules/.bin/tsx tests/financial-provenance-upgrade.test.ts
 
       - name: Start API server and verify external PostgreSQL readiness
         run: |
