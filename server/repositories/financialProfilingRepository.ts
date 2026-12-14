@@ -82,6 +82,8 @@ function toFinancialProfile(
     bankingVintageMonths: row.bankingVintageMonths ?? null,
     primaryBankName: row.primaryBankName ?? null,
     creditScoreBand: row.creditScoreBand as CustomerCreditScoreBand,
+    informationSource: row.informationSource as CustomerFinancialProfile['informationSource'],
+    verificationStatus: row.verificationStatus as CustomerFinancialProfile['verificationStatus'],
     currency: row.currency,
     monthlyNetIncomeMinor: toExactMinorUnits(row.monthlyNetIncomeMinor, 'monthlyNetIncomeMinor'),
     monthlyExistingObligationsMinor: toExactMinorUnits(
@@ -315,9 +317,10 @@ export const financialProfilingRepository = {
   async listEnquiriesByProfileId(
     tenantId: string,
     financialProfileId: string,
-    executor: any = db
+    executor: any = db,
+    limit?: number
   ): Promise<CustomerLoanEnquiry[]> {
-    const rows = await executor
+    const query = executor
       .select()
       .from(schema.customerLoanEnquiries)
       .where(
@@ -326,7 +329,8 @@ export const financialProfilingRepository = {
           eq(schema.customerLoanEnquiries.financialProfileId, financialProfileId)
         )
       )
-      .orderBy(desc(schema.customerLoanEnquiries.createdAt));
+      .orderBy(desc(schema.customerLoanEnquiries.createdAt), desc(schema.customerLoanEnquiries.id));
+    const rows = limit === undefined ? await query : await query.limit(limit);
     return rows.map(toLoanEnquiry);
   },
 

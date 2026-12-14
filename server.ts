@@ -110,6 +110,7 @@ import { complianceService } from './server/services/complianceService';
 import { compliancePolicyRepository } from './server/repositories/compliancePolicyRepository';
 import { healthRouter } from './server/routes/health';
 import { loanProductHandlers } from './server/routes/loanProducts';
+import { financialProfilingHandlers } from './server/routes/financialProfiling';
 import { metricsRegistry } from './server/infrastructure/metrics';
 import {
   authenticateToken,
@@ -3244,6 +3245,16 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   targetApp.put('/api/loan-products/:id/eligibility', enforceImpersonationForRawData, tenantRoute(loanProductHandlers.updateEligibility));
   targetApp.put('/api/loan-products/:id/documents', enforceImpersonationForRawData, tenantRoute(loanProductHandlers.updateDocuments));
   targetApp.put('/api/loan-products/:id/workflow', enforceImpersonationForRawData, tenantRoute(loanProductHandlers.updateWorkflow));
+
+  // DP-CRM-002-B02: customer-anchored profile and enquiry operations.
+  // tenantRoute revalidates session and actor and serializes tenant mutations before JSON commit.
+  targetApp.get('/api/leads/:leadId/financial-profile', tenantRoute(financialProfilingHandlers.getProfile));
+  targetApp.post('/api/leads/:leadId/financial-profile', tenantRoute(financialProfilingHandlers.createProfile));
+  targetApp.put('/api/leads/:leadId/financial-profile', tenantRoute(financialProfilingHandlers.updateProfile));
+  targetApp.get('/api/leads/:leadId/loan-enquiries', tenantRoute(financialProfilingHandlers.listEnquiries));
+  targetApp.post('/api/leads/:leadId/loan-enquiries', tenantRoute(financialProfilingHandlers.createEnquiry));
+  targetApp.get('/api/leads/:leadId/loan-enquiries/:enquiryId', tenantRoute(financialProfilingHandlers.getEnquiry));
+  targetApp.put('/api/leads/:leadId/loan-enquiries/:enquiryId', tenantRoute(financialProfilingHandlers.updateEnquiry));
 
   // 404 handler for API routes
   targetApp.all('/api/*', (req, res, next) => {

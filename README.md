@@ -62,13 +62,13 @@ DialPulse Client CRM adheres to a formal, auditable 12-phase SDLC framework:
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/AtharvaNavlekar/CRM.git
-   cd CRM
+   git clone https://github.com/AtharvaNavlekar/Client-CRM.git
+   cd Client-CRM
    ```
 
 2. **Install dependencies:**
    ```bash
-   bun install
+   bun install --frozen-lockfile
    ```
 
 3. **Configure Environment Variables:**
@@ -81,6 +81,8 @@ DialPulse Client CRM adheres to a formal, auditable 12-phase SDLC framework:
    *   `APP_URL`: The URL where this applet is hosted (used for self-referential links).
    *   `JWT_SECRET`: Secret key for signing session JWT tokens.
    *   `JWT_EXPIRY`: Token lifespan (e.g., `24h`).
+   *   `DATABASE_URL`: PostgreSQL connection string; required for normal production and when external PostgreSQL is required.
+   *   `REDIS_URL`: Redis connection string for distributed rate limiting and background jobs.
 
 4. **Start the development server:**
    ```bash
@@ -105,17 +107,30 @@ The following scripts are defined in `package.json`:
 
 ## Project Structure
 
-*   `src/components/` - React frontend components (grouped by feature/domain)
-*   `src/context/` - Global React state management (e.g., ThemeContext)
-*   `src/lib/` - Shared frontend utilities
-*   `server/` - Node.js Express backend logic (`auth.ts`, `db.ts`, `compliance.ts`)
-*   `security-tests/` - Automated security and compliance verification scripts
-*   `tests/` - Application logic unit and integration tests
-*   `data/` - Contains the `db.json` file used for application state persistence (Note: this directory is git-ignored as it contains runtime data).
+| Path | What lives here |
+| --- | --- |
+| [`src/`](src/) | React frontend: components, app context, client-side services and utilities. |
+| [`server.ts`](server.ts) | Express application entry point. |
+| [`server/routes/`](server/routes/) | HTTP route modules. |
+| [`server/services/`](server/services/) | Backend business logic. |
+| [`server/repositories/`](server/repositories/) | Data access for backend features. |
+| [`server/middleware/`](server/middleware/) | Express request middleware. |
+| [`server/db/`](server/db/) | Database client, schema, migrations and development provisioning. |
+| [`server/db/migrations/`](server/db/migrations/) | Versioned database migrations. |
+| [`server/infrastructure/`](server/infrastructure/) | Shared infrastructure, including Redis and metrics. |
+| [`server/jobs/`](server/jobs/) | Background job and worker code. |
+| [`public/`](public/) | Static assets served by the frontend. |
+| [`tests/`](tests/) | Application regression and integration tests. |
+| [`security-tests/`](security-tests/) | Security and compliance test harness. |
+| [`scripts/`](scripts/) | Operational utilities, including backup and restore. |
+| [`docs/`](docs/) | Engineering documentation, setup policies and release guidance. |
+| [`.github/workflows/`](.github/workflows/) | GitHub Actions workflows. |
+
+`data/` is an ignored runtime directory, not a source directory. Embedded PostgreSQL normally defaults to `data/pgdata/`.
 
 ## Seed Data and Production Safety
 
-*   **Local State Only**: Runtime database files (`data/db.json`), backups, exports, and generated logs are local to your environment and must **never** be committed to Git.
+*   **Local State Only**: Embedded PostgreSQL data (`data/pgdata/`), backups, exports, and generated logs are local to your environment and must **never** be committed to Git.
 *   **Production Safety**: When `NODE_ENV=production`, the application boots in a secured, fail-closed state. No default users, demo leads, or test configurations are inserted into the database.
 *   **Bootstrap Admin**: To provision the first platform administrator in a production environment, run `npm run bootstrap-admin <email> <password> [name]`. Predictable passwords like `password123` are strictly forbidden.
 *   **Development Seeding & Preview Access**: Running the app locally (`npm run dev`) or in an isolated AI Studio preview automatically provisions synthetic test accounts via `server/db/provisionDev.ts` (never in production or staging). See [docs/DEVELOPMENT-ACCESS.md](docs/DEVELOPMENT-ACCESS.md) for synthetic account emails, secure `DIALPULSE_DEV_DEMO_PASSWORD` configuration, and preview session behavior.

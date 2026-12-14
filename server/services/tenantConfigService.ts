@@ -70,6 +70,7 @@ const ALLOWED_TENANT_ACTIONS = new Set<string>([
   'compliance:update',
   'compliance:manage',
   'ai:use',
+  'financial:edit',
 ]);
 
 const FORBIDDEN_TENANT_ACTIONS = new Set<string>([

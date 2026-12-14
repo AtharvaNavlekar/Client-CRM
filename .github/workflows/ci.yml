@@ -16,6 +16,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  financial-migration-candidate:
+    name: Verify committed Drizzle migration metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.14.0"
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: node scripts/prepare-financial-migration.mjs
+
   core-regression:
     name: Core Regression (PostgreSQL, Redis-Unavailable Fail-Closed)
     runs-on: ubuntu-latest
@@ -121,6 +136,9 @@ jobs:
       - name: Verify patched migration generation toolchain
         run: ./node_modules/.bin/drizzle-kit generate --dialect=postgresql --schema=./server/db/schema.ts --out="$RUNNER_TEMP/dp-schema-check"
 
+      - name: Verify real PostgreSQL upgrade from migration 0009 to 0010
+        run: ./node_modules/.bin/tsx tests/financial-provenance-upgrade.test.ts
+
       - name: Start API server and verify external PostgreSQL readiness
         run: |
           bun run dev > /tmp/ci-core-app.log 2>&1 &
@@ -161,6 +179,15 @@ jobs:
       - name: Pull pinned ZAP passive scanner (synthetic CI only)
         timeout-minutes: 4
         run: docker pull ghcr.io/zaproxy/zaproxy@sha256:291e3fde81b6f4d6ee840e1d01d92bbe28eb153a263183c34b2caa6981651e3d
+
+      - name: Run isolated financial profiling foundation (PGlite, not external PostgreSQL)
+        env:
+          NODE_ENV: test
+          REQUIRE_EXTERNAL_POSTGRES: "false"
+          USE_EMBEDDED_POSTGRES: "true"
+          DATABASE_URL: ""
+          TENANT_DATABASE_URL: ""
+        run: bun run test:financial:foundation
 
       - name: Run canonical regression, DP-CRM-001, Chromium and Redis-unavailable (R20) tests
         env:

@@ -61,6 +61,7 @@ const ALL_AVAILABLE_ACTIONS: { id: Action; label: string; short: string; descrip
   { id: 'DELETE', label: 'Delete customer records', short: 'Delete', description: 'Permanently remove lead records' },
   { id: 'MANAGE_USERS', label: 'Manage employee accounts', short: 'Users', description: 'Provision and manage employee accounts and team assignments' },
   { id: 'MANAGE_POLICY', label: 'Configure workspace policies', short: 'Policies', description: 'Configure role permissions, pipeline stages, and custom fields' },
+  { id: 'financial:edit', label: 'Delegate financial loan enquiry editing', short: 'Financial enquiries', description: 'Owner-only delegation for protected enquiry amounts and terms; Owner has scoped authority by default and callers cannot receive this access' },
   { id: 'MANAGE_COMPLIANCE_RULES', label: 'Manage outreach governance', short: 'Compliance', description: 'Configure calling frequency caps and quiet hours' },
 ];
 
@@ -1167,8 +1168,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onDataReset, onSetti
                             {ALL_AVAILABLE_ACTIONS.map((act) => {
                               const currentActions = rp.actions || (rp as any).permissions || [];
                               const isPermitted = currentActions.includes(act.id);
+                              const fixedFinancialGrant = act.id === 'financial:edit' && (currentUser?.role !== 'owner' || ['owner','telecaller'].includes(rp.role));
                               const blockedByCeiling =
-                                isOwnerRowLocked ||
+                                fixedFinancialGrant || isOwnerRowLocked ||
                                 (currentUser?.role !== 'owner' && !isPermitted && !actorHeldActions.has(act.id));
                               return (
                                 <button

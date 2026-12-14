@@ -502,6 +502,9 @@ export function enforceRoleDelegationOnPolicyUpdate(
 
     // CTO cannot grant any action that CTO does not currently hold (prevents privilege escalation)
     const existingActionSet = new Set<string>(existing?.actions || []);
+    if (existingActionSet.has('financial:edit') !== (proposed.actions || []).includes('financial:edit')) {
+      throw new AppError('FORBIDDEN_PRIVILEGE_ESCALATION', 403, 'Only the Owner can change financial enquiry delegation.');
+    }
     for (const act of proposed.actions || []) {
       const isNewlyAdded = !existingActionSet.has(act);
       if (isNewlyAdded && !actorActionSet.has(act)) {
