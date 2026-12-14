@@ -60,10 +60,21 @@ async function financialEdit(t: Target): Promise<boolean> {
 }
 // Confirmation is an authorized staff attestation, not identity/KYC verification.
 async function provenance(t: Target, source: unknown, status: unknown, fallbackSource: CustomerFinancialProfile['informationSource'] = 'not_recorded') {
-  if (source !== undefined && source !== 'not_recorded' && source !== 'customer_reported' && source !== 'staff_entered') return bad('Invalid informationSource');
-  if (status !== undefined && status !== 'unverified' && status !== 'customer_confirmed') return bad('Invalid verificationStatus');
-  const informationSource = source === undefined ? fallbackSource : source;
-  const verificationStatus = status === undefined ? 'unverified' : status;
+  let informationSource: CustomerFinancialProfile['informationSource'] = fallbackSource;
+  switch (source) {
+    case undefined: break;
+    case 'not_recorded': informationSource = 'not_recorded'; break;
+    case 'customer_reported': informationSource = 'customer_reported'; break;
+    case 'staff_entered': informationSource = 'staff_entered'; break;
+    default: return bad('Invalid informationSource');
+  }
+  let verificationStatus: CustomerFinancialProfile['verificationStatus'] = 'unverified';
+  switch (status) {
+    case undefined:
+    case 'unverified': break;
+    case 'customer_confirmed': verificationStatus = 'customer_confirmed'; break;
+    default: return bad('Invalid verificationStatus');
+  }
   if (verificationStatus === 'customer_confirmed') {
     if (!(await financialEdit(t))) return forbidden();
     if (informationSource === 'not_recorded') return bad('Record an information source before confirmation');
