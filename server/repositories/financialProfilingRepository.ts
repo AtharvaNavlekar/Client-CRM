@@ -1,12 +1,13 @@
 import crypto from 'crypto';
 import { and, asc, desc, eq, gt, ne, or, sql } from 'drizzle-orm';
-import { db } from '../db/client';
+import { db, isCurrentTenantTransaction } from '../db/client';
 import * as schema from '../db/schema';
 import { AppError } from '../middleware/errorHandler';
 import { MAX_LOAN_AMOUNT_MINOR } from '../security/loanProductValidation';
 import { OBLIGATION_TYPE_TO_CATEGORY } from '../security/financialProfilingValidation';
 import {
   assertVerifiedReconciliationAuthority,
+  verifyReconciliationAuthority,
   type VerifiedReconciliationAuthority,
 } from '../security/reconciliationAuthority';
 import { auditService } from '../services/auditService';
@@ -1161,14 +1162,16 @@ export const financialProfilingRepository = {
     executor: any = db,
     options: {
       dryRun?: boolean;
-      writeAudit?: boolean;
       auditLogger?: Pick<typeof auditService, 'logCritical'>;
     } = {}
   ): Promise<ObligationReconciliationProfileResult | null> {
     assertVerifiedReconciliationAuthority(authority, tenantId);
+    if (!isCurrentTenantTransaction(tenantId, authority.actorUserId, executor)) {
+      throw new AppError('AUTHORIZATION_ERROR', 403, 'Reconciliation requires an active tenant transaction');
+    }
+    authority = await verifyReconciliationAuthority(tenantId, authority.actorUserId, { requestId: authority.securityContext.requestId });
 
-    const dryRun = Boolean(options.dryRun);
-    const writeAudit = options.writeAudit !== false;
+    const dryRun = options.dryRun !== false;
     const auditLogger = options.auditLogger ?? auditService;
     const actorUserId = authority.actorUserId;
 
@@ -1365,7 +1368,7 @@ export const financialProfilingRepository = {
         return buildFailedResult('concurrent_modification', 'concurrent_modification');
       }
 
-      if (writeAudit) {
+      {
         await auditLogger.logCritical({
           eventType: AuditEvents.FINANCIAL_OBLIGATION_AGGREGATE_RECOMPUTED,
           outcome: AuditOutcomes.SUCCESS,
@@ -1446,13 +1449,16 @@ export const financialProfilingRepository = {
       cursor?: ObligationReconciliationCursorPayload | null;
       encodeCursor?: (payload: ObligationReconciliationCursorPayload) => string;
       includeResults?: boolean;
-      writeAudit?: boolean;
       auditLogger?: Pick<typeof auditService, 'logCritical'>;
     } = {}
   ): Promise<ObligationReconciliationSummary> {
     assertVerifiedReconciliationAuthority(authority, tenantId);
+    if (!isCurrentTenantTransaction(tenantId, authority.actorUserId, executor)) {
+      throw new AppError('AUTHORIZATION_ERROR', 403, 'Reconciliation requires an active tenant transaction');
+    }
+    authority = await verifyReconciliationAuthority(tenantId, authority.actorUserId, { requestId: authority.securityContext.requestId });
 
-    const dryRun = Boolean(options.dryRun);
+    const dryRun = options.dryRun !== false;
     const batchSize = options.batchSize ?? 100;
     const includeResults = options.includeResults !== false;
 
@@ -1484,7 +1490,6 @@ export const financialProfilingRepository = {
         executor,
         {
           dryRun,
-          writeAudit: options.writeAudit,
           auditLogger: options.auditLogger,
         }
       );
