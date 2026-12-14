@@ -15,12 +15,20 @@ import type {
   CustomerIncomeEmployment,
   CustomerLoanEnquiry,
   CustomerLoanEnquiryStatus,
+  CustomerObligationAggregateSummary,
   CustomerResidenceType,
   CustomerVehicleRelationship,
+  FinancialInformationSource,
+  FinancialObligationCategory,
   FinancialObligationType,
+  FinancialVerificationStatus,
   HydratedCustomerFinancialProfile,
   IncomeProofAvailability,
   LoanCustomerCategory,
+  ObligationBorrowerRelationship,
+  ObligationInterestRateType,
+  ObligationLifecycleStatus,
+  ObligationOverdueStatus,
   VehicleCondition,
   VehicleRelationshipType,
 } from '../../src/types';
@@ -63,6 +71,106 @@ export function sumExactMinorUnits(values: readonly number[], field: string): nu
     }
   }
   return Number(total);
+}
+
+/**
+ * Pure server-side exact aggregation of financial obligations.
+ * - Excludes inactive records, confirmed closed/foreclosed loans, toBeForeclosed loans,
+ *   guarantor contingent liabilities, settled/written_off special statuses, and unknown repayments.
+ * - Never invents minimum payments or treats outstanding balance/credit limit as monthly EMI.
+ * - For co-borrower / joint / other responsible roles, sums ONLY declared customerAttributableMonthlyMinor;
+ *   if undeclared, flags as unknown repayment (aggregate marked incomplete) rather than guessing 100% or 0.
+ */
+export function computeObligationAggregate(
+  obligations: readonly CustomerFinancialObligation[],
+  currency: string
+): CustomerObligationAggregateSummary {
+  const activeRows = obligations.filter((o) => o.active);
+  const directMonthlyValues: number[] = [];
+  let knownRepaymentCount = 0;
+  let unknownRepaymentCount = 0;
+  let contingentLiabilityCount = 0;
+  let closedObligationCount = 0;
+  let unresolvedSpecialStatusCount = 0;
+
+  for (const o of activeRows) {
+    if (o.currency !== currency) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        400,
+        'Cannot aggregate obligation records with mismatched currencies'
+      );
+    }
+
+    if (o.lifecycleStatus === 'closed' || o.lifecycleStatus === 'foreclosed') {
+      closedObligationCount += 1;
+      continue;
+    }
+
+    if (o.lifecycleStatus === 'settled' || o.lifecycleStatus === 'written_off') {
+      unresolvedSpecialStatusCount += 1;
+      continue;
+    }
+
+    if (o.borrowerRelationship === 'guarantor') {
+      contingentLiabilityCount += 1;
+      continue;
+    }
+
+    if (o.lifecycleStatus === 'unknown') {
+      unknownRepaymentCount += 1;
+      continue;
+    }
+
+    // Active direct or shared obligation
+    if (o.toBeForeclosed) {
+      continue;
+    }
+
+    if (o.borrowerRelationship === 'primary_borrower') {
+      if (o.repaymentKnown && o.monthlyEmiMinor !== null) {
+        const directMinor = o.customerAttributableMonthlyMinor ?? o.monthlyEmiMinor;
+        directMonthlyValues.push(directMinor);
+        knownRepaymentCount += 1;
+      } else {
+        unknownRepaymentCount += 1;
+      }
+      continue;
+    }
+
+    // co_borrower, joint_borrower, other_responsible: require explicit attributable share
+    if (o.repaymentKnown && o.customerAttributableMonthlyMinor !== null) {
+      directMonthlyValues.push(o.customerAttributableMonthlyMinor);
+      knownRepaymentCount += 1;
+    } else {
+      unknownRepaymentCount += 1;
+    }
+  }
+
+  const knownActiveMonthlyObligationsMinor = sumExactMinorUnits(
+    directMonthlyValues,
+    'monthlyExistingObligationsMinor'
+  );
+
+  const completenessStatus =
+    unknownRepaymentCount > 0
+      ? 'incomplete'
+      : unresolvedSpecialStatusCount > 0
+        ? 'requires_review'
+        : 'complete';
+
+  return {
+    currency,
+    knownActiveMonthlyObligationsMinor,
+    activeObligationCount: activeRows.length,
+    totalObligationCount: obligations.length,
+    knownRepaymentCount,
+    unknownRepaymentCount,
+    contingentLiabilityCount,
+    closedObligationCount,
+    unresolvedSpecialStatusCount,
+    completenessStatus,
+  };
 }
 
 function toFinancialProfile(
@@ -166,18 +274,66 @@ function toObligation(
     id: row.id,
     tenantId: row.tenantId,
     financialProfileId: row.financialProfileId,
+    obligationCategory: row.obligationCategory as FinancialObligationCategory,
     obligationType: row.obligationType as FinancialObligationType,
+    isSecured: row.isSecured ?? null,
     lenderName: row.lenderName ?? null,
+    borrowerRelationship: row.borrowerRelationship as ObligationBorrowerRelationship,
+    loanPurpose: row.loanPurpose ?? null,
+    informationSource: row.informationSource as FinancialInformationSource,
+    verificationStatus: row.verificationStatus as FinancialVerificationStatus,
     currency: row.currency,
-    monthlyEmiMinor: toExactMinorUnits(row.monthlyEmiMinor, 'monthlyEmiMinor'),
+    repaymentKnown: row.repaymentKnown,
+    monthlyEmiMinor: toNullableExactMinorUnits(row.monthlyEmiMinor, 'monthlyEmiMinor'),
+    customerAttributableMonthlyMinor: toNullableExactMinorUnits(
+      row.customerAttributableMonthlyMinor,
+      'customerAttributableMonthlyMinor'
+    ),
     outstandingPrincipalMinor: toNullableExactMinorUnits(
       row.outstandingPrincipalMinor,
       'outstandingPrincipalMinor'
     ),
+    originalSanctionedAmountMinor: toNullableExactMinorUnits(
+      row.originalSanctionedAmountMinor,
+      'originalSanctionedAmountMinor'
+    ),
+    originalDisbursedAmountMinor: toNullableExactMinorUnits(
+      row.originalDisbursedAmountMinor,
+      'originalDisbursedAmountMinor'
+    ),
+    creditLimitMinor: toNullableExactMinorUnits(row.creditLimitMinor, 'creditLimitMinor'),
+    minimumMonthlyRepaymentMinor: toNullableExactMinorUnits(
+      row.minimumMonthlyRepaymentMinor,
+      'minimumMonthlyRepaymentMinor'
+    ),
+    interestRateBps: row.interestRateBps ?? null,
+    interestRateType: (row.interestRateType as ObligationInterestRateType | null) ?? null,
+    originalTenureMonths: row.originalTenureMonths ?? null,
     remainingTenureMonths: row.remainingTenureMonths ?? null,
+    commencementDate: row.commencementDate ?? null,
+    expectedMaturityDate: row.expectedMaturityDate ?? null,
+    nextRepaymentDate: row.nextRepaymentDate ?? null,
+    emisPaidCount: row.emisPaidCount ?? null,
+    emisRemainingCount: row.emisRemainingCount ?? null,
+    overdueStatus: row.overdueStatus as ObligationOverdueStatus,
+    overdueAmountMinor: toNullableExactMinorUnits(row.overdueAmountMinor, 'overdueAmountMinor'),
+    bounceCount3m: row.bounceCount3m ?? null,
+    bounceCount6m: row.bounceCount6m ?? null,
+    bounceCount12m: row.bounceCount12m ?? null,
+    missedCount3m: row.missedCount3m ?? null,
+    missedCount6m: row.missedCount6m ?? null,
+    missedCount12m: row.missedCount12m ?? null,
+    lastMissedRepaymentDate: row.lastMissedRepaymentDate ?? null,
+    isRestructured: row.isRestructured,
+    isSettled: row.isSettled,
+    lifecycleStatus: row.lifecycleStatus as ObligationLifecycleStatus,
+    closureDate: row.closureDate ?? null,
     toBeForeclosed: row.toBeForeclosed,
     active: row.active,
+    version: row.version,
     notes: row.notes ?? null,
+    createdBy: row.createdBy ?? null,
+    updatedBy: row.updatedBy ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -550,7 +706,7 @@ export const financialProfilingRepository = {
   async listObligationsByProfileId(
     tenantId: string,
     financialProfileId: string,
-    options: { activeOnly?: boolean } = { activeOnly: true },
+    options: { activeOnly?: boolean; limit?: number } = { activeOnly: true },
     executor: any = db
   ): Promise<CustomerFinancialObligation[]> {
     const conditions = [
@@ -560,12 +716,41 @@ export const financialProfilingRepository = {
     if (options.activeOnly !== false) {
       conditions.push(eq(schema.customerFinancialObligations.active, true));
     }
-    const rows = await executor
+    const query = executor
       .select()
       .from(schema.customerFinancialObligations)
       .where(and(...conditions))
-      .orderBy(asc(schema.customerFinancialObligations.createdAt));
+      .orderBy(
+        desc(schema.customerFinancialObligations.active),
+        asc(schema.customerFinancialObligations.createdAt),
+        asc(schema.customerFinancialObligations.id)
+      );
+    const rows = options.limit ? await query.limit(options.limit) : await query;
     return rows.map(toObligation);
+  },
+
+  async findObligationById(
+    tenantId: string,
+    obligationId: string,
+    options: { financialProfileId?: string; forUpdate?: boolean } = {},
+    executor: any = db
+  ): Promise<CustomerFinancialObligation | null> {
+    const conditions = [
+      eq(schema.customerFinancialObligations.tenantId, tenantId),
+      eq(schema.customerFinancialObligations.id, obligationId),
+    ];
+    if (options.financialProfileId) {
+      conditions.push(
+        eq(schema.customerFinancialObligations.financialProfileId, options.financialProfileId)
+      );
+    }
+    const query = executor
+      .select()
+      .from(schema.customerFinancialObligations)
+      .where(and(...conditions))
+      .limit(1);
+    const rows = options.forUpdate ? await query.for('update') : await query;
+    return rows.length > 0 ? toObligation(rows[0]) : null;
   },
 
   async insertObligation(
@@ -594,6 +779,29 @@ export const financialProfilingRepository = {
           eq(schema.customerFinancialObligations.tenantId, tenantId),
           eq(schema.customerFinancialObligations.id, obligationId),
           eq(schema.customerFinancialObligations.financialProfileId, financialProfileId)
+        )
+      )
+      .returning();
+    return rows.length > 0 ? toObligation(rows[0]) : null;
+  },
+
+  async updateObligationWithVersionCheck(
+    tenantId: string,
+    obligationId: string,
+    financialProfileId: string,
+    expectedVersion: number,
+    patch: Partial<typeof schema.customerFinancialObligations.$inferInsert>,
+    executor: any = db
+  ): Promise<CustomerFinancialObligation | null> {
+    const rows = await executor
+      .update(schema.customerFinancialObligations)
+      .set(patch)
+      .where(
+        and(
+          eq(schema.customerFinancialObligations.tenantId, tenantId),
+          eq(schema.customerFinancialObligations.id, obligationId),
+          eq(schema.customerFinancialObligations.financialProfileId, financialProfileId),
+          eq(schema.customerFinancialObligations.version, expectedVersion)
         )
       )
       .returning();
@@ -691,6 +899,7 @@ export const financialProfilingRepository = {
     verificationStatus: CustomerFinancialProfile['verificationStatus'];
     verificationInvalidated: boolean;
     activeIncomeCount: number;
+    obligationAggregate: CustomerObligationAggregateSummary;
   }> {
     const profile = await this.findProfileById(
       tenantId,
@@ -702,14 +911,19 @@ export const financialProfilingRepository = {
       throw new AppError('NOT_FOUND', 404, 'Customer financial profile not found');
     }
 
-    const [incomes, obligations] = await Promise.all([
+    const [incomes, allObligations] = await Promise.all([
       this.listIncomeEmploymentByProfileId(
         tenantId,
         financialProfileId,
         { activeOnly: true },
         executor
       ),
-      this.listObligationsByProfileId(tenantId, financialProfileId, { activeOnly: true }, executor),
+      this.listObligationsByProfileId(
+        tenantId,
+        financialProfileId,
+        { activeOnly: false },
+        executor
+      ),
     ]);
 
     for (const income of incomes) {
@@ -732,10 +946,8 @@ export const financialProfilingRepository = {
       knownActiveNetIncomes,
       'monthlyNetIncomeMinor'
     );
-    const monthlyExistingObligationsMinor = sumExactMinorUnits(
-      obligations.filter((o) => !o.toBeForeclosed).map((o) => o.monthlyEmiMinor),
-      'monthlyExistingObligationsMinor'
-    );
+    const obligationAggregate = computeObligationAggregate(allObligations, profile.currency);
+    const monthlyExistingObligationsMinor = obligationAggregate.knownActiveMonthlyObligationsMinor;
 
     const verificationInvalidated =
       Boolean(options.invalidateVerification) && profile.verificationStatus === 'customer_confirmed';
@@ -768,6 +980,7 @@ export const financialProfilingRepository = {
       verificationStatus: nextVerificationStatus,
       verificationInvalidated,
       activeIncomeCount: incomes.length,
+      obligationAggregate,
     };
   },
 

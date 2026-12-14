@@ -6,16 +6,26 @@ import * as schema from '../db/schema';
 import { AppError } from '../middleware/errorHandler';
 import { can, getRolePermission } from '../policy';
 import { normalizeRoleName } from '../services/tenantConfigService';
-import { financialProfilingRepository as repo } from '../repositories/financialProfilingRepository';
+import {
+  computeObligationAggregate,
+  financialProfilingRepository as repo,
+} from '../repositories/financialProfilingRepository';
 import { loanProductRepository } from '../repositories/loanProductRepository';
 import { canViewCustomerFinancialProfile, canEditCustomerFinancialProfile } from '../security/financialProfilingAuth';
 import {
+  OBLIGATION_TYPE_TO_CATEGORY,
   validateCreateFinancialProfileInput,
   validateUpdateFinancialProfileInput,
   validateCreateLoanEnquiryInput,
   validateCreateIncomeEmploymentApiInput,
   validateUpdateIncomeEmploymentInput,
   validateIncomeLifecycleActionInput,
+  validateCreateFinancialObligationApiInput,
+  validateUpdateFinancialObligationInput,
+  validateObligationLifecycleActionInput,
+  validateCloseObligationInput,
+  validateListObligationsQuery,
+  validateMergedObligationConsistency,
 } from '../security/financialProfilingValidation';
 import { assertNoQueryParams, assertAllowedKeys } from '../security/requestValidation';
 import { auditService } from '../services/auditService';
@@ -26,6 +36,8 @@ import type {
   CustomerLoanEnquiry,
   CustomerIncomeEmployment,
   CustomerIncomeEmploymentView,
+  CustomerFinancialObligation,
+  CustomerFinancialObligationView,
 } from '../../src/types';
 
 const basicKeys = new Set(['customerCategory','residenceType','ageYears','city','state','informationSource','verificationStatus']);
@@ -50,10 +62,12 @@ function body(req: Request, keys: ReadonlySet<string>, update = false): Record<s
 async function target(
   req: Request,
   edit = false,
-  options: { allowIncludeInactive?: boolean } = {}
+  options: { allowIncludeInactive?: boolean; allowedQueryKeys?: readonly string[] } = {}
 ) {
   const query = req.query as Record<string, unknown>;
-  if (options.allowIncludeInactive) {
+  if (options.allowedQueryKeys) {
+    assertAllowedKeys(query, new Set(options.allowedQueryKeys), 'query');
+  } else if (options.allowIncludeInactive) {
     assertAllowedKeys(query, new Set(['includeInactive']), 'query');
   } else {
     assertNoQueryParams(query);
@@ -137,6 +151,64 @@ function projectIncome(i: CustomerIncomeEmployment): CustomerIncomeEmploymentVie
     updatedAt: i.updatedAt,
   };
 }
+function projectObligation(o: CustomerFinancialObligation): CustomerFinancialObligationView {
+  const consistencyReviewRequired =
+    o.outstandingPrincipalMinor !== null &&
+    o.originalSanctionedAmountMinor !== null &&
+    o.outstandingPrincipalMinor > o.originalSanctionedAmountMinor;
+  return {
+    id: o.id,
+    financialProfileId: o.financialProfileId,
+    obligationCategory: o.obligationCategory,
+    obligationType: o.obligationType,
+    isSecured: o.isSecured,
+    lenderName: o.lenderName,
+    borrowerRelationship: o.borrowerRelationship,
+    loanPurpose: o.loanPurpose,
+    informationSource: o.informationSource,
+    verificationStatus: o.verificationStatus,
+    currency: o.currency,
+    repaymentKnown: o.repaymentKnown,
+    monthlyEmiMinor: o.monthlyEmiMinor,
+    customerAttributableMonthlyMinor: o.customerAttributableMonthlyMinor,
+    outstandingPrincipalMinor: o.outstandingPrincipalMinor,
+    originalSanctionedAmountMinor: o.originalSanctionedAmountMinor,
+    originalDisbursedAmountMinor: o.originalDisbursedAmountMinor,
+    creditLimitMinor: o.creditLimitMinor,
+    minimumMonthlyRepaymentMinor: o.minimumMonthlyRepaymentMinor,
+    interestRateBps: o.interestRateBps,
+    interestRateType: o.interestRateType,
+    originalTenureMonths: o.originalTenureMonths,
+    remainingTenureMonths: o.remainingTenureMonths,
+    commencementDate: o.commencementDate,
+    expectedMaturityDate: o.expectedMaturityDate,
+    nextRepaymentDate: o.nextRepaymentDate,
+    emisPaidCount: o.emisPaidCount,
+    emisRemainingCount: o.emisRemainingCount,
+    overdueStatus: o.overdueStatus,
+    overdueAmountMinor: o.overdueAmountMinor,
+    bounceCount3m: o.bounceCount3m,
+    bounceCount6m: o.bounceCount6m,
+    bounceCount12m: o.bounceCount12m,
+    missedCount3m: o.missedCount3m,
+    missedCount6m: o.missedCount6m,
+    missedCount12m: o.missedCount12m,
+    lastMissedRepaymentDate: o.lastMissedRepaymentDate,
+    isRestructured: o.isRestructured,
+    isSettled: o.isSettled,
+    lifecycleStatus: o.lifecycleStatus,
+    closureDate: o.closureDate,
+    toBeForeclosed: o.toBeForeclosed,
+    active: o.active,
+    version: o.version,
+    notes: o.notes,
+    createdBy: o.createdBy,
+    updatedBy: o.updatedBy,
+    createdAt: o.createdAt,
+    updatedAt: o.updatedAt,
+    consistencyReviewRequired,
+  };
+}
 async function audit(
   ctx: SecurityContext,
   eventType: keyof typeof AuditEvents,
@@ -160,7 +232,10 @@ async function enquiry(t: Target, enquiryId: string) {
   if (!row || row.leadId !== t.leadId) return missing();
   return row;
 }
-async function requireIncomeAccess(req: Request, options: { allowIncludeInactive?: boolean } = {}) {
+async function requireIncomeAccess(
+  req: Request,
+  options: { allowIncludeInactive?: boolean; allowedQueryKeys?: readonly string[] } = {}
+) {
   const t = await target(req, true, options);
   if (!(await financialEdit(t))) return forbidden();
   return t;
@@ -173,6 +248,18 @@ async function lockedDraftProfile(t: Target) {
 }
 async function incomeForProfile(t: Target, financialProfileId: string, incomeId: string, forUpdate = false) {
   const row = await repo.findIncomeEmploymentById(t.tenantId, incomeId, {
+    financialProfileId,
+    forUpdate,
+  });
+  return row ?? missing();
+}
+async function obligationForProfile(
+  t: Target,
+  financialProfileId: string,
+  obligationId: string,
+  forUpdate = false
+) {
+  const row = await repo.findObligationById(t.tenantId, obligationId, {
     financialProfileId,
     forUpdate,
   });
@@ -835,6 +922,793 @@ export const financialProfilingHandlers = {
     return res.json({
       data: projectIncome(updated),
       aggregateActiveNetMonthlyIncomeMinor: totals.monthlyNetIncomeMinor,
+      profileVersion: totals.profileVersion,
+      verificationStatus: totals.verificationStatus,
+    });
+  },
+
+  // -------------------------------------------------------------------------
+  // DP-CRM-002-B04: Financial Obligations & Existing Loan Profiling
+  // -------------------------------------------------------------------------
+  async listObligations(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req, {
+      allowedQueryKeys: [
+        'includeInactive',
+        'lifecycleStatus',
+        'obligationCategory',
+        'borrowerRelationship',
+      ],
+    });
+    const filters = validateListObligationsQuery(req.query as Record<string, unknown>);
+    const p = await profile(t);
+    const allRows = await repo.listObligationsByProfileId(
+      t.tenantId,
+      p.id,
+      { activeOnly: false, limit: 101 }
+    );
+    if (allRows.length > 100) return conflict();
+
+    const aggregate = computeObligationAggregate(allRows, p.currency);
+    const items = allRows
+      .filter((row) => {
+        if (!filters.includeInactive && !row.active) return false;
+        if (filters.lifecycleStatus && row.lifecycleStatus !== filters.lifecycleStatus) return false;
+        if (filters.obligationCategory && row.obligationCategory !== filters.obligationCategory) {
+          return false;
+        }
+        if (
+          filters.borrowerRelationship &&
+          row.borrowerRelationship !== filters.borrowerRelationship
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map(projectObligation);
+
+    await audit(t.ctx, AuditEvents.FINANCIAL_OBLIGATION_VIEWED, 'CustomerFinancialProfile', p.id, {
+      financialProfileId: p.id,
+      includeInactive: filters.includeInactive,
+      activeObligationCount: aggregate.activeObligationCount,
+      totalObligationCount: aggregate.totalObligationCount,
+      completenessStatus: aggregate.completenessStatus,
+    });
+
+    return res.json({
+      financialProfileId: p.id,
+      currency: p.currency,
+      profileVersion: p.version,
+      verificationStatus: p.verificationStatus,
+      aggregate,
+      canEditFinancial: true,
+      items,
+    });
+  },
+
+  async getObligation(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req);
+    const p = await profile(t);
+    const row = await obligationForProfile(t, p.id, id(req.params.obligationId));
+    const allRows = await repo.listObligationsByProfileId(
+      t.tenantId,
+      p.id,
+      { activeOnly: false, limit: 101 }
+    );
+    if (allRows.length > 100) return conflict();
+    const aggregate = computeObligationAggregate(allRows, p.currency);
+
+    await audit(t.ctx, AuditEvents.FINANCIAL_OBLIGATION_VIEWED, 'CustomerFinancialObligation', row.id, {
+      financialProfileId: p.id,
+      obligationCategory: row.obligationCategory,
+      obligationType: row.obligationType,
+      lifecycleStatus: row.lifecycleStatus,
+      active: row.active,
+    });
+
+    return res.json({
+      data: projectObligation(row),
+      aggregate,
+      profileVersion: p.version,
+      verificationStatus: p.verificationStatus,
+    });
+  },
+
+  async createObligation(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req);
+    const p = await lockedDraftProfile(t);
+    const v = validateCreateFinancialObligationApiInput(req.body);
+
+    if (v.currency !== p.currency) {
+      return bad('Obligation currency must match customer financial profile currency');
+    }
+
+    const existingCount = await db
+      .select({ id: schema.customerFinancialObligations.id })
+      .from(schema.customerFinancialObligations)
+      .where(
+        and(
+          eq(schema.customerFinancialObligations.tenantId, t.tenantId),
+          eq(schema.customerFinancialObligations.financialProfileId, p.id)
+        )
+      )
+      .limit(100);
+    if (existingCount.length >= 100) return conflict();
+
+    const now = new Date().toISOString();
+    const created = await repo.insertObligation({
+      id: `cfo_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      tenantId: t.tenantId,
+      financialProfileId: p.id,
+      obligationCategory: v.obligationCategory,
+      obligationType: v.obligationType,
+      isSecured: v.isSecured,
+      lenderName: v.lenderName,
+      borrowerRelationship: v.borrowerRelationship,
+      loanPurpose: v.loanPurpose,
+      informationSource: v.informationSource,
+      verificationStatus: v.verificationStatus,
+      currency: v.currency,
+      repaymentKnown: v.repaymentKnown,
+      monthlyEmiMinor: v.monthlyEmiMinor,
+      customerAttributableMonthlyMinor: v.customerAttributableMonthlyMinor,
+      outstandingPrincipalMinor: v.outstandingPrincipalMinor,
+      originalSanctionedAmountMinor: v.originalSanctionedAmountMinor,
+      originalDisbursedAmountMinor: v.originalDisbursedAmountMinor,
+      creditLimitMinor: v.creditLimitMinor,
+      minimumMonthlyRepaymentMinor: v.minimumMonthlyRepaymentMinor,
+      interestRateBps: v.interestRateBps,
+      interestRateType: v.interestRateType,
+      originalTenureMonths: v.originalTenureMonths,
+      remainingTenureMonths: v.remainingTenureMonths,
+      commencementDate: v.commencementDate,
+      expectedMaturityDate: v.expectedMaturityDate,
+      nextRepaymentDate: v.nextRepaymentDate,
+      emisPaidCount: v.emisPaidCount,
+      emisRemainingCount: v.emisRemainingCount,
+      overdueStatus: v.overdueStatus,
+      overdueAmountMinor: v.overdueAmountMinor,
+      bounceCount3m: v.bounceCount3m,
+      bounceCount6m: v.bounceCount6m,
+      bounceCount12m: v.bounceCount12m,
+      missedCount3m: v.missedCount3m,
+      missedCount6m: v.missedCount6m,
+      missedCount12m: v.missedCount12m,
+      lastMissedRepaymentDate: v.lastMissedRepaymentDate,
+      isRestructured: v.isRestructured,
+      isSettled: v.isSettled,
+      lifecycleStatus: v.lifecycleStatus,
+      closureDate: v.closureDate,
+      toBeForeclosed: v.toBeForeclosed,
+      active: true,
+      version: 1,
+      notes: v.notes,
+      createdBy: t.ctx.actorUserId,
+      updatedBy: t.ctx.actorUserId,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const totals = await repo.recomputeAndPersistProfileTotals(
+      t.tenantId,
+      p.id,
+      t.ctx.actorUserId,
+      db,
+      { invalidateVerification: true, bumpVersion: true }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_OBLIGATION_CREATED,
+      'CustomerFinancialObligation',
+      created.id,
+      {
+        financialProfileId: p.id,
+        obligationCategory: created.obligationCategory,
+        obligationType: created.obligationType,
+        borrowerRelationship: created.borrowerRelationship,
+        lifecycleStatus: created.lifecycleStatus,
+        repaymentKnown: created.repaymentKnown,
+        active: created.active,
+      }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_OBLIGATION_AGGREGATE_RECOMPUTED,
+      'CustomerFinancialProfile',
+      p.id,
+      {
+        financialProfileId: p.id,
+        activeObligationCount: totals.obligationAggregate.activeObligationCount,
+        totalObligationCount: totals.obligationAggregate.totalObligationCount,
+        knownRepaymentCount: totals.obligationAggregate.knownRepaymentCount,
+        unknownRepaymentCount: totals.obligationAggregate.unknownRepaymentCount,
+        completenessStatus: totals.obligationAggregate.completenessStatus,
+        profileVersion: totals.profileVersion,
+      }
+    );
+
+    if (totals.verificationInvalidated) {
+      await audit(
+        t.ctx,
+        AuditEvents.FINANCIAL_VERIFICATION_INVALIDATED,
+        'CustomerFinancialProfile',
+        p.id,
+        {
+          financialProfileId: p.id,
+          previousVerificationStatus: p.verificationStatus,
+          nextVerificationStatus: totals.verificationStatus,
+        }
+      );
+    }
+
+    return res.status(201).json({
+      data: projectObligation(created),
+      aggregate: totals.obligationAggregate,
+      profileVersion: totals.profileVersion,
+      verificationStatus: totals.verificationStatus,
+    });
+  },
+
+  async updateObligation(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req);
+    const p = await lockedDraftProfile(t);
+    const v = validateUpdateFinancialObligationInput(req.body);
+    const existing = await obligationForProfile(t, p.id, id(req.params.obligationId), true);
+
+    if (existing.version !== v.version) return conflict();
+    if (existing.lifecycleStatus === 'closed' || existing.lifecycleStatus === 'foreclosed') {
+      throw new AppError(
+        'CONFLICT',
+        409,
+        'Closed or foreclosed obligation cannot be modified or reopened via update'
+      );
+    }
+
+    const nextCurrency = v.currency ?? existing.currency;
+    if (nextCurrency !== p.currency) {
+      return bad('Obligation currency must match customer financial profile currency');
+    }
+
+    const nextType = v.obligationType ?? existing.obligationType;
+    const nextCategory =
+      v.obligationCategory ??
+      (v.obligationType !== undefined
+        ? OBLIGATION_TYPE_TO_CATEGORY[v.obligationType]
+        : existing.obligationCategory);
+
+    let nextIsSecured: boolean | null;
+    if (v.isSecured !== undefined) {
+      nextIsSecured = v.isSecured;
+    } else if (v.obligationType !== undefined || v.obligationCategory !== undefined) {
+      nextIsSecured =
+        nextCategory === 'secured_loan'
+          ? true
+          : nextCategory === 'unsecured_loan'
+            ? false
+            : existing.isSecured;
+    } else {
+      nextIsSecured = existing.isSecured;
+    }
+
+    const nextInformationSource = v.informationSource ?? existing.informationSource;
+    // Editing an obligation invalidates prior obligation-level confirmation unless explicitly re-attested.
+    const nextVerificationStatus = v.verificationStatus ?? 'unverified';
+
+    const nextRepaymentKnown = v.repaymentKnown ?? existing.repaymentKnown;
+    let nextMonthlyEmiMinor: number | null;
+    let nextCustomerAttributableMonthlyMinor: number | null;
+    if (!nextRepaymentKnown) {
+      if (
+        (v.monthlyEmiMinor !== undefined && v.monthlyEmiMinor !== null) ||
+        (v.customerAttributableMonthlyMinor !== undefined &&
+          v.customerAttributableMonthlyMinor !== null)
+      ) {
+        return bad(
+          'monthlyEmiMinor and customerAttributableMonthlyMinor must be null or omitted when repaymentKnown is false'
+        );
+      }
+      nextMonthlyEmiMinor = null;
+      nextCustomerAttributableMonthlyMinor = null;
+    } else {
+      nextMonthlyEmiMinor =
+        v.monthlyEmiMinor !== undefined ? v.monthlyEmiMinor : existing.monthlyEmiMinor;
+      nextCustomerAttributableMonthlyMinor =
+        v.customerAttributableMonthlyMinor !== undefined
+          ? v.customerAttributableMonthlyMinor
+          : existing.customerAttributableMonthlyMinor;
+    }
+
+    let nextLifecycleStatus = v.lifecycleStatus ?? existing.lifecycleStatus;
+    const nextIsSettled =
+      v.isSettled !== undefined
+        ? v.isSettled
+        : v.lifecycleStatus !== undefined
+          ? v.lifecycleStatus === 'settled'
+          : existing.isSettled;
+    if (v.isSettled === true && v.lifecycleStatus === undefined) {
+      nextLifecycleStatus = 'settled';
+    }
+
+    const nextOverdueStatus = v.overdueStatus ?? existing.overdueStatus;
+    const nextOverdueAmountMinor =
+      v.overdueAmountMinor !== undefined
+        ? v.overdueAmountMinor
+        : v.overdueStatus === 'none' || v.overdueStatus === 'unknown'
+          ? null
+          : existing.overdueAmountMinor;
+
+    const merged = {
+      obligationCategory: nextCategory,
+      obligationType: nextType,
+      isSecured: nextIsSecured,
+      informationSource: nextInformationSource,
+      verificationStatus: nextVerificationStatus,
+      repaymentKnown: nextRepaymentKnown,
+      monthlyEmiMinor: nextMonthlyEmiMinor,
+      customerAttributableMonthlyMinor: nextCustomerAttributableMonthlyMinor,
+      originalTenureMonths:
+        v.originalTenureMonths !== undefined
+          ? v.originalTenureMonths
+          : existing.originalTenureMonths,
+      remainingTenureMonths:
+        v.remainingTenureMonths !== undefined
+          ? v.remainingTenureMonths
+          : existing.remainingTenureMonths,
+      emisPaidCount: v.emisPaidCount !== undefined ? v.emisPaidCount : existing.emisPaidCount,
+      emisRemainingCount:
+        v.emisRemainingCount !== undefined ? v.emisRemainingCount : existing.emisRemainingCount,
+      commencementDate:
+        v.commencementDate !== undefined ? v.commencementDate : existing.commencementDate,
+      expectedMaturityDate:
+        v.expectedMaturityDate !== undefined
+          ? v.expectedMaturityDate
+          : existing.expectedMaturityDate,
+      lastMissedRepaymentDate:
+        v.lastMissedRepaymentDate !== undefined
+          ? v.lastMissedRepaymentDate
+          : existing.lastMissedRepaymentDate,
+      closureDate: existing.closureDate,
+      overdueStatus: nextOverdueStatus,
+      overdueAmountMinor: nextOverdueAmountMinor,
+      bounceCount3m: v.bounceCount3m !== undefined ? v.bounceCount3m : existing.bounceCount3m,
+      bounceCount6m: v.bounceCount6m !== undefined ? v.bounceCount6m : existing.bounceCount6m,
+      bounceCount12m: v.bounceCount12m !== undefined ? v.bounceCount12m : existing.bounceCount12m,
+      missedCount3m: v.missedCount3m !== undefined ? v.missedCount3m : existing.missedCount3m,
+      missedCount6m: v.missedCount6m !== undefined ? v.missedCount6m : existing.missedCount6m,
+      missedCount12m: v.missedCount12m !== undefined ? v.missedCount12m : existing.missedCount12m,
+      isSettled: nextIsSettled,
+      lifecycleStatus: nextLifecycleStatus,
+      toBeForeclosed: v.toBeForeclosed !== undefined ? v.toBeForeclosed : existing.toBeForeclosed,
+    };
+
+    validateMergedObligationConsistency(merged);
+
+    const now = new Date().toISOString();
+    const patch: Partial<typeof schema.customerFinancialObligations.$inferInsert> = {
+      obligationCategory: merged.obligationCategory,
+      obligationType: merged.obligationType,
+      isSecured: merged.isSecured,
+      informationSource: merged.informationSource,
+      verificationStatus: merged.verificationStatus,
+      currency: nextCurrency,
+      repaymentKnown: merged.repaymentKnown,
+      monthlyEmiMinor: merged.monthlyEmiMinor,
+      customerAttributableMonthlyMinor: merged.customerAttributableMonthlyMinor,
+      originalTenureMonths: merged.originalTenureMonths,
+      remainingTenureMonths: merged.remainingTenureMonths,
+      emisPaidCount: merged.emisPaidCount,
+      emisRemainingCount: merged.emisRemainingCount,
+      commencementDate: merged.commencementDate,
+      expectedMaturityDate: merged.expectedMaturityDate,
+      lastMissedRepaymentDate: merged.lastMissedRepaymentDate,
+      overdueStatus: merged.overdueStatus,
+      overdueAmountMinor: merged.overdueAmountMinor,
+      bounceCount3m: merged.bounceCount3m,
+      bounceCount6m: merged.bounceCount6m,
+      bounceCount12m: merged.bounceCount12m,
+      missedCount3m: merged.missedCount3m,
+      missedCount6m: merged.missedCount6m,
+      missedCount12m: merged.missedCount12m,
+      isSettled: merged.isSettled,
+      lifecycleStatus: merged.lifecycleStatus,
+      toBeForeclosed: merged.toBeForeclosed,
+      version: existing.version + 1,
+      updatedBy: t.ctx.actorUserId,
+      updatedAt: now,
+    };
+    if (v.lenderName !== undefined) patch.lenderName = v.lenderName;
+    if (v.borrowerRelationship !== undefined) patch.borrowerRelationship = v.borrowerRelationship;
+    if (v.loanPurpose !== undefined) patch.loanPurpose = v.loanPurpose;
+    if (v.outstandingPrincipalMinor !== undefined) {
+      patch.outstandingPrincipalMinor = v.outstandingPrincipalMinor;
+    }
+    if (v.originalSanctionedAmountMinor !== undefined) {
+      patch.originalSanctionedAmountMinor = v.originalSanctionedAmountMinor;
+    }
+    if (v.originalDisbursedAmountMinor !== undefined) {
+      patch.originalDisbursedAmountMinor = v.originalDisbursedAmountMinor;
+    }
+    if (v.creditLimitMinor !== undefined) patch.creditLimitMinor = v.creditLimitMinor;
+    if (v.minimumMonthlyRepaymentMinor !== undefined) {
+      patch.minimumMonthlyRepaymentMinor = v.minimumMonthlyRepaymentMinor;
+    }
+    if (v.interestRateBps !== undefined) patch.interestRateBps = v.interestRateBps;
+    if (v.interestRateType !== undefined) patch.interestRateType = v.interestRateType;
+    if (v.nextRepaymentDate !== undefined) patch.nextRepaymentDate = v.nextRepaymentDate;
+    if (v.isRestructured !== undefined) patch.isRestructured = v.isRestructured;
+    if (v.notes !== undefined) patch.notes = v.notes;
+
+    const updated = await repo.updateObligationWithVersionCheck(
+      t.tenantId,
+      existing.id,
+      p.id,
+      existing.version,
+      patch
+    );
+    if (!updated) return conflict();
+
+    const totals = await repo.recomputeAndPersistProfileTotals(
+      t.tenantId,
+      p.id,
+      t.ctx.actorUserId,
+      db,
+      { invalidateVerification: true, bumpVersion: true }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_OBLIGATION_UPDATED,
+      'CustomerFinancialObligation',
+      updated.id,
+      {
+        financialProfileId: p.id,
+        obligationCategory: updated.obligationCategory,
+        obligationType: updated.obligationType,
+        borrowerRelationship: updated.borrowerRelationship,
+        lifecycleStatus: updated.lifecycleStatus,
+        repaymentKnown: updated.repaymentKnown,
+        active: updated.active,
+      }
+    );
+
+    if (existing.lifecycleStatus !== updated.lifecycleStatus) {
+      await audit(
+        t.ctx,
+        AuditEvents.FINANCIAL_OBLIGATION_LIFECYCLE_CHANGED,
+        'CustomerFinancialObligation',
+        updated.id,
+        {
+          financialProfileId: p.id,
+          previousLifecycleStatus: existing.lifecycleStatus,
+          nextLifecycleStatus: updated.lifecycleStatus,
+        }
+      );
+    }
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_OBLIGATION_AGGREGATE_RECOMPUTED,
+      'CustomerFinancialProfile',
+      p.id,
+      {
+        financialProfileId: p.id,
+        activeObligationCount: totals.obligationAggregate.activeObligationCount,
+        totalObligationCount: totals.obligationAggregate.totalObligationCount,
+        knownRepaymentCount: totals.obligationAggregate.knownRepaymentCount,
+        unknownRepaymentCount: totals.obligationAggregate.unknownRepaymentCount,
+        completenessStatus: totals.obligationAggregate.completenessStatus,
+        profileVersion: totals.profileVersion,
+      }
+    );
+
+    if (totals.verificationInvalidated) {
+      await audit(
+        t.ctx,
+        AuditEvents.FINANCIAL_VERIFICATION_INVALIDATED,
+        'CustomerFinancialProfile',
+        p.id,
+        {
+          financialProfileId: p.id,
+          previousVerificationStatus: p.verificationStatus,
+          nextVerificationStatus: totals.verificationStatus,
+        }
+      );
+    }
+
+    return res.json({
+      data: projectObligation(updated),
+      aggregate: totals.obligationAggregate,
+      profileVersion: totals.profileVersion,
+      verificationStatus: totals.verificationStatus,
+    });
+  },
+
+  async deactivateObligation(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req);
+    const p = await lockedDraftProfile(t);
+    const { version } = validateObligationLifecycleActionInput(req.body);
+    const existing = await obligationForProfile(t, p.id, id(req.params.obligationId), true);
+
+    if (existing.version !== version) return conflict();
+    if (!existing.active) {
+      throw new AppError('CONFLICT', 409, 'Obligation record is already inactive');
+    }
+
+    const now = new Date().toISOString();
+    // Deactivating preserves lifecycleStatus; it does NOT mark the loan closed.
+    const updated = await repo.updateObligationWithVersionCheck(
+      t.tenantId,
+      existing.id,
+      p.id,
+      existing.version,
+      {
+        active: false,
+        version: existing.version + 1,
+        updatedBy: t.ctx.actorUserId,
+        updatedAt: now,
+      }
+    );
+    if (!updated) return conflict();
+
+    const totals = await repo.recomputeAndPersistProfileTotals(
+      t.tenantId,
+      p.id,
+      t.ctx.actorUserId,
+      db,
+      { invalidateVerification: true, bumpVersion: true }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_OBLIGATION_DEACTIVATED,
+      'CustomerFinancialObligation',
+      updated.id,
+      {
+        financialProfileId: p.id,
+        lifecycleStatus: updated.lifecycleStatus,
+        active: false,
+      }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_OBLIGATION_AGGREGATE_RECOMPUTED,
+      'CustomerFinancialProfile',
+      p.id,
+      {
+        financialProfileId: p.id,
+        activeObligationCount: totals.obligationAggregate.activeObligationCount,
+        totalObligationCount: totals.obligationAggregate.totalObligationCount,
+        knownRepaymentCount: totals.obligationAggregate.knownRepaymentCount,
+        unknownRepaymentCount: totals.obligationAggregate.unknownRepaymentCount,
+        completenessStatus: totals.obligationAggregate.completenessStatus,
+        profileVersion: totals.profileVersion,
+      }
+    );
+
+    if (totals.verificationInvalidated) {
+      await audit(
+        t.ctx,
+        AuditEvents.FINANCIAL_VERIFICATION_INVALIDATED,
+        'CustomerFinancialProfile',
+        p.id,
+        {
+          financialProfileId: p.id,
+          previousVerificationStatus: p.verificationStatus,
+          nextVerificationStatus: totals.verificationStatus,
+        }
+      );
+    }
+
+    return res.json({
+      data: projectObligation(updated),
+      aggregate: totals.obligationAggregate,
+      profileVersion: totals.profileVersion,
+      verificationStatus: totals.verificationStatus,
+    });
+  },
+
+  async reactivateObligation(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req);
+    const p = await lockedDraftProfile(t);
+    const { version } = validateObligationLifecycleActionInput(req.body);
+    const existing = await obligationForProfile(t, p.id, id(req.params.obligationId), true);
+
+    if (existing.version !== version) return conflict();
+    if (existing.active) {
+      throw new AppError('CONFLICT', 409, 'Obligation record is already active');
+    }
+    if (existing.currency !== p.currency) {
+      return bad('Obligation currency must match customer financial profile currency');
+    }
+
+    const now = new Date().toISOString();
+    const updated = await repo.updateObligationWithVersionCheck(
+      t.tenantId,
+      existing.id,
+      p.id,
+      existing.version,
+      {
+        active: true,
+        version: existing.version + 1,
+        updatedBy: t.ctx.actorUserId,
+        updatedAt: now,
+      }
+    );
+    if (!updated) return conflict();
+
+    const totals = await repo.recomputeAndPersistProfileTotals(
+      t.tenantId,
+      p.id,
+      t.ctx.actorUserId,
+      db,
+      { invalidateVerification: true, bumpVersion: true }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_OBLIGATION_REACTIVATED,
+      'CustomerFinancialObligation',
+      updated.id,
+      {
+        financialProfileId: p.id,
+        lifecycleStatus: updated.lifecycleStatus,
+        active: true,
+      }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_OBLIGATION_AGGREGATE_RECOMPUTED,
+      'CustomerFinancialProfile',
+      p.id,
+      {
+        financialProfileId: p.id,
+        activeObligationCount: totals.obligationAggregate.activeObligationCount,
+        totalObligationCount: totals.obligationAggregate.totalObligationCount,
+        knownRepaymentCount: totals.obligationAggregate.knownRepaymentCount,
+        unknownRepaymentCount: totals.obligationAggregate.unknownRepaymentCount,
+        completenessStatus: totals.obligationAggregate.completenessStatus,
+        profileVersion: totals.profileVersion,
+      }
+    );
+
+    if (totals.verificationInvalidated) {
+      await audit(
+        t.ctx,
+        AuditEvents.FINANCIAL_VERIFICATION_INVALIDATED,
+        'CustomerFinancialProfile',
+        p.id,
+        {
+          financialProfileId: p.id,
+          previousVerificationStatus: p.verificationStatus,
+          nextVerificationStatus: totals.verificationStatus,
+        }
+      );
+    }
+
+    return res.json({
+      data: projectObligation(updated),
+      aggregate: totals.obligationAggregate,
+      profileVersion: totals.profileVersion,
+      verificationStatus: totals.verificationStatus,
+    });
+  },
+
+  async closeObligation(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req);
+    const p = await lockedDraftProfile(t);
+    const v = validateCloseObligationInput(req.body);
+    const existing = await obligationForProfile(t, p.id, id(req.params.obligationId), true);
+
+    if (existing.version !== v.version) return conflict();
+    if (!existing.active) {
+      throw new AppError('CONFLICT', 409, 'Inactive obligation record cannot be closed');
+    }
+    if (existing.lifecycleStatus === 'closed' || existing.lifecycleStatus === 'foreclosed') {
+      throw new AppError('CONFLICT', 409, 'Obligation is already closed or foreclosed');
+    }
+    if (
+      existing.lifecycleStatus === 'settled' ||
+      existing.lifecycleStatus === 'written_off' ||
+      existing.isSettled
+    ) {
+      throw new AppError(
+        'CONFLICT',
+        409,
+        'Settled or written-off obligations cannot be closed as repaid'
+      );
+    }
+
+    const now = new Date().toISOString();
+    const nextClosureDate = v.closureDate ?? now.slice(0, 10);
+    if (existing.commencementDate !== null && nextClosureDate < existing.commencementDate) {
+      return bad('closureDate cannot be before commencementDate');
+    }
+
+    // Controlled closure preserves all historical amounts, tenure, rate, and repayment history.
+    const updated = await repo.updateObligationWithVersionCheck(
+      t.tenantId,
+      existing.id,
+      p.id,
+      existing.version,
+      {
+        lifecycleStatus: v.closureStatus,
+        closureDate: nextClosureDate,
+        toBeForeclosed: false,
+        notes: v.notes !== undefined ? v.notes : existing.notes,
+        version: existing.version + 1,
+        updatedBy: t.ctx.actorUserId,
+        updatedAt: now,
+      }
+    );
+    if (!updated) return conflict();
+
+    const totals = await repo.recomputeAndPersistProfileTotals(
+      t.tenantId,
+      p.id,
+      t.ctx.actorUserId,
+      db,
+      { invalidateVerification: true, bumpVersion: true }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_OBLIGATION_CLOSED,
+      'CustomerFinancialObligation',
+      updated.id,
+      {
+        financialProfileId: p.id,
+        previousLifecycleStatus: existing.lifecycleStatus,
+        closureStatus: updated.lifecycleStatus,
+      }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_OBLIGATION_LIFECYCLE_CHANGED,
+      'CustomerFinancialObligation',
+      updated.id,
+      {
+        financialProfileId: p.id,
+        previousLifecycleStatus: existing.lifecycleStatus,
+        nextLifecycleStatus: updated.lifecycleStatus,
+      }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_OBLIGATION_AGGREGATE_RECOMPUTED,
+      'CustomerFinancialProfile',
+      p.id,
+      {
+        financialProfileId: p.id,
+        activeObligationCount: totals.obligationAggregate.activeObligationCount,
+        totalObligationCount: totals.obligationAggregate.totalObligationCount,
+        closedObligationCount: totals.obligationAggregate.closedObligationCount,
+        completenessStatus: totals.obligationAggregate.completenessStatus,
+        profileVersion: totals.profileVersion,
+      }
+    );
+
+    if (totals.verificationInvalidated) {
+      await audit(
+        t.ctx,
+        AuditEvents.FINANCIAL_VERIFICATION_INVALIDATED,
+        'CustomerFinancialProfile',
+        p.id,
+        {
+          financialProfileId: p.id,
+          previousVerificationStatus: p.verificationStatus,
+          nextVerificationStatus: totals.verificationStatus,
+        }
+      );
+    }
+
+    return res.json({
+      data: projectObligation(updated),
+      aggregate: totals.obligationAggregate,
       profileVersion: totals.profileVersion,
       verificationStatus: totals.verificationStatus,
     });

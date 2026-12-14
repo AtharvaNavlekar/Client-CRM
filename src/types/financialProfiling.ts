@@ -50,15 +50,63 @@ export type IncomeProofAvailability =
   | 'audited_financials_available'
   | 'other_available';
 
+export type FinancialObligationCategory =
+  | 'secured_loan'
+  | 'unsecured_loan'
+  | 'revolving_credit'
+  | 'other_declared';
+
 export type FinancialObligationType =
-  | 'home_loan'
+  | 'car_loan'
   | 'auto_loan'
+  | 'two_wheeler_loan'
+  | 'home_loan'
+  | 'loan_against_property'
+  | 'commercial_vehicle_loan'
+  | 'gold_loan'
+  | 'equipment_loan'
+  | 'other_secured_loan'
   | 'personal_loan'
   | 'business_loan'
-  | 'credit_card'
-  | 'consumer_durable'
+  | 'professional_loan'
   | 'education_loan'
+  | 'consumer_durable'
+  | 'other_unsecured_loan'
+  | 'credit_card'
+  | 'overdraft'
+  | 'cash_credit'
+  | 'other_revolving_credit'
+  | 'bnpl'
+  | 'informal_borrowing'
+  | 'contractual_commitment'
   | 'other';
+
+export type ObligationBorrowerRelationship =
+  | 'primary_borrower'
+  | 'co_borrower'
+  | 'joint_borrower'
+  | 'guarantor'
+  | 'other_responsible';
+
+export type ObligationLifecycleStatus =
+  | 'active'
+  | 'closed'
+  | 'foreclosed'
+  | 'settled'
+  | 'written_off'
+  | 'unknown';
+
+export type ObligationInterestRateType =
+  | 'fixed'
+  | 'floating'
+  | 'reducing_balance'
+  | 'flat'
+  | 'hybrid'
+  | 'unknown';
+
+export type ObligationOverdueStatus = 'none' | 'overdue' | 'unknown';
+
+export type ObligationAggregateCompletenessStatus = 'complete' | 'incomplete' | 'requires_review';
 
 export type VehicleRelationshipType =
   | 'target_purchase'
@@ -183,17 +231,81 @@ export interface CustomerFinancialObligation {
   id: string;
   tenantId: string;
   financialProfileId: string;
+  obligationCategory: FinancialObligationCategory;
   obligationType: FinancialObligationType;
+  isSecured: boolean | null;
   lenderName: string | null;
+  borrowerRelationship: ObligationBorrowerRelationship;
+  loanPurpose: string | null;
+  informationSource: FinancialInformationSource;
+  verificationStatus: FinancialVerificationStatus;
   currency: string;
-  monthlyEmiMinor: number;
+  repaymentKnown: boolean;
+  monthlyEmiMinor: number | null;
+  customerAttributableMonthlyMinor: number | null;
   outstandingPrincipalMinor: number | null;
+  originalSanctionedAmountMinor: number | null;
+  originalDisbursedAmountMinor: number | null;
+  creditLimitMinor: number | null;
+  minimumMonthlyRepaymentMinor: number | null;
+  interestRateBps: number | null;
+  interestRateType: ObligationInterestRateType | null;
+  originalTenureMonths: number | null;
   remainingTenureMonths: number | null;
+  commencementDate: string | null;
+  expectedMaturityDate: string | null;
+  nextRepaymentDate: string | null;
+  emisPaidCount: number | null;
+  emisRemainingCount: number | null;
+  overdueStatus: ObligationOverdueStatus;
+  overdueAmountMinor: number | null;
+  bounceCount3m: number | null;
+  bounceCount6m: number | null;
+  bounceCount12m: number | null;
+  missedCount3m: number | null;
+  missedCount6m: number | null;
+  missedCount12m: number | null;
+  lastMissedRepaymentDate: string | null;
+  isRestructured: boolean;
+  isSettled: boolean;
+  lifecycleStatus: ObligationLifecycleStatus;
+  closureDate: string | null;
   toBeForeclosed: boolean;
   active: boolean;
+  version: number;
   notes: string | null;
+  createdBy: string | null;
+  updatedBy: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CustomerFinancialObligationView
+  extends Omit<CustomerFinancialObligation, 'tenantId'> {
+  consistencyReviewRequired: boolean;
+}
+
+export interface CustomerObligationAggregateSummary {
+  currency: string;
+  knownActiveMonthlyObligationsMinor: number;
+  activeObligationCount: number;
+  totalObligationCount: number;
+  knownRepaymentCount: number;
+  unknownRepaymentCount: number;
+  contingentLiabilityCount: number;
+  closedObligationCount: number;
+  unresolvedSpecialStatusCount: number;
+  completenessStatus: ObligationAggregateCompletenessStatus;
+}
+
+export interface CustomerFinancialObligationListResponse {
+  financialProfileId: string;
+  currency: string;
+  profileVersion: number;
+  verificationStatus: FinancialVerificationStatus;
+  aggregate: CustomerObligationAggregateSummary;
+  canEditFinancial: boolean;
+  items: CustomerFinancialObligationView[];
 }
 
 export interface CustomerVehicleRelationship {

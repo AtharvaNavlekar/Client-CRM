@@ -13,9 +13,16 @@ import type {
   CustomerFinancialProfileStatus,
   CustomerLoanEnquiryStatus,
   CustomerResidenceType,
+  FinancialInformationSource,
+  FinancialObligationCategory,
   FinancialObligationType,
+  FinancialVerificationStatus,
   IncomeProofAvailability,
   LoanCustomerCategory,
+  ObligationBorrowerRelationship,
+  ObligationInterestRateType,
+  ObligationLifecycleStatus,
+  ObligationOverdueStatus,
   VehicleCondition,
   VehicleRelationshipType,
 } from '../../src/types';
@@ -71,15 +78,109 @@ export const ALLOWED_INCOME_PROOF_AVAILABILITY: readonly IncomeProofAvailability
   'other_available',
 ] as const;
 
+export const ALLOWED_OBLIGATION_CATEGORIES: readonly FinancialObligationCategory[] = [
+  'secured_loan',
+  'unsecured_loan',
+  'revolving_credit',
+  'other_declared',
+] as const;
+
 export const ALLOWED_OBLIGATION_TYPES: readonly FinancialObligationType[] = [
-  'home_loan',
+  'car_loan',
   'auto_loan',
+  'two_wheeler_loan',
+  'home_loan',
+  'loan_against_property',
+  'commercial_vehicle_loan',
+  'gold_loan',
+  'equipment_loan',
+  'other_secured_loan',
   'personal_loan',
   'business_loan',
-  'credit_card',
-  'consumer_durable',
+  'professional_loan',
   'education_loan',
+  'consumer_durable',
+  'other_unsecured_loan',
+  'credit_card',
+  'overdraft',
+  'cash_credit',
+  'other_revolving_credit',
+  'bnpl',
+  'informal_borrowing',
+  'contractual_commitment',
   'other',
+] as const;
+
+export const OBLIGATION_TYPE_TO_CATEGORY: Record<
+  FinancialObligationType,
+  FinancialObligationCategory
+> = {
+  car_loan: 'secured_loan',
+  auto_loan: 'secured_loan',
+  two_wheeler_loan: 'secured_loan',
+  home_loan: 'secured_loan',
+  loan_against_property: 'secured_loan',
+  commercial_vehicle_loan: 'secured_loan',
+  gold_loan: 'secured_loan',
+  equipment_loan: 'secured_loan',
+  other_secured_loan: 'secured_loan',
+  personal_loan: 'unsecured_loan',
+  business_loan: 'unsecured_loan',
+  professional_loan: 'unsecured_loan',
+  education_loan: 'unsecured_loan',
+  consumer_durable: 'unsecured_loan',
+  other_unsecured_loan: 'unsecured_loan',
+  credit_card: 'revolving_credit',
+  overdraft: 'revolving_credit',
+  cash_credit: 'revolving_credit',
+  other_revolving_credit: 'revolving_credit',
+  bnpl: 'other_declared',
+  informal_borrowing: 'other_declared',
+  contractual_commitment: 'other_declared',
+  other: 'other_declared',
+};
+
+export const ALLOWED_BORROWER_RELATIONSHIPS: readonly ObligationBorrowerRelationship[] = [
+  'primary_borrower',
+  'co_borrower',
+  'joint_borrower',
+  'guarantor',
+  'other_responsible',
+] as const;
+
+export const ALLOWED_OBLIGATION_LIFECYCLE_STATUSES: readonly ObligationLifecycleStatus[] = [
+  'active',
+  'closed',
+  'foreclosed',
+  'settled',
+  'written_off',
+  'unknown',
+] as const;
+
+export const ALLOWED_OBLIGATION_INTEREST_RATE_TYPES: readonly ObligationInterestRateType[] = [
+  'fixed',
+  'floating',
+  'reducing_balance',
+  'flat',
+  'hybrid',
+  'unknown',
+] as const;
+
+export const ALLOWED_OBLIGATION_OVERDUE_STATUSES: readonly ObligationOverdueStatus[] = [
+  'none',
+  'overdue',
+  'unknown',
+] as const;
+
+export const ALLOWED_INFORMATION_SOURCES: readonly FinancialInformationSource[] = [
+  'not_recorded',
+  'customer_reported',
+  'staff_entered',
+] as const;
+
+export const ALLOWED_VERIFICATION_STATUSES: readonly FinancialVerificationStatus[] = [
+  'unverified',
+  'customer_confirmed',
 ] as const;
 
 export const ALLOWED_VEHICLE_RELATIONSHIP_TYPES: readonly VehicleRelationshipType[] = [
@@ -91,7 +192,8 @@ export const ALLOWED_VEHICLE_RELATIONSHIP_TYPES: readonly VehicleRelationshipTyp
 
 export const ALLOWED_VEHICLE_CONDITIONS: readonly VehicleCondition[] = ['new', 'used'] as const;
 
-// Explicitly prohibited fields: Aadhaar/PAN/KYC documents, bank credentials, and eligibility/approval decisions
+// Explicitly prohibited fields: Aadhaar/PAN/KYC documents, bank/loan/card credentials,
+// card security secrets, premature eligibility/affordability calculations, and client-supplied aggregates
 const PROHIBITED_FIELD_PATTERNS: readonly RegExp[] = [
   /aadhaa?r/i,
   /^pan(?:$|_|number|card|no|id)/i,
@@ -104,7 +206,19 @@ const PROHIBITED_FIELD_PATTERNS: readonly RegExp[] = [
   /document.?url/i,
   /document.?file/i,
   /bank.?account.?num/i,
+  /loan.?account.?num/i,
+  /loan.?acc.?no/i,
   /account.?number/i,
+  /account.?no/i,
+  /card.?num/i,
+  /card.?no/i,
+  /primary.?account.?num/i,
+  /^(?:card_?)?cvv2?$/i,
+  /^(?:card_?)?cvc2?$/i,
+  /^(?:atm_?|card_?|upi_?)?pin$/i,
+  /^(?:sms_?|email_?|auth_?)?otp$/i,
+  /card.?expiry/i,
+  /expiry.?date/i,
   /^ifsc/i,
   /bureau.?report/i,
   /credit.?report/i,
@@ -116,6 +230,19 @@ const PROHIBITED_FIELD_PATTERNS: readonly RegExp[] = [
   /sanction.?amount/i,
   /^(?:is_)?approved$/i,
   /^(?:is_)?rejected$/i,
+  /^foir/i,
+  /foir.?ratio/i,
+  /^dti/i,
+  /dti.?ratio/i,
+  /debt.?to.?income/i,
+  /^ltv/i,
+  /ltv.?ratio/i,
+  /loan.?to.?value/i,
+  /disposable.?income/i,
+  /amortization/i,
+  /^monthlyExistingObligationsMinor$/i,
+  /^knownActiveMonthlyObligationsMinor$/i,
+  /^totalMonthlyObligations/i,
 ];
 
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -896,6 +1023,887 @@ export function validateCreateFinancialObligationInput(
     toBeForeclosed: typeof raw.toBeForeclosed === 'boolean' ? raw.toBeForeclosed : false,
     notes: validateOptionalText(raw.notes, 'notes', 500),
   };
+}
+
+function validateOptionalIsoDate(value: unknown, field: string): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') validationError(`${field} must be a YYYY-MM-DD date string`);
+  const trimmed = value.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) {
+    validationError(`${field} must be formatted as YYYY-MM-DD`);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1950 || year > 2150 || month < 1 || month > 12 || day < 1 || day > 31) {
+    validationError(`${field} is not a valid calendar date`);
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    validationError(`${field} is not a valid calendar date`);
+  }
+  return trimmed;
+}
+
+export interface ObligationConsistencyState {
+  obligationCategory: FinancialObligationCategory;
+  obligationType: FinancialObligationType;
+  isSecured: boolean | null;
+  informationSource: FinancialInformationSource;
+  verificationStatus: FinancialVerificationStatus;
+  repaymentKnown: boolean;
+  monthlyEmiMinor: number | null;
+  customerAttributableMonthlyMinor: number | null;
+  originalTenureMonths: number | null;
+  remainingTenureMonths: number | null;
+  emisPaidCount: number | null;
+  emisRemainingCount: number | null;
+  commencementDate: string | null;
+  expectedMaturityDate: string | null;
+  lastMissedRepaymentDate: string | null;
+  closureDate: string | null;
+  overdueStatus: ObligationOverdueStatus;
+  overdueAmountMinor: number | null;
+  bounceCount3m: number | null;
+  bounceCount6m: number | null;
+  bounceCount12m: number | null;
+  missedCount3m: number | null;
+  missedCount6m: number | null;
+  missedCount12m: number | null;
+  isSettled: boolean;
+  lifecycleStatus: ObligationLifecycleStatus;
+  toBeForeclosed: boolean;
+}
+
+export function validateMergedObligationConsistency(state: ObligationConsistencyState): void {
+  const expectedCategory = OBLIGATION_TYPE_TO_CATEGORY[state.obligationType];
+  if (state.obligationCategory !== expectedCategory) {
+    validationError(
+      `obligationCategory "${state.obligationCategory}" does not match obligationType "${state.obligationType}" (expected "${expectedCategory}")`
+    );
+  }
+
+  if (state.obligationCategory === 'secured_loan' && state.isSecured === false) {
+    validationError('isSecured cannot be false for a secured_loan obligation');
+  }
+  if (state.obligationCategory === 'unsecured_loan' && state.isSecured === true) {
+    validationError('isSecured cannot be true for an unsecured_loan obligation');
+  }
+
+  if (
+    state.verificationStatus === 'customer_confirmed' &&
+    state.informationSource === 'not_recorded'
+  ) {
+    validationError('Record an informationSource before setting verificationStatus to customer_confirmed');
+  }
+
+  if (!state.repaymentKnown) {
+    if (state.monthlyEmiMinor !== null || state.customerAttributableMonthlyMinor !== null) {
+      validationError(
+        'monthlyEmiMinor and customerAttributableMonthlyMinor must be null or omitted when repaymentKnown is false'
+      );
+    }
+  } else {
+    if (state.monthlyEmiMinor === null) {
+      validationError('monthlyEmiMinor is required when repaymentKnown is true');
+    }
+    if (
+      state.customerAttributableMonthlyMinor !== null &&
+      state.customerAttributableMonthlyMinor > state.monthlyEmiMinor
+    ) {
+      validationError('customerAttributableMonthlyMinor cannot exceed monthlyEmiMinor');
+    }
+  }
+
+  if (
+    state.originalTenureMonths !== null &&
+    state.remainingTenureMonths !== null &&
+    state.remainingTenureMonths > state.originalTenureMonths
+  ) {
+    validationError('remainingTenureMonths cannot exceed originalTenureMonths');
+  }
+  if (
+    state.originalTenureMonths !== null &&
+    state.emisPaidCount !== null &&
+    state.emisPaidCount > state.originalTenureMonths
+  ) {
+    validationError('emisPaidCount cannot exceed originalTenureMonths');
+  }
+  if (
+    state.originalTenureMonths !== null &&
+    state.emisRemainingCount !== null &&
+    state.emisRemainingCount > state.originalTenureMonths
+  ) {
+    validationError('emisRemainingCount cannot exceed originalTenureMonths');
+  }
+
+  if (
+    state.commencementDate !== null &&
+    state.expectedMaturityDate !== null &&
+    state.commencementDate > state.expectedMaturityDate
+  ) {
+    validationError('commencementDate cannot be after expectedMaturityDate');
+  }
+  if (
+    state.commencementDate !== null &&
+    state.closureDate !== null &&
+    state.commencementDate > state.closureDate
+  ) {
+    validationError('closureDate cannot be before commencementDate');
+  }
+  if (
+    state.commencementDate !== null &&
+    state.lastMissedRepaymentDate !== null &&
+    state.commencementDate > state.lastMissedRepaymentDate
+  ) {
+    validationError('lastMissedRepaymentDate cannot be before commencementDate');
+  }
+
+  if (state.overdueStatus === 'none' && state.overdueAmountMinor !== null && state.overdueAmountMinor > 0) {
+    validationError('overdueAmountMinor must be 0 or null when overdueStatus is "none"');
+  }
+  if (state.overdueStatus === 'unknown' && state.overdueAmountMinor !== null) {
+    validationError('overdueAmountMinor must be null when overdueStatus is "unknown"');
+  }
+
+  if (
+    state.bounceCount3m !== null &&
+    state.bounceCount6m !== null &&
+    state.bounceCount3m > state.bounceCount6m
+  ) {
+    validationError('bounceCount3m cannot exceed bounceCount6m');
+  }
+  if (
+    state.bounceCount6m !== null &&
+    state.bounceCount12m !== null &&
+    state.bounceCount6m > state.bounceCount12m
+  ) {
+    validationError('bounceCount6m cannot exceed bounceCount12m');
+  }
+  if (
+    state.bounceCount3m !== null &&
+    state.bounceCount12m !== null &&
+    state.bounceCount3m > state.bounceCount12m
+  ) {
+    validationError('bounceCount3m cannot exceed bounceCount12m');
+  }
+
+  if (
+    state.missedCount3m !== null &&
+    state.missedCount6m !== null &&
+    state.missedCount3m > state.missedCount6m
+  ) {
+    validationError('missedCount3m cannot exceed missedCount6m');
+  }
+  if (
+    state.missedCount6m !== null &&
+    state.missedCount12m !== null &&
+    state.missedCount6m > state.missedCount12m
+  ) {
+    validationError('missedCount6m cannot exceed missedCount12m');
+  }
+  if (
+    state.missedCount3m !== null &&
+    state.missedCount12m !== null &&
+    state.missedCount3m > state.missedCount12m
+  ) {
+    validationError('missedCount3m cannot exceed missedCount12m');
+  }
+
+  if (state.lifecycleStatus === 'settled' && !state.isSettled) {
+    validationError('isSettled cannot be false when lifecycleStatus is "settled"');
+  }
+  if (state.isSettled && (state.lifecycleStatus === 'closed' || state.lifecycleStatus === 'foreclosed')) {
+    validationError('Settled obligations cannot be classified as repaid closed or foreclosed');
+  }
+  if (
+    state.toBeForeclosed &&
+    (state.lifecycleStatus === 'closed' || state.lifecycleStatus === 'foreclosed')
+  ) {
+    validationError('toBeForeclosed cannot be true for an already closed or foreclosed obligation');
+  }
+  if (
+    state.closureDate !== null &&
+    state.lifecycleStatus !== 'closed' &&
+    state.lifecycleStatus !== 'foreclosed' &&
+    state.lifecycleStatus !== 'settled' &&
+    state.lifecycleStatus !== 'written_off'
+  ) {
+    validationError('closureDate is only valid for closed, foreclosed, settled, or written_off obligations');
+  }
+}
+
+export interface ValidatedCreateFinancialObligationApiInput {
+  obligationCategory: FinancialObligationCategory;
+  obligationType: FinancialObligationType;
+  isSecured: boolean | null;
+  lenderName: string | null;
+  borrowerRelationship: ObligationBorrowerRelationship;
+  loanPurpose: string | null;
+  informationSource: FinancialInformationSource;
+  verificationStatus: FinancialVerificationStatus;
+  currency: string;
+  repaymentKnown: boolean;
+  monthlyEmiMinor: number | null;
+  customerAttributableMonthlyMinor: number | null;
+  outstandingPrincipalMinor: number | null;
+  originalSanctionedAmountMinor: number | null;
+  originalDisbursedAmountMinor: number | null;
+  creditLimitMinor: number | null;
+  minimumMonthlyRepaymentMinor: number | null;
+  interestRateBps: number | null;
+  interestRateType: ObligationInterestRateType | null;
+  originalTenureMonths: number | null;
+  remainingTenureMonths: number | null;
+  commencementDate: string | null;
+  expectedMaturityDate: string | null;
+  nextRepaymentDate: string | null;
+  emisPaidCount: number | null;
+  emisRemainingCount: number | null;
+  overdueStatus: ObligationOverdueStatus;
+  overdueAmountMinor: number | null;
+  bounceCount3m: number | null;
+  bounceCount6m: number | null;
+  bounceCount12m: number | null;
+  missedCount3m: number | null;
+  missedCount6m: number | null;
+  missedCount12m: number | null;
+  lastMissedRepaymentDate: string | null;
+  isRestructured: boolean;
+  isSettled: boolean;
+  lifecycleStatus: ObligationLifecycleStatus;
+  closureDate: string | null;
+  toBeForeclosed: boolean;
+  notes: string | null;
+}
+
+const CREATE_OBLIGATION_ALLOWED_KEYS = [
+  'obligationCategory',
+  'obligationType',
+  'isSecured',
+  'lenderName',
+  'borrowerRelationship',
+  'loanPurpose',
+  'informationSource',
+  'verificationStatus',
+  'currency',
+  'repaymentKnown',
+  'monthlyEmiMinor',
+  'customerAttributableMonthlyMinor',
+  'outstandingPrincipalMinor',
+  'originalSanctionedAmountMinor',
+  'originalDisbursedAmountMinor',
+  'creditLimitMinor',
+  'minimumMonthlyRepaymentMinor',
+  'interestRateBps',
+  'interestRateType',
+  'originalTenureMonths',
+  'remainingTenureMonths',
+  'commencementDate',
+  'expectedMaturityDate',
+  'nextRepaymentDate',
+  'emisPaidCount',
+  'emisRemainingCount',
+  'overdueStatus',
+  'overdueAmountMinor',
+  'bounceCount3m',
+  'bounceCount6m',
+  'bounceCount12m',
+  'missedCount3m',
+  'missedCount6m',
+  'missedCount12m',
+  'lastMissedRepaymentDate',
+  'isRestructured',
+  'isSettled',
+  'lifecycleStatus',
+  'closureDate',
+  'toBeForeclosed',
+  'notes',
+] as const;
+
+export function validateCreateFinancialObligationApiInput(
+  body: unknown
+): ValidatedCreateFinancialObligationApiInput {
+  const raw = assertPlainObject(body, 'customer financial obligation');
+  assertAllowedKeys(raw, CREATE_OBLIGATION_ALLOWED_KEYS, 'customer financial obligation');
+
+  const obligationType = validateEnum(raw.obligationType, ALLOWED_OBLIGATION_TYPES, 'obligationType');
+  const derivedCategory = OBLIGATION_TYPE_TO_CATEGORY[obligationType];
+  const obligationCategory =
+    raw.obligationCategory === undefined
+      ? derivedCategory
+      : validateEnum(raw.obligationCategory, ALLOWED_OBLIGATION_CATEGORIES, 'obligationCategory');
+
+  if (raw.isSecured !== undefined && raw.isSecured !== null && typeof raw.isSecured !== 'boolean') {
+    validationError('isSecured must be a boolean or null');
+  }
+  const defaultIsSecured =
+    obligationCategory === 'secured_loan'
+      ? true
+      : obligationCategory === 'unsecured_loan' || obligationCategory === 'revolving_credit'
+        ? false
+        : null;
+  const isSecured = raw.isSecured === undefined ? defaultIsSecured : (raw.isSecured as boolean | null);
+
+  if (raw.repaymentKnown !== undefined && typeof raw.repaymentKnown !== 'boolean') {
+    validationError('repaymentKnown must be a boolean');
+  }
+  const repaymentKnown = typeof raw.repaymentKnown === 'boolean' ? raw.repaymentKnown : true;
+
+  let monthlyEmiMinor: number | null = null;
+  let customerAttributableMonthlyMinor: number | null = null;
+  if (repaymentKnown) {
+    monthlyEmiMinor = validateMinorUnits(raw.monthlyEmiMinor, 'monthlyEmiMinor');
+    customerAttributableMonthlyMinor = validateOptionalMinorUnits(
+      raw.customerAttributableMonthlyMinor,
+      'customerAttributableMonthlyMinor'
+    );
+  } else if (
+    (raw.monthlyEmiMinor !== undefined && raw.monthlyEmiMinor !== null) ||
+    (raw.customerAttributableMonthlyMinor !== undefined &&
+      raw.customerAttributableMonthlyMinor !== null)
+  ) {
+    validationError(
+      'monthlyEmiMinor and customerAttributableMonthlyMinor must be null or omitted when repaymentKnown is false'
+    );
+  }
+
+  if (raw.isRestructured !== undefined && typeof raw.isRestructured !== 'boolean') {
+    validationError('isRestructured must be a boolean');
+  }
+  if (raw.isSettled !== undefined && typeof raw.isSettled !== 'boolean') {
+    validationError('isSettled must be a boolean');
+  }
+  if (raw.toBeForeclosed !== undefined && typeof raw.toBeForeclosed !== 'boolean') {
+    validationError('toBeForeclosed must be a boolean');
+  }
+
+  const rawLifecycleStatus =
+    raw.lifecycleStatus === undefined
+      ? raw.isSettled === true
+        ? 'settled'
+        : 'active'
+      : validateEnum(raw.lifecycleStatus, ALLOWED_OBLIGATION_LIFECYCLE_STATUSES, 'lifecycleStatus');
+  const isSettled =
+    raw.isSettled === undefined ? rawLifecycleStatus === 'settled' : (raw.isSettled as boolean);
+
+  const out: ValidatedCreateFinancialObligationApiInput = {
+    obligationCategory,
+    obligationType,
+    isSecured,
+    lenderName: validateOptionalText(raw.lenderName, 'lenderName', 120),
+    borrowerRelationship:
+      raw.borrowerRelationship === undefined
+        ? 'primary_borrower'
+        : validateEnum(
+            raw.borrowerRelationship,
+            ALLOWED_BORROWER_RELATIONSHIPS,
+            'borrowerRelationship'
+          ),
+    loanPurpose: validateOptionalText(raw.loanPurpose, 'loanPurpose', 160),
+    informationSource:
+      raw.informationSource === undefined
+        ? 'not_recorded'
+        : validateEnum(raw.informationSource, ALLOWED_INFORMATION_SOURCES, 'informationSource'),
+    verificationStatus:
+      raw.verificationStatus === undefined
+        ? 'unverified'
+        : validateEnum(raw.verificationStatus, ALLOWED_VERIFICATION_STATUSES, 'verificationStatus'),
+    currency: validateCurrency(raw.currency),
+    repaymentKnown,
+    monthlyEmiMinor,
+    customerAttributableMonthlyMinor,
+    outstandingPrincipalMinor: validateOptionalMinorUnits(
+      raw.outstandingPrincipalMinor,
+      'outstandingPrincipalMinor'
+    ),
+    originalSanctionedAmountMinor: validateOptionalMinorUnits(
+      raw.originalSanctionedAmountMinor,
+      'originalSanctionedAmountMinor'
+    ),
+    originalDisbursedAmountMinor: validateOptionalMinorUnits(
+      raw.originalDisbursedAmountMinor,
+      'originalDisbursedAmountMinor'
+    ),
+    creditLimitMinor: validateOptionalMinorUnits(raw.creditLimitMinor, 'creditLimitMinor'),
+    minimumMonthlyRepaymentMinor: validateOptionalMinorUnits(
+      raw.minimumMonthlyRepaymentMinor,
+      'minimumMonthlyRepaymentMinor'
+    ),
+    interestRateBps: validateOptionalBoundedInt(raw.interestRateBps, 'interestRateBps', 0, 100000),
+    interestRateType:
+      raw.interestRateType === undefined || raw.interestRateType === null
+        ? null
+        : validateEnum(
+            raw.interestRateType,
+            ALLOWED_OBLIGATION_INTEREST_RATE_TYPES,
+            'interestRateType'
+          ),
+    originalTenureMonths: validateOptionalBoundedInt(
+      raw.originalTenureMonths,
+      'originalTenureMonths',
+      1,
+      600
+    ),
+    remainingTenureMonths: validateOptionalBoundedInt(
+      raw.remainingTenureMonths,
+      'remainingTenureMonths',
+      0,
+      600
+    ),
+    commencementDate: validateOptionalIsoDate(raw.commencementDate, 'commencementDate'),
+    expectedMaturityDate: validateOptionalIsoDate(raw.expectedMaturityDate, 'expectedMaturityDate'),
+    nextRepaymentDate: validateOptionalIsoDate(raw.nextRepaymentDate, 'nextRepaymentDate'),
+    emisPaidCount: validateOptionalBoundedInt(raw.emisPaidCount, 'emisPaidCount', 0, 600),
+    emisRemainingCount: validateOptionalBoundedInt(
+      raw.emisRemainingCount,
+      'emisRemainingCount',
+      0,
+      600
+    ),
+    overdueStatus:
+      raw.overdueStatus === undefined
+        ? 'unknown'
+        : validateEnum(raw.overdueStatus, ALLOWED_OBLIGATION_OVERDUE_STATUSES, 'overdueStatus'),
+    overdueAmountMinor: validateOptionalMinorUnits(raw.overdueAmountMinor, 'overdueAmountMinor'),
+    bounceCount3m: validateOptionalBoundedInt(raw.bounceCount3m, 'bounceCount3m', 0, 366),
+    bounceCount6m: validateOptionalBoundedInt(raw.bounceCount6m, 'bounceCount6m', 0, 366),
+    bounceCount12m: validateOptionalBoundedInt(raw.bounceCount12m, 'bounceCount12m', 0, 366),
+    missedCount3m: validateOptionalBoundedInt(raw.missedCount3m, 'missedCount3m', 0, 366),
+    missedCount6m: validateOptionalBoundedInt(raw.missedCount6m, 'missedCount6m', 0, 366),
+    missedCount12m: validateOptionalBoundedInt(raw.missedCount12m, 'missedCount12m', 0, 366),
+    lastMissedRepaymentDate: validateOptionalIsoDate(
+      raw.lastMissedRepaymentDate,
+      'lastMissedRepaymentDate'
+    ),
+    isRestructured: typeof raw.isRestructured === 'boolean' ? raw.isRestructured : false,
+    isSettled,
+    lifecycleStatus: rawLifecycleStatus,
+    closureDate: validateOptionalIsoDate(raw.closureDate, 'closureDate'),
+    toBeForeclosed: typeof raw.toBeForeclosed === 'boolean' ? raw.toBeForeclosed : false,
+    notes: validateOptionalText(raw.notes, 'notes', 500),
+  };
+
+  validateMergedObligationConsistency(out);
+  return out;
+}
+
+export interface ValidatedUpdateFinancialObligationInput {
+  version: number;
+  obligationCategory?: FinancialObligationCategory;
+  obligationType?: FinancialObligationType;
+  isSecured?: boolean | null;
+  lenderName?: string | null;
+  borrowerRelationship?: ObligationBorrowerRelationship;
+  loanPurpose?: string | null;
+  informationSource?: FinancialInformationSource;
+  verificationStatus?: FinancialVerificationStatus;
+  currency?: string;
+  repaymentKnown?: boolean;
+  monthlyEmiMinor?: number | null;
+  customerAttributableMonthlyMinor?: number | null;
+  outstandingPrincipalMinor?: number | null;
+  originalSanctionedAmountMinor?: number | null;
+  originalDisbursedAmountMinor?: number | null;
+  creditLimitMinor?: number | null;
+  minimumMonthlyRepaymentMinor?: number | null;
+  interestRateBps?: number | null;
+  interestRateType?: ObligationInterestRateType | null;
+  originalTenureMonths?: number | null;
+  remainingTenureMonths?: number | null;
+  commencementDate?: string | null;
+  expectedMaturityDate?: string | null;
+  nextRepaymentDate?: string | null;
+  emisPaidCount?: number | null;
+  emisRemainingCount?: number | null;
+  overdueStatus?: ObligationOverdueStatus;
+  overdueAmountMinor?: number | null;
+  bounceCount3m?: number | null;
+  bounceCount6m?: number | null;
+  bounceCount12m?: number | null;
+  missedCount3m?: number | null;
+  missedCount6m?: number | null;
+  missedCount12m?: number | null;
+  lastMissedRepaymentDate?: string | null;
+  isRestructured?: boolean;
+  isSettled?: boolean;
+  lifecycleStatus?: Exclude<ObligationLifecycleStatus, 'closed' | 'foreclosed'>;
+  toBeForeclosed?: boolean;
+  notes?: string | null;
+}
+
+const UPDATE_OBLIGATION_ALLOWED_KEYS = [
+  'version',
+  'obligationCategory',
+  'obligationType',
+  'isSecured',
+  'lenderName',
+  'borrowerRelationship',
+  'loanPurpose',
+  'informationSource',
+  'verificationStatus',
+  'currency',
+  'repaymentKnown',
+  'monthlyEmiMinor',
+  'customerAttributableMonthlyMinor',
+  'outstandingPrincipalMinor',
+  'originalSanctionedAmountMinor',
+  'originalDisbursedAmountMinor',
+  'creditLimitMinor',
+  'minimumMonthlyRepaymentMinor',
+  'interestRateBps',
+  'interestRateType',
+  'originalTenureMonths',
+  'remainingTenureMonths',
+  'commencementDate',
+  'expectedMaturityDate',
+  'nextRepaymentDate',
+  'emisPaidCount',
+  'emisRemainingCount',
+  'overdueStatus',
+  'overdueAmountMinor',
+  'bounceCount3m',
+  'bounceCount6m',
+  'bounceCount12m',
+  'missedCount3m',
+  'missedCount6m',
+  'missedCount12m',
+  'lastMissedRepaymentDate',
+  'isRestructured',
+  'isSettled',
+  'lifecycleStatus',
+  'toBeForeclosed',
+  'notes',
+] as const;
+
+export function validateUpdateFinancialObligationInput(
+  body: unknown
+): ValidatedUpdateFinancialObligationInput {
+  const raw = assertPlainObject(body, 'customer financial obligation update');
+  assertAllowedKeys(raw, UPDATE_OBLIGATION_ALLOWED_KEYS, 'customer financial obligation update');
+
+  const out: ValidatedUpdateFinancialObligationInput = {
+    version: validatePositiveVersion(raw.version, 'version'),
+  };
+
+  if (Object.keys(raw).length < 2) {
+    validationError('At least one editable field is required');
+  }
+
+  if (raw.obligationCategory !== undefined) {
+    out.obligationCategory = validateEnum(
+      raw.obligationCategory,
+      ALLOWED_OBLIGATION_CATEGORIES,
+      'obligationCategory'
+    );
+  }
+  if (raw.obligationType !== undefined) {
+    out.obligationType = validateEnum(raw.obligationType, ALLOWED_OBLIGATION_TYPES, 'obligationType');
+  }
+  if (raw.isSecured !== undefined) {
+    if (raw.isSecured !== null && typeof raw.isSecured !== 'boolean') {
+      validationError('isSecured must be a boolean or null');
+    }
+    out.isSecured = raw.isSecured as boolean | null;
+  }
+  if (raw.lenderName !== undefined) {
+    out.lenderName = validateOptionalText(raw.lenderName, 'lenderName', 120);
+  }
+  if (raw.borrowerRelationship !== undefined) {
+    out.borrowerRelationship = validateEnum(
+      raw.borrowerRelationship,
+      ALLOWED_BORROWER_RELATIONSHIPS,
+      'borrowerRelationship'
+    );
+  }
+  if (raw.loanPurpose !== undefined) {
+    out.loanPurpose = validateOptionalText(raw.loanPurpose, 'loanPurpose', 160);
+  }
+  if (raw.informationSource !== undefined) {
+    out.informationSource = validateEnum(
+      raw.informationSource,
+      ALLOWED_INFORMATION_SOURCES,
+      'informationSource'
+    );
+  }
+  if (raw.verificationStatus !== undefined) {
+    out.verificationStatus = validateEnum(
+      raw.verificationStatus,
+      ALLOWED_VERIFICATION_STATUSES,
+      'verificationStatus'
+    );
+  }
+  if (raw.currency !== undefined) {
+    out.currency = validateCurrency(raw.currency);
+  }
+  if (raw.repaymentKnown !== undefined) {
+    if (typeof raw.repaymentKnown !== 'boolean') {
+      validationError('repaymentKnown must be a boolean');
+    }
+    out.repaymentKnown = raw.repaymentKnown;
+  }
+  if (raw.monthlyEmiMinor !== undefined) {
+    out.monthlyEmiMinor =
+      raw.monthlyEmiMinor === null
+        ? null
+        : validateMinorUnits(raw.monthlyEmiMinor, 'monthlyEmiMinor');
+  }
+  if (raw.customerAttributableMonthlyMinor !== undefined) {
+    out.customerAttributableMonthlyMinor =
+      raw.customerAttributableMonthlyMinor === null
+        ? null
+        : validateMinorUnits(
+            raw.customerAttributableMonthlyMinor,
+            'customerAttributableMonthlyMinor'
+          );
+  }
+  if (raw.outstandingPrincipalMinor !== undefined) {
+    out.outstandingPrincipalMinor = validateOptionalMinorUnits(
+      raw.outstandingPrincipalMinor,
+      'outstandingPrincipalMinor'
+    );
+  }
+  if (raw.originalSanctionedAmountMinor !== undefined) {
+    out.originalSanctionedAmountMinor = validateOptionalMinorUnits(
+      raw.originalSanctionedAmountMinor,
+      'originalSanctionedAmountMinor'
+    );
+  }
+  if (raw.originalDisbursedAmountMinor !== undefined) {
+    out.originalDisbursedAmountMinor = validateOptionalMinorUnits(
+      raw.originalDisbursedAmountMinor,
+      'originalDisbursedAmountMinor'
+    );
+  }
+  if (raw.creditLimitMinor !== undefined) {
+    out.creditLimitMinor = validateOptionalMinorUnits(raw.creditLimitMinor, 'creditLimitMinor');
+  }
+  if (raw.minimumMonthlyRepaymentMinor !== undefined) {
+    out.minimumMonthlyRepaymentMinor = validateOptionalMinorUnits(
+      raw.minimumMonthlyRepaymentMinor,
+      'minimumMonthlyRepaymentMinor'
+    );
+  }
+  if (raw.interestRateBps !== undefined) {
+    out.interestRateBps = validateOptionalBoundedInt(
+      raw.interestRateBps,
+      'interestRateBps',
+      0,
+      100000
+    );
+  }
+  if (raw.interestRateType !== undefined) {
+    out.interestRateType =
+      raw.interestRateType === null
+        ? null
+        : validateEnum(
+            raw.interestRateType,
+            ALLOWED_OBLIGATION_INTEREST_RATE_TYPES,
+            'interestRateType'
+          );
+  }
+  if (raw.originalTenureMonths !== undefined) {
+    out.originalTenureMonths = validateOptionalBoundedInt(
+      raw.originalTenureMonths,
+      'originalTenureMonths',
+      1,
+      600
+    );
+  }
+  if (raw.remainingTenureMonths !== undefined) {
+    out.remainingTenureMonths = validateOptionalBoundedInt(
+      raw.remainingTenureMonths,
+      'remainingTenureMonths',
+      0,
+      600
+    );
+  }
+  if (raw.commencementDate !== undefined) {
+    out.commencementDate = validateOptionalIsoDate(raw.commencementDate, 'commencementDate');
+  }
+  if (raw.expectedMaturityDate !== undefined) {
+    out.expectedMaturityDate = validateOptionalIsoDate(
+      raw.expectedMaturityDate,
+      'expectedMaturityDate'
+    );
+  }
+  if (raw.nextRepaymentDate !== undefined) {
+    out.nextRepaymentDate = validateOptionalIsoDate(raw.nextRepaymentDate, 'nextRepaymentDate');
+  }
+  if (raw.emisPaidCount !== undefined) {
+    out.emisPaidCount = validateOptionalBoundedInt(raw.emisPaidCount, 'emisPaidCount', 0, 600);
+  }
+  if (raw.emisRemainingCount !== undefined) {
+    out.emisRemainingCount = validateOptionalBoundedInt(
+      raw.emisRemainingCount,
+      'emisRemainingCount',
+      0,
+      600
+    );
+  }
+  if (raw.overdueStatus !== undefined) {
+    out.overdueStatus = validateEnum(
+      raw.overdueStatus,
+      ALLOWED_OBLIGATION_OVERDUE_STATUSES,
+      'overdueStatus'
+    );
+  }
+  if (raw.overdueAmountMinor !== undefined) {
+    out.overdueAmountMinor = validateOptionalMinorUnits(
+      raw.overdueAmountMinor,
+      'overdueAmountMinor'
+    );
+  }
+  if (raw.bounceCount3m !== undefined) {
+    out.bounceCount3m = validateOptionalBoundedInt(raw.bounceCount3m, 'bounceCount3m', 0, 366);
+  }
+  if (raw.bounceCount6m !== undefined) {
+    out.bounceCount6m = validateOptionalBoundedInt(raw.bounceCount6m, 'bounceCount6m', 0, 366);
+  }
+  if (raw.bounceCount12m !== undefined) {
+    out.bounceCount12m = validateOptionalBoundedInt(raw.bounceCount12m, 'bounceCount12m', 0, 366);
+  }
+  if (raw.missedCount3m !== undefined) {
+    out.missedCount3m = validateOptionalBoundedInt(raw.missedCount3m, 'missedCount3m', 0, 366);
+  }
+  if (raw.missedCount6m !== undefined) {
+    out.missedCount6m = validateOptionalBoundedInt(raw.missedCount6m, 'missedCount6m', 0, 366);
+  }
+  if (raw.missedCount12m !== undefined) {
+    out.missedCount12m = validateOptionalBoundedInt(raw.missedCount12m, 'missedCount12m', 0, 366);
+  }
+  if (raw.lastMissedRepaymentDate !== undefined) {
+    out.lastMissedRepaymentDate = validateOptionalIsoDate(
+      raw.lastMissedRepaymentDate,
+      'lastMissedRepaymentDate'
+    );
+  }
+  if (raw.isRestructured !== undefined) {
+    if (typeof raw.isRestructured !== 'boolean') {
+      validationError('isRestructured must be a boolean');
+    }
+    out.isRestructured = raw.isRestructured;
+  }
+  if (raw.isSettled !== undefined) {
+    if (typeof raw.isSettled !== 'boolean') {
+      validationError('isSettled must be a boolean');
+    }
+    out.isSettled = raw.isSettled;
+  }
+  if (raw.lifecycleStatus !== undefined) {
+    const parsedLifecycle = validateEnum(
+      raw.lifecycleStatus,
+      ALLOWED_OBLIGATION_LIFECYCLE_STATUSES,
+      'lifecycleStatus'
+    );
+    if (parsedLifecycle === 'closed' || parsedLifecycle === 'foreclosed') {
+      validationError(
+        'Cannot mark an obligation closed or foreclosed via update; use the controlled close endpoint'
+      );
+    }
+    out.lifecycleStatus = parsedLifecycle;
+  }
+  if (raw.toBeForeclosed !== undefined) {
+    if (typeof raw.toBeForeclosed !== 'boolean') {
+      validationError('toBeForeclosed must be a boolean');
+    }
+    out.toBeForeclosed = raw.toBeForeclosed;
+  }
+  if (raw.notes !== undefined) {
+    out.notes = validateOptionalText(raw.notes, 'notes', 500);
+  }
+
+  return out;
+}
+
+export interface ValidatedObligationLifecycleActionInput {
+  version: number;
+}
+
+export function validateObligationLifecycleActionInput(
+  body: unknown
+): ValidatedObligationLifecycleActionInput {
+  const raw = assertPlainObject(body, 'obligation lifecycle action');
+  assertAllowedKeys(raw, ['version'], 'obligation lifecycle action');
+  return {
+    version: validatePositiveVersion(raw.version, 'version'),
+  };
+}
+
+export interface ValidatedCloseObligationInput {
+  version: number;
+  closureStatus: 'closed' | 'foreclosed';
+  closureDate: string | null;
+  notes?: string | null;
+}
+
+export function validateCloseObligationInput(body: unknown): ValidatedCloseObligationInput {
+  const raw = assertPlainObject(body, 'obligation closure');
+  assertAllowedKeys(raw, ['version', 'closureStatus', 'closureDate', 'notes'], 'obligation closure');
+  const closureStatus =
+    raw.closureStatus === undefined
+      ? 'closed'
+      : validateEnum(raw.closureStatus, ['closed', 'foreclosed'] as const, 'closureStatus');
+  const out: ValidatedCloseObligationInput = {
+    version: validatePositiveVersion(raw.version, 'version'),
+    closureStatus,
+    closureDate: validateOptionalIsoDate(raw.closureDate, 'closureDate'),
+  };
+  if (raw.notes !== undefined) {
+    out.notes = validateOptionalText(raw.notes, 'notes', 500);
+  }
+  return out;
+}
+
+export interface ValidatedListObligationsQuery {
+  includeInactive: boolean;
+  lifecycleStatus?: ObligationLifecycleStatus;
+  obligationCategory?: FinancialObligationCategory;
+  borrowerRelationship?: ObligationBorrowerRelationship;
+}
+
+export function validateListObligationsQuery(
+  query: Record<string, unknown>
+): ValidatedListObligationsQuery {
+  assertAllowedKeys(
+    query,
+    ['includeInactive', 'lifecycleStatus', 'obligationCategory', 'borrowerRelationship'],
+    'query'
+  );
+  let includeInactive = true;
+  if (query.includeInactive !== undefined) {
+    if (query.includeInactive === 'true') includeInactive = true;
+    else if (query.includeInactive === 'false') includeInactive = false;
+    else validationError('includeInactive must be "true" or "false"');
+  }
+  const out: ValidatedListObligationsQuery = { includeInactive };
+  if (query.lifecycleStatus !== undefined) {
+    out.lifecycleStatus = validateEnum(
+      query.lifecycleStatus,
+      ALLOWED_OBLIGATION_LIFECYCLE_STATUSES,
+      'lifecycleStatus'
+    );
+  }
+  if (query.obligationCategory !== undefined) {
+    out.obligationCategory = validateEnum(
+      query.obligationCategory,
+      ALLOWED_OBLIGATION_CATEGORIES,
+      'obligationCategory'
+    );
+  }
+  if (query.borrowerRelationship !== undefined) {
+    out.borrowerRelationship = validateEnum(
+      query.borrowerRelationship,
+      ALLOWED_BORROWER_RELATIONSHIPS,
+      'borrowerRelationship'
+    );
+  }
+  return out;
 }
 
 export interface ValidatedCreateVehicleRelationshipInput {

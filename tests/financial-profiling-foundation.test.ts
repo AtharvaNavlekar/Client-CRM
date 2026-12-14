@@ -1131,4 +1131,174 @@ describe('DP-CRM-002-B03: Database Constraints & Transaction Rollback Integrity'
   });
 });
 
+describe('DP-CRM-002-B04: Obligation Database Constraints & Transaction Rollback Atomicity', () => {
+  test('enforces migration 0012 CHECK constraints and rolls back failed obligation transactions cleanly', async () => {
+    const hydrated = await financialProfilingRepository.getHydratedProfileByLeadId(
+      'tenant-apex',
+      apexLeadA.id
+    );
+    assert.ok(hydrated, 'Expected hydrated profile for apexLeadA');
+    const profileId = hydrated.profile.id;
+    const now = new Date().toISOString();
+
+    // 1. repayment_known=false with non-null monthly_emi_minor rejected by cfo_amount_bounds_check
+    await assert.rejects(
+      financialProfilingRepository.insertObligation({
+        id: `cfo_bad_unk_${randomUUID().slice(0, 8)}`,
+        tenantId: 'tenant-apex',
+        financialProfileId: profileId,
+        obligationCategory: 'secured_loan',
+        obligationType: 'car_loan',
+        currency: 'INR',
+        repaymentKnown: false,
+        monthlyEmiMinor: 500_000,
+        active: true,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'Expected cfo_amount_bounds_check to reject repayment_known=false with non-null EMI'
+    );
+
+    // 2. customer_attributable_monthly_minor > monthly_emi_minor rejected by cfo_amount_bounds_check
+    await assert.rejects(
+      financialProfilingRepository.insertObligation({
+        id: `cfo_bad_attr_${randomUUID().slice(0, 8)}`,
+        tenantId: 'tenant-apex',
+        financialProfileId: profileId,
+        obligationCategory: 'secured_loan',
+        obligationType: 'home_loan',
+        borrowerRelationship: 'co_borrower',
+        currency: 'INR',
+        repaymentKnown: true,
+        monthlyEmiMinor: 1_000_000,
+        customerAttributableMonthlyMinor: 1_200_000,
+        active: true,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'Expected cfo_amount_bounds_check to reject attributable share > monthly_emi_minor'
+    );
+
+    // 3. remaining_tenure_months > original_tenure_months rejected by cfo_tenure_bounds_check
+    await assert.rejects(
+      financialProfilingRepository.insertObligation({
+        id: `cfo_bad_ten_${randomUUID().slice(0, 8)}`,
+        tenantId: 'tenant-apex',
+        financialProfileId: profileId,
+        obligationCategory: 'unsecured_loan',
+        obligationType: 'personal_loan',
+        currency: 'INR',
+        repaymentKnown: true,
+        monthlyEmiMinor: 500_000,
+        originalTenureMonths: 24,
+        remainingTenureMonths: 36,
+        active: true,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'Expected cfo_tenure_bounds_check to reject remaining_tenure_months > original_tenure_months'
+    );
+
+    // 4. Non-monotonic bounce counts (3m > 6m) rejected by cfo_repayment_history_check
+    await assert.rejects(
+      financialProfilingRepository.insertObligation({
+        id: `cfo_bad_bnc_${randomUUID().slice(0, 8)}`,
+        tenantId: 'tenant-apex',
+        financialProfileId: profileId,
+        obligationCategory: 'unsecured_loan',
+        obligationType: 'personal_loan',
+        currency: 'INR',
+        repaymentKnown: true,
+        monthlyEmiMinor: 500_000,
+        bounceCount3m: 4,
+        bounceCount6m: 2,
+        active: true,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'Expected cfo_repayment_history_check to reject bounce_count_3m > bounce_count_6m'
+    );
+
+    // 5. version < 1 rejected by cfo_version_check
+    await assert.rejects(
+      financialProfilingRepository.insertObligation({
+        id: `cfo_bad_ver_${randomUUID().slice(0, 8)}`,
+        tenantId: 'tenant-apex',
+        financialProfileId: profileId,
+        obligationCategory: 'secured_loan',
+        obligationType: 'car_loan',
+        currency: 'INR',
+        repaymentKnown: true,
+        monthlyEmiMinor: 500_000,
+        active: true,
+        version: 0,
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'Expected cfo_version_check to reject version < 1'
+    );
+
+    // 6. Transaction rollback leaves obligations and profile monthlyExistingObligationsMinor unchanged
+    const beforeObls = await financialProfilingRepository.listObligationsByProfileId(
+      'tenant-apex',
+      profileId,
+      { activeOnly: false }
+    );
+    const beforeTotal = (await financialProfilingRepository.findProfileById('tenant-apex', profileId))!
+      .monthlyExistingObligationsMinor;
+    const rolledBackId = `cfo_rb_${randomUUID().slice(0, 8)}`;
+
+    await assert.rejects(
+      withTenantTransaction('tenant-apex', apexOwner.id, async (tx) => {
+        await financialProfilingRepository.insertObligation(
+          {
+            id: rolledBackId,
+            tenantId: 'tenant-apex',
+            financialProfileId: profileId,
+            obligationCategory: 'unsecured_loan',
+            obligationType: 'personal_loan',
+            lenderName: 'Rollback Synthetic Bank',
+            currency: 'INR',
+            repaymentKnown: true,
+            monthlyEmiMinor: 999_900,
+            active: true,
+            version: 1,
+            createdBy: apexOwner.id,
+            updatedBy: apexOwner.id,
+            createdAt: now,
+            updatedAt: now,
+          },
+          tx
+        );
+        await financialProfilingRepository.recomputeAndPersistProfileTotals(
+          'tenant-apex',
+          profileId,
+          apexOwner.id,
+          tx,
+          { invalidateVerification: true, bumpVersion: true }
+        );
+        throw new Error('Simulated mid-transaction obligation failure');
+      }),
+      /Simulated mid-transaction obligation failure/
+    );
+
+    const afterObls = await financialProfilingRepository.listObligationsByProfileId(
+      'tenant-apex',
+      profileId,
+      { activeOnly: false }
+    );
+    const afterProfile = await financialProfilingRepository.findProfileById('tenant-apex', profileId);
+    assert.equal(afterObls.length, beforeObls.length);
+    assert.equal(
+      afterObls.some((r) => r.id === rolledBackId),
+      false
+    );
+    assert.equal(afterProfile?.monthlyExistingObligationsMinor, beforeTotal);
+  });
+});
+
 

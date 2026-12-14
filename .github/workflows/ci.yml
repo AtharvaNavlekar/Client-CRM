@@ -136,7 +136,7 @@ jobs:
       - name: Verify patched migration generation toolchain
         run: ./node_modules/.bin/drizzle-kit generate --dialect=postgresql --schema=./server/db/schema.ts --out="$RUNNER_TEMP/dp-schema-check"
 
-      - name: Verify real PostgreSQL upgrade from migration 0009 through 0011
+      - name: Verify real PostgreSQL upgrade from migration 0009 through 0012
         run: ./node_modules/.bin/tsx tests/financial-provenance-upgrade.test.ts
 
       - name: Start API server and verify external PostgreSQL readiness

@@ -8,6 +8,7 @@ import { AppError } from '../middleware/errorHandler';
 const supported = new Set(['/api/leads','/api/calls','/api/messages','/api/tickets','/api/leads/import','/api/leads/bulk-update']);
 const supportedPatterns: readonly RegExp[] = [
   /^\/api\/leads\/[A-Za-z0-9_-]{1,100}\/financial-profile\/incomes$/,
+  /^\/api\/leads\/[A-Za-z0-9_-]{1,100}\/financial-profile\/obligations$/,
 ];
 function isSupportedPath(path: string): boolean {
   return supported.has(path) || supportedPatterns.some((pattern) => pattern.test(path));

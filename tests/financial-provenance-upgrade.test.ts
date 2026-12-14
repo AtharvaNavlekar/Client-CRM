@@ -8,7 +8,7 @@ import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 
-test('migration 0010 upgrades synthetic PostgreSQL 0009 data without changing RLS, policies or grants', async () => {
+test('migrations 0010 through 0012 upgrade synthetic PostgreSQL 0009 data without changing RLS, policies or grants', async () => {
   // Explicitly limited to disposable CI PostgreSQL; never operate against live data.
   assert.equal(process.env.CI, 'true');
   assert.notEqual(process.env.NODE_ENV, 'production');
@@ -30,7 +30,11 @@ test('migration 0010 upgrades synthetic PostgreSQL 0009 data without changing RL
       journal.entries.some((entry: { tag: string }) => entry.tag === '0010_financial_profile_provenance'),
       'Expected 0010_financial_profile_provenance in migration journal'
     );
-    assert.equal(journal.entries.at(-1).tag, '0011_income_employment_profiling');
+    assert.ok(
+      journal.entries.some((entry: { tag: string }) => entry.tag === '0011_income_employment_profiling'),
+      'Expected 0011_income_employment_profiling in migration journal'
+    );
+    assert.equal(journal.entries.at(-1).tag, '0012_financial_obligations_profiling');
     fs.writeFileSync(journalPath, JSON.stringify({ ...journal, entries: journal.entries.slice(0, 10) }));
     await admin`CREATE DATABASE ${admin(name)} TEMPLATE template0`;
     created = true;
@@ -59,19 +63,33 @@ test('migration 0010 upgrades synthetic PostgreSQL 0009 data without changing RL
         VALUES (${profileId},${tenant},${lead},'salaried','Mumbai',now(),now(),${actor},${actor})`;
       await sql`INSERT INTO customer_income_employment(id,tenant_id,financial_profile_id,employment_type,employer_or_business_name,currency,gross_monthly_income_minor,net_monthly_income_minor,is_primary,active,created_at,updated_at)
         VALUES (${'income-upgrade-' + suffix},${tenant},${profileId},'salaried','Synthetic Employer','INR',10000000,8000000,true,true,now(),now())`;
+      await sql`INSERT INTO customer_financial_obligations(id,tenant_id,financial_profile_id,obligation_type,lender_name,currency,monthly_emi_minor,outstanding_principal_minor,remaining_tenure_months,to_be_foreclosed,active,notes,created_at,updated_at)
+        VALUES (${'obligation-upgrade-' + suffix},${tenant},${profileId},'home_loan','Synthetic Housing Bank','INR',3500000,250000000,120,false,true,'Historical 0009 obligation',now(),now())`;
     }
     const beforeData = Array.from(await sql`SELECT to_jsonb(p) AS record FROM customer_financial_profiles p ORDER BY id`);
     const beforeIncomeData = Array.from(await sql`SELECT to_jsonb(i) AS record FROM customer_income_employment i ORDER BY id`);
+    const beforeObligationData = Array.from(await sql`SELECT to_jsonb(o) AS record FROM customer_financial_obligations o ORDER BY id`);
     const beforeCatalog = await catalog();
     assert.equal(beforeCatalog.tables.length, 28);
     assert.equal(beforeData.length, 2);
     assert.equal(beforeIncomeData.length, 2);
+    assert.equal(beforeObligationData.length, 2);
     await migrate(database, { migrationsFolder: full });
     assert.deepEqual(await catalog(), beforeCatalog);
     const afterData = Array.from(await sql`SELECT to_jsonb(p)-'information_source'-'verification_status' AS record FROM customer_financial_profiles p ORDER BY id`);
     assert.deepEqual(afterData, beforeData);
     const afterIncomeData = Array.from(await sql`SELECT to_jsonb(i)-'income_known'-'version' AS record FROM customer_income_employment i ORDER BY id`);
     assert.deepEqual(afterIncomeData, beforeIncomeData);
+    const afterObligationData = Array.from(await sql`SELECT id, tenant_id, financial_profile_id, obligation_type, lender_name, currency, monthly_emi_minor, outstanding_principal_minor, remaining_tenure_months, to_be_foreclosed, active, notes FROM customer_financial_obligations ORDER BY id`);
+    assert.equal(afterObligationData.length, 2);
+    for (let idx = 0; idx < afterObligationData.length; idx++) {
+      const prev = beforeObligationData[idx].record as Record<string, unknown>;
+      const curr = afterObligationData[idx] as Record<string, unknown>;
+      assert.equal(curr.id, prev.id);
+      assert.equal(curr.obligation_type, prev.obligation_type);
+      assert.equal(Number(curr.monthly_emi_minor), Number(prev.monthly_emi_minor));
+      assert.equal(curr.notes, prev.notes);
+    }
     const provenance = await sql`SELECT information_source, verification_status FROM customer_financial_profiles ORDER BY id`;
     assert.equal(provenance.length, 2);
     for (const row of provenance) {
@@ -84,22 +102,44 @@ test('migration 0010 upgrades synthetic PostgreSQL 0009 data without changing RL
       assert.equal(row.income_known, true);
       assert.equal(row.version, 1);
     }
+    const upgradedObligations = await sql`SELECT obligation_category, borrower_relationship, information_source, verification_status, repayment_known, overdue_status, is_restructured, is_settled, lifecycle_status, version FROM customer_financial_obligations ORDER BY id`;
+    assert.equal(upgradedObligations.length, 2);
+    for (const row of upgradedObligations) {
+      assert.equal(row.obligation_category, 'other_declared');
+      assert.equal(row.borrower_relationship, 'primary_borrower');
+      assert.equal(row.information_source, 'not_recorded');
+      assert.equal(row.verification_status, 'unverified');
+      assert.equal(row.repayment_known, true);
+      assert.equal(row.overdue_status, 'unknown');
+      assert.equal(row.is_restructured, false);
+      assert.equal(row.is_settled, false);
+      assert.equal(row.lifecycle_status, 'active');
+      assert.equal(row.version, 1);
+    }
     await sql.begin(async tx => {
       await tx`SET LOCAL ROLE dialpulse_tenant_runtime`;
       assert.equal((await tx`SELECT id FROM customer_financial_profiles`).length, 0);
       assert.equal((await tx`SELECT id FROM customer_income_employment`).length, 0);
+      assert.equal((await tx`SELECT id FROM customer_financial_obligations`).length, 0);
       await tx`SELECT set_config('dialpulse.tenant_id','tenant-upgrade-a',true)`;
       const rows = await tx`SELECT id FROM customer_financial_profiles`;
       assert.deepEqual(rows.map(r => r.id), ['profile-upgrade-a']);
       const incomeRows = await tx`SELECT id FROM customer_income_employment`;
       assert.deepEqual(incomeRows.map(r => r.id), ['income-upgrade-a']);
+      const obligationRows = await tx`SELECT id FROM customer_financial_obligations`;
+      assert.deepEqual(obligationRows.map(r => r.id), ['obligation-upgrade-a']);
       assert.equal((await tx`UPDATE customer_financial_profiles SET information_source='staff_entered' WHERE id='profile-upgrade-b' RETURNING id`).length, 0);
       assert.equal((await tx`UPDATE customer_income_employment SET version=2 WHERE id='income-upgrade-b' RETURNING id`).length, 0);
+      assert.equal((await tx`UPDATE customer_financial_obligations SET version=2 WHERE id='obligation-upgrade-b' RETURNING id`).length, 0);
     });
     await assert.rejects(sql`UPDATE customer_financial_profiles SET information_source='invalid' WHERE id='profile-upgrade-a'`, { code: '23514' });
     await assert.rejects(sql`UPDATE customer_financial_profiles SET verification_status='invalid' WHERE id='profile-upgrade-a'`, { code: '23514' });
     await assert.rejects(sql`INSERT INTO customer_income_employment(id,tenant_id,financial_profile_id,employment_type,employer_or_business_name,currency,gross_monthly_income_minor,net_monthly_income_minor,is_primary,active,created_at,updated_at) VALUES ('income-dup-primary','tenant-upgrade-a','profile-upgrade-a','rental','Synthetic Lease','INR',2000000,2000000,true,true,now(),now())`, { code: '23505' });
     await assert.rejects(sql`UPDATE customer_income_employment SET active=false WHERE id='income-upgrade-a'`, { code: '23514' });
+    await assert.rejects(sql`UPDATE customer_financial_obligations SET lifecycle_status='invalid_state' WHERE id='obligation-upgrade-a'`, { code: '23514' });
+    await assert.rejects(sql`UPDATE customer_financial_obligations SET repayment_known=false WHERE id='obligation-upgrade-a'`, { code: '23514' });
+    await assert.rejects(sql`UPDATE customer_financial_obligations SET bounce_count_3m=5, bounce_count_6m=2 WHERE id='obligation-upgrade-a'`, { code: '23514' });
+    await assert.rejects(sql`UPDATE customer_financial_obligations SET version=0 WHERE id='obligation-upgrade-a'`, { code: '23514' });
     await migrate(database, { migrationsFolder: full });
     const [{ count }] = await sql`SELECT count(*)::int AS count FROM drizzle.__drizzle_migrations`;
     assert.equal(count, journal.entries.length, 'Repeated migration must not add journal entries');

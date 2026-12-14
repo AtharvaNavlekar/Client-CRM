@@ -85,6 +85,13 @@
       "when": 1797266232829,
       "tag": "0011_income_employment_profiling",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797269187909,
+      "tag": "0012_financial_obligations_profiling",
+      "breakpoints": true
     }
   ]
 }

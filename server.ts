@@ -3265,6 +3265,15 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   targetApp.post('/api/leads/:leadId/financial-profile/incomes/:incomeId/reactivate', tenantRoute(financialProfilingHandlers.reactivateIncome));
   targetApp.post('/api/leads/:leadId/financial-profile/incomes/:incomeId/set-primary', tenantRoute(financialProfilingHandlers.setPrimaryIncome));
 
+  // DP-CRM-002-B04: customer financial obligations and existing loan profiling operations.
+  targetApp.get('/api/leads/:leadId/financial-profile/obligations', tenantRoute(financialProfilingHandlers.listObligations));
+  targetApp.post('/api/leads/:leadId/financial-profile/obligations', tenantRoute(financialProfilingHandlers.createObligation));
+  targetApp.get('/api/leads/:leadId/financial-profile/obligations/:obligationId', tenantRoute(financialProfilingHandlers.getObligation));
+  targetApp.put('/api/leads/:leadId/financial-profile/obligations/:obligationId', tenantRoute(financialProfilingHandlers.updateObligation));
+  targetApp.post('/api/leads/:leadId/financial-profile/obligations/:obligationId/deactivate', tenantRoute(financialProfilingHandlers.deactivateObligation));
+  targetApp.post('/api/leads/:leadId/financial-profile/obligations/:obligationId/reactivate', tenantRoute(financialProfilingHandlers.reactivateObligation));
+  targetApp.post('/api/leads/:leadId/financial-profile/obligations/:obligationId/close', tenantRoute(financialProfilingHandlers.closeObligation));
+
   // 404 handler for API routes
   targetApp.all('/api/*', (req, res, next) => {
     next(new AppError('NOT_FOUND', 404, `Route ${req.method} ${req.path} not found`));
