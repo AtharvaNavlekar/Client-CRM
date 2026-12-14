@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { pgTable, text, timestamp, boolean, jsonb, integer, bigint, real, index, unique, foreignKey, check } from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, boolean, jsonb, integer, bigint, real, index, unique, foreignKey, check, pgPolicy } from 'drizzle-orm/pg-core';
 
 export const sessions = pgTable('sessions', {
   id: text('id').primaryKey(), // Session ID
@@ -21,11 +21,13 @@ export const sessions = pgTable('sessions', {
   lastUsedUserAgent: text('last_used_user_agent')
 }, (table) => {
   return {
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '') AND user_id = NULLIF(current_setting('dialpulse.actor_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '') AND user_id = NULLIF(current_setting('dialpulse.actor_id', true), '')") }),
+  controlScopePolicy: pgPolicy("dialpulse_control_scope", { as: 'permissive', for: 'all', to: "dialpulse_control_runtime", using: sql.raw("true"), withCheck: sql.raw("true") }),
     userIdIdx: index('idx_sessions_user_id').on(table.userId),
     tokenFamilyIdIdx: index('idx_sessions_token_family_id').on(table.tokenFamilyId),
     refreshTokenHashIdx: index('idx_sessions_refresh_token_hash').on(table.refreshTokenHash)
   };
-});
+}).enableRLS();
 
 export const tenants = pgTable('tenants', {
   id: text('id').primaryKey(),
@@ -42,7 +44,10 @@ export const tenants = pgTable('tenants', {
   leadCap: integer('lead_cap'),
   userCap: integer('user_cap'),
   timezone: text('timezone').default('Asia/Kolkata'), // IANA timezone for compliance
-});
+}, () => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
+  controlScopePolicy: pgPolicy("dialpulse_control_scope", { as: 'permissive', for: 'all', to: "dialpulse_control_runtime", using: sql.raw("true"), withCheck: sql.raw("true") }),
+})).enableRLS();
 
 export const users = pgTable('users', {
   id: text('id').primaryKey(),
@@ -58,11 +63,13 @@ export const users = pgTable('users', {
   teamId: text('team_id'),
   managesTeamIds: jsonb('manages_team_ids'), // array of strings
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
+  controlScopePolicy: pgPolicy("dialpulse_control_scope", { as: 'permissive', for: 'all', to: "dialpulse_control_runtime", using: sql.raw("true"), withCheck: sql.raw("true") }),
     usersTenantIdIdUnique: unique('users_tenant_id_id_unique').on(table.tenantId, table.id),
     usersTenantFk: foreignKey({ name: 'users_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
     usersTenantTeamFk: foreignKey({ name: 'users_tenant_team_fk', columns: [table.tenantId, table.teamId], foreignColumns: [teams.tenantId, teams.id] }),
-    usersTeamRequiresTenant: check('users_team_requires_tenant', sql`${table.teamId} IS NULL OR ${table.tenantId} IS NOT NULL`)
-}));
+    usersTeamRequiresTenant: check('users_team_requires_tenant', sql.raw("\"team_id\" IS NULL OR \"tenant_id\" IS NOT NULL"))
+})).enableRLS();
 
 export const mfaFactors = pgTable('mfa_factors', {
   userId: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
@@ -73,7 +80,10 @@ export const mfaFactors = pgTable('mfa_factors', {
   pendingSessionId: text('pending_session_id'),
   recoveryHashes: jsonb('recovery_hashes').$type<string[]>().notNull().default([]),
   lastCounter: integer('last_counter').notNull().default(-1)
-});
+}, () => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("user_id = NULLIF(current_setting('dialpulse.actor_id', true), '') AND EXISTS (SELECT 1 FROM public.users u WHERE u.id = user_id AND u.tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''))"), withCheck: sql.raw("user_id = NULLIF(current_setting('dialpulse.actor_id', true), '') AND EXISTS (SELECT 1 FROM public.users u WHERE u.id = user_id AND u.tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''))") }),
+  controlScopePolicy: pgPolicy("dialpulse_control_scope", { as: 'permissive', for: 'all', to: "dialpulse_control_runtime", using: sql.raw("true"), withCheck: sql.raw("true") }),
+})).enableRLS();
 
 export const teams = pgTable('teams', {
   id: text('id').primaryKey(),
@@ -81,18 +91,20 @@ export const teams = pgTable('teams', {
   location: text('location').notNull(),
   tenantId: text('tenant_id'),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
     teamsTenantIdIdUnique: unique('teams_tenant_id_id_unique').on(table.tenantId, table.id),
     teamsTenantFk: foreignKey({ name: 'teams_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
-    teamsTenantRequired: check('teams_tenant_required', sql`${table.tenantId} IS NOT NULL`)
-}));
+    teamsTenantRequired: check('teams_tenant_required', sql.raw("\"tenant_id\" IS NOT NULL"))
+})).enableRLS();
 
 export const tenantLeadKeys = pgTable('tenant_lead_keys', {
   id: text('id').primaryKey(),
   tenantId: text('tenant_id').notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   tenantIdIdUnique: unique('tenant_lead_keys_tenant_id_id_unique').on(table.tenantId, table.id),
   tenantFk: foreignKey({ name: 'tenant_lead_keys_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] })
-}));
+})).enableRLS();
 
 export const leads = pgTable('leads', {
   id: text('id').primaryKey(),
@@ -122,18 +134,19 @@ export const leads = pgTable('leads', {
   customFields: jsonb('custom_fields'),
 }, (table) => {
   return {
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
     leadsTenantIdIdUnique: unique('leads_tenant_id_id_unique').on(table.tenantId, table.id),
     leadsTenantIdentityFk: foreignKey({ name: 'leads_tenant_identity_fk', columns: [table.tenantId, table.id], foreignColumns: [tenantLeadKeys.tenantId, tenantLeadKeys.id] }),
     leadsTenantFk: foreignKey({ name: 'leads_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
     leadsTenantAssigneeFk: foreignKey({ name: 'leads_tenant_assignee_fk', columns: [table.tenantId, table.assignedRepId], foreignColumns: [users.tenantId, users.id] }),
     leadsTenantTeamFk: foreignKey({ name: 'leads_tenant_team_fk', columns: [table.tenantId, table.teamId], foreignColumns: [teams.tenantId, teams.id] }),
-    leadsTenantRequired: check('leads_tenant_required', sql`${table.tenantId} IS NOT NULL`),
+    leadsTenantRequired: check('leads_tenant_required', sql.raw("\"tenant_id\" IS NOT NULL")),
     tenantStageIdx: index('idx_leads_tenant_stage').on(table.tenantId, table.stage),
     tenantRepIdx: index('idx_leads_tenant_rep').on(table.tenantId, table.assignedRepId),
     tenantCreatedIdx: index('idx_leads_tenant_created').on(table.tenantId, table.createdDate),
     tenantTeamIdx: index('idx_leads_tenant_team').on(table.tenantId, table.teamId)
   };
-});
+}).enableRLS();
 
 export const calls = pgTable('calls', {
   id: text('id').primaryKey(),
@@ -152,7 +165,8 @@ export const calls = pgTable('calls', {
   recordingSimulated: boolean('recording_simulated'),
 }, (table) => {
   return {
-    callsTenantRequired: check('calls_tenant_required', sql`${table.tenantId} IS NOT NULL`),
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
+    callsTenantRequired: check('calls_tenant_required', sql.raw("\"tenant_id\" IS NOT NULL")),
     callsTenantFk: foreignKey({ name: 'calls_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
     callsTenantLeadFk: foreignKey({ name: 'calls_tenant_lead_fk', columns: [table.tenantId, table.leadId], foreignColumns: [tenantLeadKeys.tenantId, tenantLeadKeys.id] }),
     callsTenantRepFk: foreignKey({ name: 'calls_tenant_rep_fk', columns: [table.tenantId, table.repId], foreignColumns: [users.tenantId, users.id] }),
@@ -161,7 +175,7 @@ export const calls = pgTable('calls', {
     tenantRepIdx: index('idx_calls_tenant_rep').on(table.tenantId, table.repId),
     tenantTimeIdx: index('idx_calls_tenant_time').on(table.tenantId, table.timestamp)
   };
-});
+}).enableRLS();
 
 export const messages = pgTable('messages', {
   id: text('id').primaryKey(),
@@ -178,7 +192,8 @@ export const messages = pgTable('messages', {
   retryCount: integer('retry_count'),
 }, (table) => {
   return {
-    messagesTenantRequired: check('messages_tenant_required', sql`${table.tenantId} IS NOT NULL`),
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
+    messagesTenantRequired: check('messages_tenant_required', sql.raw("\"tenant_id\" IS NOT NULL")),
     messagesTenantFk: foreignKey({ name: 'messages_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
     messagesTenantLeadFk: foreignKey({ name: 'messages_tenant_lead_fk', columns: [table.tenantId, table.leadId], foreignColumns: [tenantLeadKeys.tenantId, tenantLeadKeys.id] }),
     messagesTenantRepFk: foreignKey({ name: 'messages_tenant_rep_fk', columns: [table.tenantId, table.repId], foreignColumns: [users.tenantId, users.id] }),
@@ -186,7 +201,7 @@ export const messages = pgTable('messages', {
     tenantLeadIdx: index('idx_messages_tenant_lead').on(table.tenantId, table.leadId),
     tenantTimeIdx: index('idx_messages_tenant_time').on(table.tenantId, table.timestamp)
   };
-});
+}).enableRLS();
 
 export const tickets = pgTable('tickets', {
   id: text('id').primaryKey(),
@@ -201,7 +216,8 @@ export const tickets = pgTable('tickets', {
   assignedRepId: text('assigned_rep_id'),
 }, (table) => {
   return {
-    ticketsTenantRequired: check('tickets_tenant_required', sql`${table.tenantId} IS NOT NULL`),
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
+    ticketsTenantRequired: check('tickets_tenant_required', sql.raw("\"tenant_id\" IS NOT NULL")),
     ticketsTenantFk: foreignKey({ name: 'tickets_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
     ticketsTenantLeadFk: foreignKey({ name: 'tickets_tenant_lead_fk', columns: [table.tenantId, table.leadId], foreignColumns: [tenantLeadKeys.tenantId, tenantLeadKeys.id] }),
     ticketsTenantRepFk: foreignKey({ name: 'tickets_tenant_rep_fk', columns: [table.tenantId, table.assignedRepId], foreignColumns: [users.tenantId, users.id] }),
@@ -209,7 +225,7 @@ export const tickets = pgTable('tickets', {
     tenantRepIdx: index('idx_tickets_tenant_rep').on(table.tenantId, table.assignedRepId),
     tenantLeadIdx: index('idx_tickets_tenant_lead').on(table.tenantId, table.leadId)
   };
-});
+}).enableRLS();
 
 export const ticketReplies = pgTable('ticket_replies', {
   id: text('id').primaryKey(),
@@ -219,8 +235,9 @@ export const ticketReplies = pgTable('ticket_replies', {
   text: text('text').notNull(),
   timestamp: timestamp('timestamp', { mode: 'string' }).notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("EXISTS (SELECT 1 FROM public.tickets t WHERE t.id = ticket_id AND t.tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''))"), withCheck: sql.raw("EXISTS (SELECT 1 FROM public.tickets t WHERE t.id = ticket_id AND t.tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''))") }),
     ticketRepliesTicketFk: foreignKey({ name: 'ticket_replies_ticket_fk', columns: [table.ticketId], foreignColumns: [tickets.id] })
-}));
+})).enableRLS();
 
 export const auditLogs = pgTable('audit_logs', {
   id: text('id').primaryKey(),
@@ -243,13 +260,15 @@ export const auditLogs = pgTable('audit_logs', {
   metadata: jsonb('metadata')
 }, (table) => {
   return {
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
+  controlScopePolicy: pgPolicy("dialpulse_control_scope", { as: 'permissive', for: 'all', to: "dialpulse_control_runtime", using: sql.raw("true"), withCheck: sql.raw("true") }),
     tenantTimeIdx: index('idx_audit_tenant_time').on(table.tenantId, table.occurredAt),
     actorTimeIdx: index('idx_audit_actor_time').on(table.actorUserId, table.occurredAt),
     actingAsTimeIdx: index('idx_audit_acting_as_time').on(table.actingAsUserId, table.occurredAt),
     eventTimeIdx: index('idx_audit_event_time').on(table.eventType, table.occurredAt),
     requestIdx: index('idx_audit_request').on(table.requestId)
   };
-});
+}).enableRLS();
 
 export const impersonationSessions = pgTable('impersonation_sessions', {
   id: text('id').primaryKey(),
@@ -356,8 +375,10 @@ export const complianceRules = pgTable('compliance_rules', {
   updatedBy: text('updated_by'),
   version: integer('version').notNull().default(1),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
+  controlScopePolicy: pgPolicy("dialpulse_control_scope", { as: 'permissive', for: 'all', to: "dialpulse_control_runtime", using: sql.raw("true"), withCheck: sql.raw("true") }),
     complianceRulesTenantFk: foreignKey({ name: 'compliance_rules_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] })
-}));
+})).enableRLS();
 
 export const jobs = pgTable('jobs', {
   id: text('id').primaryKey(),
@@ -376,13 +397,15 @@ export const jobs = pgTable('jobs', {
   failedAt: timestamp('failed_at', { mode: 'string' })
 }, (table) => {
   return {
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
+  controlScopePolicy: pgPolicy("dialpulse_control_scope", { as: 'permissive', for: 'all', to: "dialpulse_control_runtime", using: sql.raw("true"), withCheck: sql.raw("true") }),
     jobsTenantFk: foreignKey({ name: 'jobs_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
     jobsTenantCreatorFk: foreignKey({ name: 'jobs_tenant_creator_fk', columns: [table.tenantId, table.createdBy], foreignColumns: [users.tenantId, users.id] }),
     tenantStatusIdx: index('idx_jobs_tenant_status').on(table.tenantId, table.status),
     tenantTypeIdx: index('idx_jobs_tenant_type').on(table.tenantId, table.type),
     queueJobIdIdx: index('idx_jobs_queue_job_id').on(table.queueJobId)
   };
-});
+}).enableRLS();
 
 export const aiUsage = pgTable('ai_usage', {
   id: text('id').primaryKey(),
@@ -395,18 +418,21 @@ export const aiUsage = pgTable('ai_usage', {
   occurredAt: timestamp('occurred_at', { mode: 'string' }).notNull(),
 }, (table) => {
   return {
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
     aiUsageTenantFk: foreignKey({ name: 'ai_usage_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
     aiUsageTenantUserFk: foreignKey({ name: 'ai_usage_tenant_user_fk', columns: [table.tenantId, table.userId], foreignColumns: [users.tenantId, users.id] }),
     tenantTimeIdx: index('idx_ai_usage_tenant_time').on(table.tenantId, table.occurredAt)
   };
-});
+}).enableRLS();
 
 export const tenantSettings = pgTable('tenant_settings', {
   tenantId: text('tenant_id').primaryKey(),
   settings: jsonb('settings').notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
+  controlScopePolicy: pgPolicy("dialpulse_control_scope", { as: 'permissive', for: 'all', to: "dialpulse_control_runtime", using: sql.raw("true"), withCheck: sql.raw("true") }),
     tenantSettingsTenantFk: foreignKey({ name: 'tenant_settings_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] })
-}));
+})).enableRLS();
 
 // Per-actor request deduplication; no auth credentials or media stored here.
 export const requestReceipts = pgTable('request_receipts', {
@@ -417,10 +443,11 @@ export const requestReceipts = pgTable('request_receipts', {
   response: jsonb('response').notNull(),
   statusCode: integer('status_code').notNull(),
   expiresAt: timestamp('expires_at', { mode: 'string' }).notNull()
-}, table => ({
+}, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_receipt_actor_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '') AND actor_id = NULLIF(current_setting('dialpulse.actor_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '') AND actor_id = NULLIF(current_setting('dialpulse.actor_id', true), '')") }),
   tenantActorFk: foreignKey({ name: 'request_receipts_tenant_actor_fk', columns: [table.tenantId, table.actorId], foreignColumns: [users.tenantId, users.id] }),
   expiryIdx: index('request_receipts_expiry_idx').on(table.tenantId, table.actorId, table.expiresAt)
-}));
+})).enableRLS();
 
 // ============================================================================
 // DP-CRM-002-A: AUTOMOTIVE FINANCE — TENANT-CONFIGURABLE LOAN PRODUCTS
@@ -451,6 +478,7 @@ export const loanProducts = pgTable('loan_products', {
   createdBy: text('created_by').notNull(),
   updatedBy: text('updated_by').notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   tenantIdentityUnique: unique('loan_products_tenant_id_id_unique').on(table.tenantId, table.id),
   tenantCodeUnique: unique('loan_products_tenant_code_unique').on(table.tenantId, table.code),
   tenantFk: foreignKey({ name: 'loan_products_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
@@ -464,7 +492,7 @@ export const loanProducts = pgTable('loan_products', {
   tenureBoundsCheck: check('loan_products_tenure_bounds_check', sql`${table.minTenureMonths} >= 1 AND ${table.maxTenureMonths} >= ${table.minTenureMonths} AND ${table.maxTenureMonths} <= 600`),
   rateTypeCheck: check('loan_products_rate_type_check', sql`${table.interestRateType} IN ('unconfigured','fixed','reducing_balance','floating','flat','hybrid')`),
   revisionCheck: check('loan_products_revision_check', sql`${table.currentRevisionNumber} >= 1 AND ${table.version} >= 1`),
-}));
+})).enableRLS();
 
 export const loanProductPolicyRevisions = pgTable('loan_product_policy_revisions', {
   id: text('id').primaryKey(),
@@ -483,6 +511,7 @@ export const loanProductPolicyRevisions = pgTable('loan_product_policy_revisions
   createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
   createdBy: text('created_by').notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   tenantIdentityUnique: unique('lp_revisions_tenant_id_id_unique').on(table.tenantId, table.id),
   tenantProductIdentityUnique: unique('lp_revisions_tenant_product_id_unique').on(table.tenantId, table.productId, table.id),
   productRevisionUnique: unique('lp_revisions_product_rev_unique').on(table.tenantId, table.productId, table.revisionNumber),
@@ -494,7 +523,7 @@ export const loanProductPolicyRevisions = pgTable('loan_product_policy_revisions
   amountBoundsCheck: check('lp_revisions_amount_bounds_check', sql`${table.minAmountMinor} >= 0 AND ${table.maxAmountMinor} >= ${table.minAmountMinor}`),
   tenureBoundsCheck: check('lp_revisions_tenure_bounds_check', sql`${table.minTenureMonths} >= 1 AND ${table.maxTenureMonths} >= ${table.minTenureMonths} AND ${table.maxTenureMonths} <= 600`),
   revisionNumberCheck: check('lp_revisions_number_check', sql`${table.revisionNumber} >= 1`),
-}));
+})).enableRLS();
 
 export const loanProductEligibilityRules = pgTable('loan_product_eligibility_rules', {
   id: text('id').primaryKey(),
@@ -514,6 +543,7 @@ export const loanProductEligibilityRules = pgTable('loan_product_eligibility_rul
   createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
   updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   revisionRuleUnique: unique('lp_eligibility_rev_rule_unique').on(table.tenantId, table.revisionId, table.ruleKey),
   tenantFk: foreignKey({ name: 'lp_eligibility_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
   productFk: foreignKey({ name: 'lp_eligibility_tenant_product_fk', columns: [table.tenantId, table.productId], foreignColumns: [loanProducts.tenantId, loanProducts.id] }).onDelete('cascade'),
@@ -521,7 +551,7 @@ export const loanProductEligibilityRules = pgTable('loan_product_eligibility_rul
   revisionOrderIdx: index('idx_lp_eligibility_revision').on(table.tenantId, table.revisionId, table.sortOrder),
   ruleTypeCheck: check('lp_eligibility_rule_type_check', sql`${table.ruleType} IN ('customer_category','income','age','employment','vehicle_age','credit_bureau','ltv','custom')`),
   operatorCheck: check('lp_eligibility_operator_check', sql`${table.operator} IN ('eq','neq','gt','gte','lt','lte','in','between','boolean','manual_review')`),
-}));
+})).enableRLS();
 
 export const loanProductDocumentRequirements = pgTable('loan_product_document_requirements', {
   id: text('id').primaryKey(),
@@ -540,13 +570,14 @@ export const loanProductDocumentRequirements = pgTable('loan_product_document_re
   createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
   updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   revisionCodeUnique: unique('lp_documents_rev_code_unique').on(table.tenantId, table.revisionId, table.documentCode),
   tenantFk: foreignKey({ name: 'lp_documents_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
   productFk: foreignKey({ name: 'lp_documents_tenant_product_fk', columns: [table.tenantId, table.productId], foreignColumns: [loanProducts.tenantId, loanProducts.id] }).onDelete('cascade'),
   revisionFk: foreignKey({ name: 'lp_documents_tenant_revision_fk', columns: [table.tenantId, table.revisionId], foreignColumns: [loanProductPolicyRevisions.tenantId, loanProductPolicyRevisions.id] }).onDelete('cascade'),
   revisionOrderIdx: index('idx_lp_documents_revision').on(table.tenantId, table.revisionId, table.sortOrder),
   categoryCheck: check('lp_documents_category_check', sql`${table.category} IN ('identity','address','income','banking','vehicle','business','collateral','other')`),
-}));
+})).enableRLS();
 
 export const loanProductWorkflowStages = pgTable('loan_product_workflow_stages', {
   id: text('id').primaryKey(),
@@ -565,6 +596,7 @@ export const loanProductWorkflowStages = pgTable('loan_product_workflow_stages',
   createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
   updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   revisionStageUnique: unique('lp_workflow_rev_stage_unique').on(table.tenantId, table.revisionId, table.stageKey),
   tenantFk: foreignKey({ name: 'lp_workflow_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
   productFk: foreignKey({ name: 'lp_workflow_tenant_product_fk', columns: [table.tenantId, table.productId], foreignColumns: [loanProducts.tenantId, loanProducts.id] }).onDelete('cascade'),
@@ -573,7 +605,7 @@ export const loanProductWorkflowStages = pgTable('loan_product_workflow_stages',
   stageTypeCheck: check('lp_workflow_stage_type_check', sql`${table.stageType} IN ('intake','profiling','document_collection','eligibility_check','login','sanction','disbursement','handover','custom')`),
   ownerRoleCheck: check('lp_workflow_owner_role_check', sql`${table.ownerRole} IN ('telecaller','tl','tl_head','owner','cto','it')`),
   slaCheck: check('lp_workflow_sla_check', sql`${table.slaHours} IS NULL OR (${table.slaHours} >= 1 AND ${table.slaHours} <= 8760)`),
-}));
+})).enableRLS();
 
 // ============================================================================
 // DP-CRM-002-B01: CUSTOMER FINANCIAL PROFILING FOUNDATION
@@ -609,6 +641,7 @@ export const customerFinancialProfiles = pgTable('customer_financial_profiles', 
   createdBy: text('created_by').notNull(),
   updatedBy: text('updated_by').notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   tenantIdentityUnique: unique('cfp_tenant_id_id_unique').on(table.tenantId, table.id),
   tenantIdLeadUnique: unique('cfp_tenant_id_lead_unique').on(table.tenantId, table.id, table.leadId),
   tenantLeadUnique: unique('cfp_tenant_lead_unique').on(table.tenantId, table.leadId),
@@ -627,7 +660,7 @@ export const customerFinancialProfiles = pgTable('customer_financial_profiles', 
   bankingVintageCheck: check('cfp_banking_vintage_check', sql`${table.bankingVintageMonths} IS NULL OR (${table.bankingVintageMonths} >= 0 AND ${table.bankingVintageMonths} <= 720)`),
   moneyBoundsCheck: check('cfp_money_bounds_check', sql`${table.monthlyNetIncomeMinor} >= 0 AND ${table.monthlyExistingObligationsMinor} >= 0`),
   revisionVersionCheck: check('cfp_revision_version_check', sql`${table.currentRevisionNumber} >= 1 AND ${table.version} >= 1`),
-}));
+})).enableRLS();
 
 export const customerLoanEnquiries = pgTable('customer_loan_enquiries', {
   id: text('id').primaryKey(),
@@ -649,6 +682,7 @@ export const customerLoanEnquiries = pgTable('customer_loan_enquiries', {
   createdBy: text('created_by').notNull(),
   updatedBy: text('updated_by').notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   tenantIdentityUnique: unique('cle_tenant_id_id_unique').on(table.tenantId, table.id),
   tenantProfileIdUnique: unique('cle_tenant_profile_id_unique').on(table.tenantId, table.financialProfileId, table.id),
   tenantCodeUnique: unique('cle_tenant_code_unique').on(table.tenantId, table.enquiryCode),
@@ -668,7 +702,7 @@ export const customerLoanEnquiries = pgTable('customer_loan_enquiries', {
   amountBoundsCheck: check('cle_amount_bounds_check', sql`${table.requestedAmountMinor} > 0 AND (${table.downPaymentMinor} IS NULL OR ${table.downPaymentMinor} >= 0)`),
   tenureBoundsCheck: check('cle_tenure_bounds_check', sql`${table.requestedTenureMonths} >= 1 AND ${table.requestedTenureMonths} <= 600`),
   versionCheck: check('cle_version_check', sql`${table.version} >= 1`),
-}));
+})).enableRLS();
 
 export const customerIncomeEmployment = pgTable('customer_income_employment', {
   id: text('id').primaryKey(),
@@ -690,6 +724,7 @@ export const customerIncomeEmployment = pgTable('customer_income_employment', {
   createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
   updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   tenantIdentityUnique: unique('cie_tenant_id_id_unique').on(table.tenantId, table.id),
   tenantFk: foreignKey({ name: 'cie_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
   profileFk: foreignKey({ name: 'cie_tenant_profile_fk', columns: [table.tenantId, table.financialProfileId], foreignColumns: [customerFinancialProfiles.tenantId, customerFinancialProfiles.id] }).onDelete('cascade'),
@@ -699,7 +734,7 @@ export const customerIncomeEmployment = pgTable('customer_income_employment', {
   currencyCheck: check('cie_currency_check', sql`${table.currency} IN ('INR','USD','AED','GBP','EUR','SGD')`),
   incomeBoundsCheck: check('cie_income_bounds_check', sql`${table.grossMonthlyIncomeMinor} >= 0 AND ${table.netMonthlyIncomeMinor} >= 0 AND ${table.grossMonthlyIncomeMinor} >= ${table.netMonthlyIncomeMinor} AND (${table.annualTurnoverMinor} IS NULL OR ${table.annualTurnoverMinor} >= 0)`),
   tenureBoundsCheck: check('cie_tenure_bounds_check', sql`(${table.currentTenureMonths} IS NULL OR (${table.currentTenureMonths} >= 0 AND ${table.currentTenureMonths} <= 720)) AND (${table.totalExperienceMonths} IS NULL OR (${table.totalExperienceMonths} >= 0 AND ${table.totalExperienceMonths} <= 720))`),
-}));
+})).enableRLS();
 
 export const customerFinancialObligations = pgTable('customer_financial_obligations', {
   id: text('id').primaryKey(),
@@ -717,6 +752,7 @@ export const customerFinancialObligations = pgTable('customer_financial_obligati
   createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
   updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   tenantIdentityUnique: unique('cfo_tenant_id_id_unique').on(table.tenantId, table.id),
   tenantFk: foreignKey({ name: 'cfo_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
   profileFk: foreignKey({ name: 'cfo_tenant_profile_fk', columns: [table.tenantId, table.financialProfileId], foreignColumns: [customerFinancialProfiles.tenantId, customerFinancialProfiles.id] }).onDelete('cascade'),
@@ -725,7 +761,7 @@ export const customerFinancialObligations = pgTable('customer_financial_obligati
   currencyCheck: check('cfo_currency_check', sql`${table.currency} IN ('INR','USD','AED','GBP','EUR','SGD')`),
   amountBoundsCheck: check('cfo_amount_bounds_check', sql`${table.monthlyEmiMinor} >= 0 AND (${table.outstandingPrincipalMinor} IS NULL OR ${table.outstandingPrincipalMinor} >= 0)`),
   tenureBoundsCheck: check('cfo_tenure_bounds_check', sql`${table.remainingTenureMonths} IS NULL OR (${table.remainingTenureMonths} >= 0 AND ${table.remainingTenureMonths} <= 600)`),
-}));
+})).enableRLS();
 
 export const customerVehicleRelationships = pgTable('customer_vehicle_relationships', {
   id: text('id').primaryKey(),
@@ -751,6 +787,7 @@ export const customerVehicleRelationships = pgTable('customer_vehicle_relationsh
   createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
   updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   tenantIdentityUnique: unique('cvr_tenant_id_id_unique').on(table.tenantId, table.id),
   tenantFk: foreignKey({ name: 'cvr_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
   profileFk: foreignKey({ name: 'cvr_tenant_profile_fk', columns: [table.tenantId, table.financialProfileId], foreignColumns: [customerFinancialProfiles.tenantId, customerFinancialProfiles.id] }).onDelete('cascade'),
@@ -764,7 +801,7 @@ export const customerVehicleRelationships = pgTable('customer_vehicle_relationsh
   odometerCheck: check('cvr_odometer_check', sql`${table.odometerKm} IS NULL OR (${table.odometerKm} >= 0 AND ${table.odometerKm} <= 2000000)`),
   ownershipCheck: check('cvr_ownership_count_check', sql`${table.ownershipCount} IS NULL OR (${table.ownershipCount} >= 0 AND ${table.ownershipCount} <= 20)`),
   priceBoundsCheck: check('cvr_price_bounds_check', sql`(${table.exShowroomPriceMinor} IS NULL OR ${table.exShowroomPriceMinor} >= 0) AND (${table.onRoadPriceMinor} IS NULL OR ${table.onRoadPriceMinor} >= 0) AND (${table.estimatedMarketValueMinor} IS NULL OR ${table.estimatedMarketValueMinor} >= 0)`),
-}));
+})).enableRLS();
 
 export const customerFinancialProfileRevisions = pgTable('customer_financial_profile_revisions', {
   id: text('id').primaryKey(),
@@ -780,6 +817,7 @@ export const customerFinancialProfileRevisions = pgTable('customer_financial_pro
   createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
   createdBy: text('created_by').notNull(),
 }, (table) => ({
+  tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   tenantIdentityUnique: unique('cfp_revisions_tenant_id_id_unique').on(table.tenantId, table.id),
   profileRevisionUnique: unique('cfp_revisions_profile_rev_unique').on(table.tenantId, table.financialProfileId, table.revisionNumber),
   tenantFk: foreignKey({ name: 'cfp_revisions_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
@@ -789,5 +827,5 @@ export const customerFinancialProfileRevisions = pgTable('customer_financial_pro
   currencyCheck: check('cfp_revisions_currency_check', sql`${table.currency} IN ('INR','USD','AED','GBP','EUR','SGD')`),
   moneyBoundsCheck: check('cfp_revisions_money_bounds_check', sql`${table.monthlyNetIncomeMinor} >= 0 AND ${table.monthlyExistingObligationsMinor} >= 0`),
   revisionNumberCheck: check('cfp_revisions_number_check', sql`${table.revisionNumber} >= 1`),
-}));
+})).enableRLS();
 
