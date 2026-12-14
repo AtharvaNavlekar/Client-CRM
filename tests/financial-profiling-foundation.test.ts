@@ -951,3 +951,184 @@ describe('DP-CRM-002-B01: Embedded PGlite RLS Isolation & Role Privilege Enforce
   });
 });
 
+describe('DP-CRM-002-B03: Database Constraints & Transaction Rollback Integrity', () => {
+  test('enforces idx_cie_single_active_primary, cie_income_bounds_check, cie_tenure_bounds_check, cie_primary_active_check, cie_version_check, and atomic rollback', async () => {
+    const hydrated = await financialProfilingRepository.getHydratedProfileByLeadId(
+      'tenant-apex',
+      apexLeadA.id
+    );
+    assert.ok(hydrated);
+    const profileId = hydrated.profile.id;
+    const now = new Date().toISOString();
+
+    // 1. Partial unique index rejects a second active primary income on the same profile
+    await assert.rejects(
+      financialProfilingRepository.insertIncomeEmployment({
+        id: `cie_dup_prim_${randomUUID().slice(0, 8)}`,
+        tenantId: 'tenant-apex',
+        financialProfileId: profileId,
+        employmentType: 'salaried',
+        employerOrBusinessName: 'Duplicate Primary Employer',
+        currency: 'INR',
+        incomeKnown: true,
+        grossMonthlyIncomeMinor: 10_000_000,
+        netMonthlyIncomeMinor: 8_000_000,
+        incomeProofAvailability: 'not_declared',
+        isPrimary: true,
+        active: true,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'Expected partial unique index idx_cie_single_active_primary to reject second active primary income'
+    );
+
+    // 2. Inactive record cannot be primary (cie_primary_active_check)
+    await assert.rejects(
+      financialProfilingRepository.insertIncomeEmployment({
+        id: `cie_inact_prim_${randomUUID().slice(0, 8)}`,
+        tenantId: 'tenant-apex',
+        financialProfileId: profileId,
+        employmentType: 'salaried',
+        employerOrBusinessName: 'Inactive Primary Employer',
+        currency: 'INR',
+        incomeKnown: true,
+        grossMonthlyIncomeMinor: 10_000_000,
+        netMonthlyIncomeMinor: 8_000_000,
+        incomeProofAvailability: 'not_declared',
+        isPrimary: true,
+        active: false,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'Expected cie_primary_active_check to reject inactive primary income'
+    );
+
+    // 3. Unknown income with non-null amount rejected by cie_income_bounds_check
+    await assert.rejects(
+      financialProfilingRepository.insertIncomeEmployment({
+        id: `cie_unk_amt_${randomUUID().slice(0, 8)}`,
+        tenantId: 'tenant-apex',
+        financialProfileId: profileId,
+        employmentType: 'rental',
+        employerOrBusinessName: 'Unknown With Amount',
+        currency: 'INR',
+        incomeKnown: false,
+        grossMonthlyIncomeMinor: 5_000_000,
+        netMonthlyIncomeMinor: 4_000_000,
+        incomeProofAvailability: 'not_declared',
+        isPrimary: false,
+        active: true,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'Expected cie_income_bounds_check to reject income_known=false with non-null amounts'
+    );
+
+    // 4. Current tenure exceeding total experience rejected by cie_tenure_bounds_check
+    await assert.rejects(
+      financialProfilingRepository.insertIncomeEmployment({
+        id: `cie_bad_ten_${randomUUID().slice(0, 8)}`,
+        tenantId: 'tenant-apex',
+        financialProfileId: profileId,
+        employmentType: 'salaried',
+        employerOrBusinessName: 'Tenure Mismatch Corp',
+        currentTenureMonths: 36,
+        totalExperienceMonths: 12,
+        currency: 'INR',
+        incomeKnown: true,
+        grossMonthlyIncomeMinor: 10_000_000,
+        netMonthlyIncomeMinor: 8_000_000,
+        incomeProofAvailability: 'not_declared',
+        isPrimary: false,
+        active: true,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'Expected cie_tenure_bounds_check to reject current_tenure_months > total_experience_months'
+    );
+
+    // 5. Version < 1 rejected by cie_version_check
+    await assert.rejects(
+      financialProfilingRepository.insertIncomeEmployment({
+        id: `cie_bad_ver_${randomUUID().slice(0, 8)}`,
+        tenantId: 'tenant-apex',
+        financialProfileId: profileId,
+        employmentType: 'salaried',
+        employerOrBusinessName: 'Bad Version Corp',
+        currency: 'INR',
+        incomeKnown: true,
+        grossMonthlyIncomeMinor: 10_000_000,
+        netMonthlyIncomeMinor: 8_000_000,
+        incomeProofAvailability: 'not_declared',
+        isPrimary: false,
+        active: true,
+        version: 0,
+        createdAt: now,
+        updatedAt: now,
+      }),
+      'Expected cie_version_check to reject version < 1'
+    );
+
+    // 6. Transaction rollback leaves income records and aggregate totals completely unchanged on failure
+    const beforeCount = (
+      await financialProfilingRepository.listIncomeEmploymentByProfileId('tenant-apex', profileId, {
+        activeOnly: false,
+      })
+    ).length;
+    const beforeTotal = hydrated.profile.monthlyNetIncomeMinor;
+    const rolledBackId = `cie_rb_${randomUUID().slice(0, 8)}`;
+
+    await assert.rejects(
+      withTenantTransaction('tenant-apex', apexOwner.id, async (tx) => {
+        await financialProfilingRepository.insertIncomeEmployment(
+          {
+            id: rolledBackId,
+            tenantId: 'tenant-apex',
+            financialProfileId: profileId,
+            employmentType: 'rental',
+            employerOrBusinessName: 'Rollback Test Lease',
+            currency: 'INR',
+            incomeKnown: true,
+            grossMonthlyIncomeMinor: 5_000_000,
+            netMonthlyIncomeMinor: 5_000_000,
+            incomeProofAvailability: 'not_declared',
+            isPrimary: false,
+            active: true,
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+          },
+          tx
+        );
+        await financialProfilingRepository.recomputeAndPersistProfileTotals(
+          'tenant-apex',
+          profileId,
+          apexOwner.id,
+          tx,
+          { invalidateVerification: true, bumpVersion: true }
+        );
+        throw new Error('Simulated mid-transaction failure');
+      }),
+      /Simulated mid-transaction failure/
+    );
+
+    const afterRows = await financialProfilingRepository.listIncomeEmploymentByProfileId(
+      'tenant-apex',
+      profileId,
+      { activeOnly: false }
+    );
+    const afterProfile = await financialProfilingRepository.findProfileById('tenant-apex', profileId);
+    assert.equal(afterRows.length, beforeCount);
+    assert.equal(
+      afterRows.some((r) => r.id === rolledBackId),
+      false
+    );
+    assert.equal(afterProfile?.monthlyNetIncomeMinor, beforeTotal);
+  });
+});
+
+

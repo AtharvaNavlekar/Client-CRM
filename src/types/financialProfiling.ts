@@ -132,14 +132,51 @@ export interface CustomerIncomeEmployment {
   currentTenureMonths: number | null;
   totalExperienceMonths: number | null;
   currency: string;
-  grossMonthlyIncomeMinor: number;
-  netMonthlyIncomeMinor: number;
+  incomeKnown: boolean;
+  grossMonthlyIncomeMinor: number | null;
+  netMonthlyIncomeMinor: number | null;
   annualTurnoverMinor: number | null;
   incomeProofAvailability: IncomeProofAvailability;
   isPrimary: boolean;
   active: boolean;
+  version: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CustomerIncomeEmploymentView {
+  id: string;
+  financialProfileId: string;
+  employmentType: CustomerEmploymentType;
+  employerOrBusinessName: string;
+  industrySector: string | null;
+  designationOrRole: string | null;
+  currentTenureMonths: number | null;
+  totalExperienceMonths: number | null;
+  currency: string;
+  incomeKnown: boolean;
+  grossMonthlyIncomeMinor: number | null;
+  netMonthlyIncomeMinor: number | null;
+  annualTurnoverMinor: number | null;
+  incomeProofAvailability: IncomeProofAvailability;
+  isPrimary: boolean;
+  active: boolean;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerIncomeEmploymentListResponse {
+  financialProfileId: string;
+  currency: string;
+  profileVersion: number;
+  verificationStatus: FinancialVerificationStatus;
+  aggregateActiveNetMonthlyIncomeMinor: number;
+  activeIncomeCount: number;
+  totalIncomeCount: number;
+  primaryIncomeId: string | null;
+  canEditFinancial: boolean;
+  items: CustomerIncomeEmploymentView[];
 }
 
 export interface CustomerFinancialObligation {

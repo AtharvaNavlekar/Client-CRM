@@ -550,11 +550,124 @@ export interface ValidatedCreateIncomeEmploymentInput {
   currentTenureMonths: number | null;
   totalExperienceMonths: number | null;
   currency: string;
-  grossMonthlyIncomeMinor: number;
-  netMonthlyIncomeMinor: number;
+  incomeKnown: boolean;
+  grossMonthlyIncomeMinor: number | null;
+  netMonthlyIncomeMinor: number | null;
   annualTurnoverMinor: number | null;
   incomeProofAvailability: IncomeProofAvailability;
   isPrimary: boolean;
+}
+
+export type ValidatedCreateIncomeEmploymentApiInput = Omit<
+  ValidatedCreateIncomeEmploymentInput,
+  'financialProfileId'
+>;
+
+export interface ValidatedUpdateIncomeEmploymentInput {
+  version: number;
+  employmentType?: CustomerEmploymentType;
+  employerOrBusinessName?: string;
+  industrySector?: string | null;
+  designationOrRole?: string | null;
+  currentTenureMonths?: number | null;
+  totalExperienceMonths?: number | null;
+  currency?: string;
+  incomeKnown?: boolean;
+  grossMonthlyIncomeMinor?: number | null;
+  netMonthlyIncomeMinor?: number | null;
+  annualTurnoverMinor?: number | null;
+  incomeProofAvailability?: IncomeProofAvailability;
+}
+
+export interface ValidatedIncomeLifecycleActionInput {
+  version: number;
+}
+
+function validateIncomeFieldsCore(
+  raw: Record<string, unknown>
+): ValidatedCreateIncomeEmploymentApiInput {
+  if (raw.incomeKnown !== undefined && typeof raw.incomeKnown !== 'boolean') {
+    validationError('incomeKnown must be a boolean');
+  }
+  const incomeKnown = typeof raw.incomeKnown === 'boolean' ? raw.incomeKnown : true;
+
+  let grossMonthlyIncomeMinor: number | null = null;
+  let netMonthlyIncomeMinor: number | null = null;
+
+  if (incomeKnown) {
+    grossMonthlyIncomeMinor = validateMinorUnits(
+      raw.grossMonthlyIncomeMinor,
+      'grossMonthlyIncomeMinor'
+    );
+    netMonthlyIncomeMinor = validateMinorUnits(
+      raw.netMonthlyIncomeMinor,
+      'netMonthlyIncomeMinor'
+    );
+    if (netMonthlyIncomeMinor > grossMonthlyIncomeMinor) {
+      validationError('netMonthlyIncomeMinor cannot exceed grossMonthlyIncomeMinor');
+    }
+  } else {
+    if (
+      (raw.grossMonthlyIncomeMinor !== undefined && raw.grossMonthlyIncomeMinor !== null) ||
+      (raw.netMonthlyIncomeMinor !== undefined && raw.netMonthlyIncomeMinor !== null)
+    ) {
+      validationError(
+        'grossMonthlyIncomeMinor and netMonthlyIncomeMinor must be null or omitted when incomeKnown is false'
+      );
+    }
+  }
+
+  if (raw.isPrimary !== undefined && typeof raw.isPrimary !== 'boolean') {
+    validationError('isPrimary must be a boolean');
+  }
+
+  const currentTenureMonths = validateOptionalBoundedInt(
+    raw.currentTenureMonths,
+    'currentTenureMonths',
+    0,
+    720
+  );
+  const totalExperienceMonths = validateOptionalBoundedInt(
+    raw.totalExperienceMonths,
+    'totalExperienceMonths',
+    0,
+    720
+  );
+  if (
+    currentTenureMonths !== null &&
+    totalExperienceMonths !== null &&
+    currentTenureMonths > totalExperienceMonths
+  ) {
+    validationError('currentTenureMonths cannot exceed totalExperienceMonths');
+  }
+
+  return {
+    employmentType: validateEnum(raw.employmentType, ALLOWED_EMPLOYMENT_TYPES, 'employmentType'),
+    employerOrBusinessName: validateRequiredText(
+      raw.employerOrBusinessName,
+      'employerOrBusinessName',
+      1,
+      160
+    ),
+    industrySector: validateOptionalText(raw.industrySector, 'industrySector', 100),
+    designationOrRole: validateOptionalText(raw.designationOrRole, 'designationOrRole', 100),
+    currentTenureMonths,
+    totalExperienceMonths,
+    currency: validateCurrency(raw.currency),
+    incomeKnown,
+    grossMonthlyIncomeMinor,
+    netMonthlyIncomeMinor,
+    annualTurnoverMinor: validateOptionalMinorUnits(raw.annualTurnoverMinor, 'annualTurnoverMinor'),
+    incomeProofAvailability:
+      raw.incomeProofAvailability === undefined
+        ? 'not_declared'
+        : validateEnum(
+            raw.incomeProofAvailability,
+            ALLOWED_INCOME_PROOF_AVAILABILITY,
+            'incomeProofAvailability'
+          ),
+    isPrimary: typeof raw.isPrimary === 'boolean' ? raw.isPrimary : false,
+  };
 }
 
 export function validateCreateIncomeEmploymentInput(
@@ -572,6 +685,7 @@ export function validateCreateIncomeEmploymentInput(
       'currentTenureMonths',
       'totalExperienceMonths',
       'currency',
+      'incomeKnown',
       'grossMonthlyIncomeMinor',
       'netMonthlyIncomeMinor',
       'annualTurnoverMinor',
@@ -581,57 +695,149 @@ export function validateCreateIncomeEmploymentInput(
     'customer income and employment'
   );
 
-  const grossMonthlyIncomeMinor = validateMinorUnits(
-    raw.grossMonthlyIncomeMinor,
-    'grossMonthlyIncomeMinor'
-  );
-  const netMonthlyIncomeMinor = validateMinorUnits(
-    raw.netMonthlyIncomeMinor,
-    'netMonthlyIncomeMinor'
-  );
-  if (netMonthlyIncomeMinor > grossMonthlyIncomeMinor) {
-    validationError('netMonthlyIncomeMinor cannot exceed grossMonthlyIncomeMinor');
-  }
-  if (raw.isPrimary !== undefined && typeof raw.isPrimary !== 'boolean') {
-    validationError('isPrimary must be a boolean');
-  }
-
   return {
     financialProfileId: validateId(raw.financialProfileId, 'financialProfileId'),
-    employmentType: validateEnum(raw.employmentType, ALLOWED_EMPLOYMENT_TYPES, 'employmentType'),
-    employerOrBusinessName: validateRequiredText(
+    ...validateIncomeFieldsCore(raw),
+  };
+}
+
+export function validateCreateIncomeEmploymentApiInput(
+  body: unknown
+): ValidatedCreateIncomeEmploymentApiInput {
+  const raw = assertPlainObject(body, 'customer income and employment');
+  assertAllowedKeys(
+    raw,
+    [
+      'employmentType',
+      'employerOrBusinessName',
+      'industrySector',
+      'designationOrRole',
+      'currentTenureMonths',
+      'totalExperienceMonths',
+      'currency',
+      'incomeKnown',
+      'grossMonthlyIncomeMinor',
+      'netMonthlyIncomeMinor',
+      'annualTurnoverMinor',
+      'incomeProofAvailability',
+      'isPrimary',
+    ],
+    'customer income and employment'
+  );
+
+  return validateIncomeFieldsCore(raw);
+}
+
+export function validateUpdateIncomeEmploymentInput(
+  body: unknown
+): ValidatedUpdateIncomeEmploymentInput {
+  const raw = assertPlainObject(body, 'customer income and employment update');
+  assertAllowedKeys(
+    raw,
+    [
+      'version',
+      'employmentType',
+      'employerOrBusinessName',
+      'industrySector',
+      'designationOrRole',
+      'currentTenureMonths',
+      'totalExperienceMonths',
+      'currency',
+      'incomeKnown',
+      'grossMonthlyIncomeMinor',
+      'netMonthlyIncomeMinor',
+      'annualTurnoverMinor',
+      'incomeProofAvailability',
+    ],
+    'customer income and employment update'
+  );
+
+  const out: ValidatedUpdateIncomeEmploymentInput = {
+    version: validatePositiveVersion(raw.version, 'version'),
+  };
+
+  if (raw.employmentType !== undefined) {
+    out.employmentType = validateEnum(
+      raw.employmentType,
+      ALLOWED_EMPLOYMENT_TYPES,
+      'employmentType'
+    );
+  }
+  if (raw.employerOrBusinessName !== undefined) {
+    out.employerOrBusinessName = validateRequiredText(
       raw.employerOrBusinessName,
       'employerOrBusinessName',
       1,
       160
-    ),
-    industrySector: validateOptionalText(raw.industrySector, 'industrySector', 100),
-    designationOrRole: validateOptionalText(raw.designationOrRole, 'designationOrRole', 100),
-    currentTenureMonths: validateOptionalBoundedInt(
+    );
+  }
+  if (raw.industrySector !== undefined) {
+    out.industrySector = validateOptionalText(raw.industrySector, 'industrySector', 100);
+  }
+  if (raw.designationOrRole !== undefined) {
+    out.designationOrRole = validateOptionalText(raw.designationOrRole, 'designationOrRole', 100);
+  }
+  if (raw.currentTenureMonths !== undefined) {
+    out.currentTenureMonths = validateOptionalBoundedInt(
       raw.currentTenureMonths,
       'currentTenureMonths',
       0,
       720
-    ),
-    totalExperienceMonths: validateOptionalBoundedInt(
+    );
+  }
+  if (raw.totalExperienceMonths !== undefined) {
+    out.totalExperienceMonths = validateOptionalBoundedInt(
       raw.totalExperienceMonths,
       'totalExperienceMonths',
       0,
       720
-    ),
-    currency: validateCurrency(raw.currency),
-    grossMonthlyIncomeMinor,
-    netMonthlyIncomeMinor,
-    annualTurnoverMinor: validateOptionalMinorUnits(raw.annualTurnoverMinor, 'annualTurnoverMinor'),
-    incomeProofAvailability:
-      raw.incomeProofAvailability === undefined
-        ? 'not_declared'
-        : validateEnum(
-            raw.incomeProofAvailability,
-            ALLOWED_INCOME_PROOF_AVAILABILITY,
-            'incomeProofAvailability'
-          ),
-    isPrimary: typeof raw.isPrimary === 'boolean' ? raw.isPrimary : false,
+    );
+  }
+  if (raw.currency !== undefined) {
+    out.currency = validateCurrency(raw.currency);
+  }
+  if (raw.incomeKnown !== undefined) {
+    if (typeof raw.incomeKnown !== 'boolean') {
+      validationError('incomeKnown must be a boolean');
+    }
+    out.incomeKnown = raw.incomeKnown;
+  }
+  if (raw.grossMonthlyIncomeMinor !== undefined) {
+    out.grossMonthlyIncomeMinor =
+      raw.grossMonthlyIncomeMinor === null
+        ? null
+        : validateMinorUnits(raw.grossMonthlyIncomeMinor, 'grossMonthlyIncomeMinor');
+  }
+  if (raw.netMonthlyIncomeMinor !== undefined) {
+    out.netMonthlyIncomeMinor =
+      raw.netMonthlyIncomeMinor === null
+        ? null
+        : validateMinorUnits(raw.netMonthlyIncomeMinor, 'netMonthlyIncomeMinor');
+  }
+  if (raw.annualTurnoverMinor !== undefined) {
+    out.annualTurnoverMinor = validateOptionalMinorUnits(
+      raw.annualTurnoverMinor,
+      'annualTurnoverMinor'
+    );
+  }
+  if (raw.incomeProofAvailability !== undefined) {
+    out.incomeProofAvailability = validateEnum(
+      raw.incomeProofAvailability,
+      ALLOWED_INCOME_PROOF_AVAILABILITY,
+      'incomeProofAvailability'
+    );
+  }
+
+  return out;
+}
+
+export function validateIncomeLifecycleActionInput(
+  body: unknown
+): ValidatedIncomeLifecycleActionInput {
+  const raw = assertPlainObject(body, 'income lifecycle action');
+  assertAllowedKeys(raw, ['version'], 'income lifecycle action');
+  return {
+    version: validatePositiveVersion(raw.version, 'version'),
   };
 }
 

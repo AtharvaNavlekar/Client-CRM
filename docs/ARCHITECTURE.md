@@ -23,3 +23,5 @@ Run `bun run arch:map` for an ignored local static import index. Review unresolv
 Historical repair scripts require usage review before deletion/movement. Avoid unverified bulk restructuring. Current architecture and release gates are the source of truth, not old prototype screenshots.
 
 The architecture gate resolves TypeScript imports and tracked literal asset references (including CSS). Unresolved local references now fail CI. It excludes historical one-off scripts; it is not a complete call graph or security certification.
+
+Customer financial profiling (`DP-CRM-002-B01` through `DP-CRM-002-B03`, see `docs/DP-CRM-002-B02.md` and `docs/DP-CRM-002-B03.md`) stays strictly within the modular monolith (`server/routes/financialProfiling.ts`, `server/repositories/financialProfilingRepository.ts`, `server/security/financialProfilingValidation.ts`, `server/security/financialProfilingAuth.ts`, and additive migrations `0009`–`0011`), executing inside `tenantRoute` transactions with PostgreSQL RLS on all 28 tenant-protected tables.

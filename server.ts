@@ -3256,6 +3256,15 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   targetApp.get('/api/leads/:leadId/loan-enquiries/:enquiryId', tenantRoute(financialProfilingHandlers.getEnquiry));
   targetApp.put('/api/leads/:leadId/loan-enquiries/:enquiryId', tenantRoute(financialProfilingHandlers.updateEnquiry));
 
+  // DP-CRM-002-B03: customer employment and income profiling operations.
+  targetApp.get('/api/leads/:leadId/financial-profile/incomes', tenantRoute(financialProfilingHandlers.listIncomes));
+  targetApp.post('/api/leads/:leadId/financial-profile/incomes', tenantRoute(financialProfilingHandlers.createIncome));
+  targetApp.get('/api/leads/:leadId/financial-profile/incomes/:incomeId', tenantRoute(financialProfilingHandlers.getIncome));
+  targetApp.put('/api/leads/:leadId/financial-profile/incomes/:incomeId', tenantRoute(financialProfilingHandlers.updateIncome));
+  targetApp.post('/api/leads/:leadId/financial-profile/incomes/:incomeId/deactivate', tenantRoute(financialProfilingHandlers.deactivateIncome));
+  targetApp.post('/api/leads/:leadId/financial-profile/incomes/:incomeId/reactivate', tenantRoute(financialProfilingHandlers.reactivateIncome));
+  targetApp.post('/api/leads/:leadId/financial-profile/incomes/:incomeId/set-primary', tenantRoute(financialProfilingHandlers.setPrimaryIncome));
+
   // 404 handler for API routes
   targetApp.all('/api/*', (req, res, next) => {
     next(new AppError('NOT_FOUND', 404, `Route ${req.method} ${req.path} not found`));

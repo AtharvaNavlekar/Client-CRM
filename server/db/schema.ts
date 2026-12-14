@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { pgTable, text, timestamp, boolean, jsonb, integer, bigint, real, index, unique, foreignKey, check, pgPolicy } from 'drizzle-orm/pg-core';
+import { pgTable, text, timestamp, boolean, jsonb, integer, bigint, real, index, unique, uniqueIndex, foreignKey, check, pgPolicy } from 'drizzle-orm/pg-core';
 
 export const sessions = pgTable('sessions', {
   id: text('id').primaryKey(), // Session ID
@@ -719,12 +719,14 @@ export const customerIncomeEmployment = pgTable('customer_income_employment', {
   currentTenureMonths: integer('current_tenure_months'),
   totalExperienceMonths: integer('total_experience_months'),
   currency: text('currency').notNull().default('INR'),
-  grossMonthlyIncomeMinor: bigint('gross_monthly_income_minor', { mode: 'number' }).notNull(),
-  netMonthlyIncomeMinor: bigint('net_monthly_income_minor', { mode: 'number' }).notNull(),
+  incomeKnown: boolean('income_known').notNull().default(true),
+  grossMonthlyIncomeMinor: bigint('gross_monthly_income_minor', { mode: 'number' }),
+  netMonthlyIncomeMinor: bigint('net_monthly_income_minor', { mode: 'number' }),
   annualTurnoverMinor: bigint('annual_turnover_minor', { mode: 'number' }),
   incomeProofAvailability: text('income_proof_availability').notNull().default('not_declared'),
   isPrimary: boolean('is_primary').notNull().default(false),
   active: boolean('active').notNull().default(true),
+  version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
   updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
 }, (table) => ({
@@ -733,11 +735,14 @@ export const customerIncomeEmployment = pgTable('customer_income_employment', {
   tenantFk: foreignKey({ name: 'cie_tenant_fk', columns: [table.tenantId], foreignColumns: [tenants.id] }),
   profileFk: foreignKey({ name: 'cie_tenant_profile_fk', columns: [table.tenantId, table.financialProfileId], foreignColumns: [customerFinancialProfiles.tenantId, customerFinancialProfiles.id] }).onDelete('cascade'),
   profileActiveIdx: index('idx_cie_tenant_profile_active').on(table.tenantId, table.financialProfileId, table.active),
+  singleActivePrimaryIdx: uniqueIndex('idx_cie_single_active_primary').on(table.tenantId, table.financialProfileId).where(sql`${table.active} = true AND ${table.isPrimary} = true`),
   employmentTypeCheck: check('cie_employment_type_check', sql`${table.employmentType} IN ('salaried','self_employed_professional','self_employed_business','corporate','partnership','pension','rental','other')`),
   proofAvailabilityCheck: check('cie_proof_availability_check', sql`${table.incomeProofAvailability} IN ('not_declared','salary_slip_available','itr_available','bank_statement_available','audited_financials_available','other_available')`),
   currencyCheck: check('cie_currency_check', sql`${table.currency} IN ('INR','USD','AED','GBP','EUR','SGD')`),
-  incomeBoundsCheck: check('cie_income_bounds_check', sql`${table.grossMonthlyIncomeMinor} >= 0 AND ${table.netMonthlyIncomeMinor} >= 0 AND ${table.grossMonthlyIncomeMinor} >= ${table.netMonthlyIncomeMinor} AND (${table.annualTurnoverMinor} IS NULL OR ${table.annualTurnoverMinor} >= 0)`),
-  tenureBoundsCheck: check('cie_tenure_bounds_check', sql`(${table.currentTenureMonths} IS NULL OR (${table.currentTenureMonths} >= 0 AND ${table.currentTenureMonths} <= 720)) AND (${table.totalExperienceMonths} IS NULL OR (${table.totalExperienceMonths} >= 0 AND ${table.totalExperienceMonths} <= 720))`),
+  incomeBoundsCheck: check('cie_income_bounds_check', sql`((${table.incomeKnown} = false AND ${table.grossMonthlyIncomeMinor} IS NULL AND ${table.netMonthlyIncomeMinor} IS NULL) OR (${table.incomeKnown} = true AND ${table.grossMonthlyIncomeMinor} IS NOT NULL AND ${table.netMonthlyIncomeMinor} IS NOT NULL AND ${table.grossMonthlyIncomeMinor} >= 0 AND ${table.netMonthlyIncomeMinor} >= 0 AND ${table.grossMonthlyIncomeMinor} >= ${table.netMonthlyIncomeMinor})) AND (${table.annualTurnoverMinor} IS NULL OR ${table.annualTurnoverMinor} >= 0)`),
+  tenureBoundsCheck: check('cie_tenure_bounds_check', sql`(${table.currentTenureMonths} IS NULL OR (${table.currentTenureMonths} >= 0 AND ${table.currentTenureMonths} <= 720)) AND (${table.totalExperienceMonths} IS NULL OR (${table.totalExperienceMonths} >= 0 AND ${table.totalExperienceMonths} <= 720)) AND (${table.currentTenureMonths} IS NULL OR ${table.totalExperienceMonths} IS NULL OR ${table.currentTenureMonths} <= ${table.totalExperienceMonths})`),
+  versionCheck: check('cie_version_check', sql`${table.version} >= 1`),
+  primaryActiveCheck: check('cie_primary_active_check', sql`${table.active} = true OR ${table.isPrimary} = false`),
 })).enableRLS();
 
 export const customerFinancialObligations = pgTable('customer_financial_obligations', {

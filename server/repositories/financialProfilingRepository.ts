@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ne, sql } from 'drizzle-orm';
 import { db } from '../db/client';
 import * as schema from '../db/schema';
 import { AppError } from '../middleware/errorHandler';
@@ -140,15 +140,20 @@ function toIncomeEmployment(
     currentTenureMonths: row.currentTenureMonths ?? null,
     totalExperienceMonths: row.totalExperienceMonths ?? null,
     currency: row.currency,
-    grossMonthlyIncomeMinor: toExactMinorUnits(
+    incomeKnown: row.incomeKnown,
+    grossMonthlyIncomeMinor: toNullableExactMinorUnits(
       row.grossMonthlyIncomeMinor,
       'grossMonthlyIncomeMinor'
     ),
-    netMonthlyIncomeMinor: toExactMinorUnits(row.netMonthlyIncomeMinor, 'netMonthlyIncomeMinor'),
+    netMonthlyIncomeMinor: toNullableExactMinorUnits(
+      row.netMonthlyIncomeMinor,
+      'netMonthlyIncomeMinor'
+    ),
     annualTurnoverMinor: toNullableExactMinorUnits(row.annualTurnoverMinor, 'annualTurnoverMinor'),
     incomeProofAvailability: row.incomeProofAvailability as IncomeProofAvailability,
     isPrimary: row.isPrimary,
     active: row.active,
+    version: row.version,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -410,7 +415,7 @@ export const financialProfilingRepository = {
   async listIncomeEmploymentByProfileId(
     tenantId: string,
     financialProfileId: string,
-    options: { activeOnly?: boolean } = { activeOnly: true },
+    options: { activeOnly?: boolean; limit?: number } = { activeOnly: true },
     executor: any = db
   ): Promise<CustomerIncomeEmployment[]> {
     const conditions = [
@@ -420,12 +425,41 @@ export const financialProfilingRepository = {
     if (options.activeOnly !== false) {
       conditions.push(eq(schema.customerIncomeEmployment.active, true));
     }
-    const rows = await executor
+    const query = executor
       .select()
       .from(schema.customerIncomeEmployment)
       .where(and(...conditions))
-      .orderBy(desc(schema.customerIncomeEmployment.isPrimary), asc(schema.customerIncomeEmployment.createdAt));
+      .orderBy(
+        desc(schema.customerIncomeEmployment.active),
+        desc(schema.customerIncomeEmployment.isPrimary),
+        asc(schema.customerIncomeEmployment.createdAt)
+      );
+    const rows = options.limit ? await query.limit(options.limit) : await query;
     return rows.map(toIncomeEmployment);
+  },
+
+  async findIncomeEmploymentById(
+    tenantId: string,
+    incomeId: string,
+    options: { financialProfileId?: string; forUpdate?: boolean } = {},
+    executor: any = db
+  ): Promise<CustomerIncomeEmployment | null> {
+    const conditions = [
+      eq(schema.customerIncomeEmployment.tenantId, tenantId),
+      eq(schema.customerIncomeEmployment.id, incomeId),
+    ];
+    if (options.financialProfileId) {
+      conditions.push(
+        eq(schema.customerIncomeEmployment.financialProfileId, options.financialProfileId)
+      );
+    }
+    const query = executor
+      .select()
+      .from(schema.customerIncomeEmployment)
+      .where(and(...conditions))
+      .limit(1);
+    const rows = options.forUpdate ? await query.for('update') : await query;
+    return rows.length > 0 ? toIncomeEmployment(rows[0]) : null;
   },
 
   async insertIncomeEmployment(
@@ -458,6 +492,56 @@ export const financialProfilingRepository = {
       )
       .returning();
     return rows.length > 0 ? toIncomeEmployment(rows[0]) : null;
+  },
+
+  async updateIncomeEmploymentWithVersionCheck(
+    tenantId: string,
+    incomeId: string,
+    financialProfileId: string,
+    expectedVersion: number,
+    patch: Partial<typeof schema.customerIncomeEmployment.$inferInsert>,
+    executor: any = db
+  ): Promise<CustomerIncomeEmployment | null> {
+    const rows = await executor
+      .update(schema.customerIncomeEmployment)
+      .set(patch)
+      .where(
+        and(
+          eq(schema.customerIncomeEmployment.tenantId, tenantId),
+          eq(schema.customerIncomeEmployment.id, incomeId),
+          eq(schema.customerIncomeEmployment.financialProfileId, financialProfileId),
+          eq(schema.customerIncomeEmployment.version, expectedVersion)
+        )
+      )
+      .returning();
+    return rows.length > 0 ? toIncomeEmployment(rows[0]) : null;
+  },
+
+  async clearPrimaryIncomeForProfile(
+    tenantId: string,
+    financialProfileId: string,
+    updatedAt: string,
+    excludeIncomeId?: string,
+    executor: any = db
+  ): Promise<number> {
+    const conditions = [
+      eq(schema.customerIncomeEmployment.tenantId, tenantId),
+      eq(schema.customerIncomeEmployment.financialProfileId, financialProfileId),
+      eq(schema.customerIncomeEmployment.isPrimary, true),
+    ];
+    if (excludeIncomeId) {
+      conditions.push(ne(schema.customerIncomeEmployment.id, excludeIncomeId));
+    }
+    const updated = await executor
+      .update(schema.customerIncomeEmployment)
+      .set({
+        isPrimary: false,
+        version: sql`${schema.customerIncomeEmployment.version} + 1`,
+        updatedAt,
+      })
+      .where(and(...conditions))
+      .returning({ id: schema.customerIncomeEmployment.id });
+    return updated.length;
   },
 
   // -------------------------------------------------------------------------
@@ -598,15 +682,54 @@ export const financialProfilingRepository = {
     tenantId: string,
     financialProfileId: string,
     updatedBy: string,
-    executor: any = db
-  ): Promise<{ monthlyNetIncomeMinor: number; monthlyExistingObligationsMinor: number }> {
+    executor: any = db,
+    options: { invalidateVerification?: boolean; bumpVersion?: boolean } = {}
+  ): Promise<{
+    monthlyNetIncomeMinor: number;
+    monthlyExistingObligationsMinor: number;
+    profileVersion: number;
+    verificationStatus: CustomerFinancialProfile['verificationStatus'];
+    verificationInvalidated: boolean;
+    activeIncomeCount: number;
+  }> {
+    const profile = await this.findProfileById(
+      tenantId,
+      financialProfileId,
+      { forUpdate: true },
+      executor
+    );
+    if (!profile) {
+      throw new AppError('NOT_FOUND', 404, 'Customer financial profile not found');
+    }
+
     const [incomes, obligations] = await Promise.all([
-      this.listIncomeEmploymentByProfileId(tenantId, financialProfileId, { activeOnly: true }, executor),
+      this.listIncomeEmploymentByProfileId(
+        tenantId,
+        financialProfileId,
+        { activeOnly: true },
+        executor
+      ),
       this.listObligationsByProfileId(tenantId, financialProfileId, { activeOnly: true }, executor),
     ]);
 
+    for (const income of incomes) {
+      if (income.currency !== profile.currency) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          400,
+          'Cannot aggregate income records with mismatched currencies'
+        );
+      }
+    }
+
+    // Aggregate ONLY active records with known net monthly income.
+    // Never include inactive records, unknown income, gross income, or business annual turnover.
+    const knownActiveNetIncomes = incomes
+      .filter((i) => i.active && i.incomeKnown && i.netMonthlyIncomeMinor !== null)
+      .map((i) => i.netMonthlyIncomeMinor as number);
+
     const monthlyNetIncomeMinor = sumExactMinorUnits(
-      incomes.map((i) => i.netMonthlyIncomeMinor),
+      knownActiveNetIncomes,
       'monthlyNetIncomeMinor'
     );
     const monthlyExistingObligationsMinor = sumExactMinorUnits(
@@ -614,11 +737,20 @@ export const financialProfilingRepository = {
       'monthlyExistingObligationsMinor'
     );
 
+    const verificationInvalidated =
+      Boolean(options.invalidateVerification) && profile.verificationStatus === 'customer_confirmed';
+    const nextVerificationStatus = verificationInvalidated
+      ? 'unverified'
+      : profile.verificationStatus;
+    const nextVersion = options.bumpVersion ? profile.version + 1 : profile.version;
+
     await executor
       .update(schema.customerFinancialProfiles)
       .set({
         monthlyNetIncomeMinor,
         monthlyExistingObligationsMinor,
+        verificationStatus: nextVerificationStatus,
+        version: nextVersion,
         updatedAt: new Date().toISOString(),
         updatedBy,
       })
@@ -629,7 +761,14 @@ export const financialProfilingRepository = {
         )
       );
 
-    return { monthlyNetIncomeMinor, monthlyExistingObligationsMinor };
+    return {
+      monthlyNetIncomeMinor,
+      monthlyExistingObligationsMinor,
+      profileVersion: nextVersion,
+      verificationStatus: nextVerificationStatus,
+      verificationInvalidated,
+      activeIncomeCount: incomes.length,
+    };
   },
 
   async listRevisions(

@@ -9,11 +9,24 @@ import { normalizeRoleName } from '../services/tenantConfigService';
 import { financialProfilingRepository as repo } from '../repositories/financialProfilingRepository';
 import { loanProductRepository } from '../repositories/loanProductRepository';
 import { canViewCustomerFinancialProfile, canEditCustomerFinancialProfile } from '../security/financialProfilingAuth';
-import { validateCreateFinancialProfileInput, validateUpdateFinancialProfileInput, validateCreateLoanEnquiryInput } from '../security/financialProfilingValidation';
+import {
+  validateCreateFinancialProfileInput,
+  validateUpdateFinancialProfileInput,
+  validateCreateLoanEnquiryInput,
+  validateCreateIncomeEmploymentApiInput,
+  validateUpdateIncomeEmploymentInput,
+  validateIncomeLifecycleActionInput,
+} from '../security/financialProfilingValidation';
 import { assertNoQueryParams, assertAllowedKeys } from '../security/requestValidation';
 import { auditService } from '../services/auditService';
 import { AuditEvents, AuditOutcomes } from '../constants/auditEvents';
-import type { SecurityContext, CustomerFinancialProfile, CustomerLoanEnquiry } from '../../src/types';
+import type {
+  SecurityContext,
+  CustomerFinancialProfile,
+  CustomerLoanEnquiry,
+  CustomerIncomeEmployment,
+  CustomerIncomeEmploymentView,
+} from '../../src/types';
 
 const basicKeys = new Set(['customerCategory','residenceType','ageYears','city','state','informationSource','verificationStatus']);
 const enquiryKeys = new Set(['loanProductId','policyRevisionId','requestedAmountMinor','requestedTenureMonths','downPaymentMinor','purposeNotes']);
@@ -34,8 +47,17 @@ function body(req: Request, keys: ReadonlySet<string>, update = false): Record<s
   if (update && Object.keys(value).length < 2) return bad('At least one editable field is required');
   return value;
 }
-async function target(req: Request, edit = false) {
-  assertNoQueryParams(req.query as Record<string, unknown>);
+async function target(
+  req: Request,
+  edit = false,
+  options: { allowIncludeInactive?: boolean } = {}
+) {
+  const query = req.query as Record<string, unknown>;
+  if (options.allowIncludeInactive) {
+    assertAllowedKeys(query, new Set(['includeInactive']), 'query');
+  } else {
+    assertNoQueryParams(query);
+  }
   const ctx = req.securityContext!;
   if (!ctx?.tenantId || ctx.isPlatformStaff || ctx.impersonating || ctx.mfaSetupOnly) return forbidden();
   const tenantId = ctx.tenantId;
@@ -92,14 +114,75 @@ function projectProfile(p: CustomerFinancialProfile, edit: boolean) {
 function projectEnquiry(e: CustomerLoanEnquiry) {
   return {id:e.id,leadId:e.leadId,financialProfileId:e.financialProfileId,loanProductId:e.loanProductId,policyRevisionId:e.policyRevisionId,enquiryCode:e.enquiryCode,status:e.status,currency:e.currency,requestedAmountMinor:e.requestedAmountMinor,requestedTenureMonths:e.requestedTenureMonths,downPaymentMinor:e.downPaymentMinor,purposeNotes:e.purposeNotes,version:e.version,createdAt:e.createdAt,updatedAt:e.updatedAt};
 }
-async function audit(ctx: SecurityContext,eventType: keyof typeof AuditEvents,resourceType:string,resourceId:string) {
+function projectIncome(i: CustomerIncomeEmployment): CustomerIncomeEmploymentView {
+  return {
+    id: i.id,
+    financialProfileId: i.financialProfileId,
+    employmentType: i.employmentType,
+    employerOrBusinessName: i.employerOrBusinessName,
+    industrySector: i.industrySector,
+    designationOrRole: i.designationOrRole,
+    currentTenureMonths: i.currentTenureMonths,
+    totalExperienceMonths: i.totalExperienceMonths,
+    currency: i.currency,
+    incomeKnown: i.incomeKnown,
+    grossMonthlyIncomeMinor: i.grossMonthlyIncomeMinor,
+    netMonthlyIncomeMinor: i.netMonthlyIncomeMinor,
+    annualTurnoverMinor: i.annualTurnoverMinor,
+    incomeProofAvailability: i.incomeProofAvailability,
+    isPrimary: i.isPrimary,
+    active: i.active,
+    version: i.version,
+    createdAt: i.createdAt,
+    updatedAt: i.updatedAt,
+  };
+}
+async function audit(
+  ctx: SecurityContext,
+  eventType: keyof typeof AuditEvents,
+  resourceType: string,
+  resourceId: string,
+  metadata?: Record<string, string | number | boolean | null>
+) {
   // No customer data, amounts, free text, or snapshots in audit metadata.
-  await auditService.logCritical({eventType,outcome:AuditOutcomes.SUCCESS,securityContext:ctx,resourceType,resourceId,action:eventType});
+  await auditService.logCritical({
+    eventType,
+    outcome: AuditOutcomes.SUCCESS,
+    securityContext: ctx,
+    resourceType,
+    resourceId,
+    action: eventType,
+    metadata,
+  });
 }
 async function enquiry(t: Target, enquiryId: string) {
   const row = await repo.findEnquiryById(t.tenantId,enquiryId);
   if (!row || row.leadId !== t.leadId) return missing();
   return row;
+}
+async function requireIncomeAccess(req: Request, options: { allowIncludeInactive?: boolean } = {}) {
+  const t = await target(req, true, options);
+  if (!(await financialEdit(t))) return forbidden();
+  return t;
+}
+async function lockedDraftProfile(t: Target) {
+  const p = await repo.findProfileByLeadId(t.tenantId, t.leadId, { forUpdate: true });
+  if (!p) return missing();
+  if (p.profileStatus !== 'draft') return conflict();
+  return p;
+}
+async function incomeForProfile(t: Target, financialProfileId: string, incomeId: string, forUpdate = false) {
+  const row = await repo.findIncomeEmploymentById(t.tenantId, incomeId, {
+    financialProfileId,
+    forUpdate,
+  });
+  return row ?? missing();
+}
+function parseIncludeInactive(raw: unknown): boolean {
+  if (raw === undefined) return true;
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  return bad('includeInactive must be "true" or "false"');
 }
 async function bind(t: Target,productId:string,revisionId:string,currency:string) {
   const product = await loanProductRepository.findById(t.tenantId,productId);
@@ -189,5 +272,571 @@ export const financialProfilingHandlers = {
     if (!updated) return conflict();
     await audit(t.ctx,AuditEvents.FINANCIAL_ENQUIRY_UPDATED,'CustomerLoanEnquiry',e.id);
     return res.json(projectEnquiry(updated));
-  }
+  },
+
+  // -------------------------------------------------------------------------
+  // DP-CRM-002-B03: Employment & Income Profiling
+  // -------------------------------------------------------------------------
+  async listIncomes(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req, { allowIncludeInactive: true });
+    const includeInactive = parseIncludeInactive(req.query.includeInactive);
+    const p = await profile(t);
+    const allRows = await repo.listIncomeEmploymentByProfileId(
+      t.tenantId,
+      p.id,
+      { activeOnly: false, limit: 101 }
+    );
+    if (allRows.length > 100) return conflict();
+
+    const activeRows = allRows.filter((row) => row.active);
+    const primary = activeRows.find((row) => row.isPrimary) ?? null;
+    const items = (includeInactive ? allRows : activeRows).map(projectIncome);
+
+    await audit(t.ctx, AuditEvents.FINANCIAL_INCOME_VIEWED, 'CustomerFinancialProfile', p.id, {
+      financialProfileId: p.id,
+      includeInactive,
+      activeIncomeCount: activeRows.length,
+      totalIncomeCount: allRows.length,
+    });
+
+    return res.json({
+      financialProfileId: p.id,
+      currency: p.currency,
+      profileVersion: p.version,
+      verificationStatus: p.verificationStatus,
+      aggregateActiveNetMonthlyIncomeMinor: p.monthlyNetIncomeMinor,
+      activeIncomeCount: activeRows.length,
+      totalIncomeCount: allRows.length,
+      primaryIncomeId: primary?.id ?? null,
+      canEditFinancial: true,
+      items,
+    });
+  },
+
+  async getIncome(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req);
+    const p = await profile(t);
+    const row = await incomeForProfile(t, p.id, id(req.params.incomeId));
+
+    await audit(t.ctx, AuditEvents.FINANCIAL_INCOME_VIEWED, 'CustomerIncomeEmployment', row.id, {
+      financialProfileId: p.id,
+      employmentType: row.employmentType,
+      active: row.active,
+      isPrimary: row.isPrimary,
+    });
+
+    return res.json({
+      data: projectIncome(row),
+      aggregateActiveNetMonthlyIncomeMinor: p.monthlyNetIncomeMinor,
+      profileVersion: p.version,
+      verificationStatus: p.verificationStatus,
+    });
+  },
+
+  async createIncome(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req);
+    const p = await lockedDraftProfile(t);
+    const v = validateCreateIncomeEmploymentApiInput(req.body);
+
+    if (v.currency !== p.currency) {
+      return bad('Income currency must match customer financial profile currency');
+    }
+
+    const existingCount = await db
+      .select({ id: schema.customerIncomeEmployment.id })
+      .from(schema.customerIncomeEmployment)
+      .where(
+        and(
+          eq(schema.customerIncomeEmployment.tenantId, t.tenantId),
+          eq(schema.customerIncomeEmployment.financialProfileId, p.id)
+        )
+      )
+      .limit(100);
+    if (existingCount.length >= 100) return conflict();
+
+    const now = new Date().toISOString();
+    let clearedPreviousPrimary = 0;
+    if (v.isPrimary) {
+      clearedPreviousPrimary = await repo.clearPrimaryIncomeForProfile(t.tenantId, p.id, now);
+    }
+
+    const created = await repo.insertIncomeEmployment({
+      id: `cie_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      tenantId: t.tenantId,
+      financialProfileId: p.id,
+      employmentType: v.employmentType,
+      employerOrBusinessName: v.employerOrBusinessName,
+      industrySector: v.industrySector,
+      designationOrRole: v.designationOrRole,
+      currentTenureMonths: v.currentTenureMonths,
+      totalExperienceMonths: v.totalExperienceMonths,
+      currency: v.currency,
+      incomeKnown: v.incomeKnown,
+      grossMonthlyIncomeMinor: v.grossMonthlyIncomeMinor,
+      netMonthlyIncomeMinor: v.netMonthlyIncomeMinor,
+      annualTurnoverMinor: v.annualTurnoverMinor,
+      incomeProofAvailability: v.incomeProofAvailability,
+      isPrimary: v.isPrimary,
+      active: true,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const totals = await repo.recomputeAndPersistProfileTotals(
+      t.tenantId,
+      p.id,
+      t.ctx.actorUserId,
+      db,
+      { invalidateVerification: true, bumpVersion: true }
+    );
+
+    await audit(t.ctx, AuditEvents.FINANCIAL_INCOME_CREATED, 'CustomerIncomeEmployment', created.id, {
+      financialProfileId: p.id,
+      employmentType: created.employmentType,
+      incomeKnown: created.incomeKnown,
+      isPrimary: created.isPrimary,
+      active: created.active,
+    });
+
+    if (created.isPrimary || clearedPreviousPrimary > 0) {
+      await audit(
+        t.ctx,
+        AuditEvents.FINANCIAL_INCOME_PRIMARY_CHANGED,
+        'CustomerIncomeEmployment',
+        created.id,
+        {
+          financialProfileId: p.id,
+          isPrimary: created.isPrimary,
+          clearedPreviousPrimary,
+        }
+      );
+    }
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_INCOME_AGGREGATE_RECOMPUTED,
+      'CustomerFinancialProfile',
+      p.id,
+      {
+        financialProfileId: p.id,
+        activeIncomeCount: totals.activeIncomeCount,
+        profileVersion: totals.profileVersion,
+      }
+    );
+
+    if (totals.verificationInvalidated) {
+      await audit(
+        t.ctx,
+        AuditEvents.FINANCIAL_VERIFICATION_INVALIDATED,
+        'CustomerFinancialProfile',
+        p.id,
+        {
+          financialProfileId: p.id,
+          previousVerificationStatus: p.verificationStatus,
+          nextVerificationStatus: totals.verificationStatus,
+        }
+      );
+    }
+
+    return res.status(201).json({
+      data: projectIncome(created),
+      aggregateActiveNetMonthlyIncomeMinor: totals.monthlyNetIncomeMinor,
+      profileVersion: totals.profileVersion,
+      verificationStatus: totals.verificationStatus,
+    });
+  },
+
+  async updateIncome(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req);
+    const p = await lockedDraftProfile(t);
+    const v = validateUpdateIncomeEmploymentInput(req.body);
+    if (Object.keys(req.body as Record<string, unknown>).length < 2) {
+      return bad('At least one editable field is required');
+    }
+
+    const existing = await incomeForProfile(t, p.id, id(req.params.incomeId), true);
+    if (existing.version !== v.version) return conflict();
+
+    const nextCurrency = v.currency ?? existing.currency;
+    if (nextCurrency !== p.currency) {
+      return bad('Income currency must match customer financial profile currency');
+    }
+
+    const nextIncomeKnown = v.incomeKnown ?? existing.incomeKnown;
+    let nextGross: number | null;
+    let nextNet: number | null;
+
+    if (!nextIncomeKnown) {
+      if (
+        (v.grossMonthlyIncomeMinor !== undefined && v.grossMonthlyIncomeMinor !== null) ||
+        (v.netMonthlyIncomeMinor !== undefined && v.netMonthlyIncomeMinor !== null)
+      ) {
+        return bad(
+          'grossMonthlyIncomeMinor and netMonthlyIncomeMinor must be null or omitted when incomeKnown is false'
+        );
+      }
+      nextGross = null;
+      nextNet = null;
+    } else {
+      nextGross =
+        v.grossMonthlyIncomeMinor !== undefined
+          ? v.grossMonthlyIncomeMinor
+          : existing.grossMonthlyIncomeMinor;
+      nextNet =
+        v.netMonthlyIncomeMinor !== undefined
+          ? v.netMonthlyIncomeMinor
+          : existing.netMonthlyIncomeMinor;
+      if (nextGross === null || nextNet === null) {
+        return bad(
+          'grossMonthlyIncomeMinor and netMonthlyIncomeMinor are required when incomeKnown is true'
+        );
+      }
+      if (nextNet > nextGross) {
+        return bad('netMonthlyIncomeMinor cannot exceed grossMonthlyIncomeMinor');
+      }
+    }
+
+    const nextCurrentTenure =
+      v.currentTenureMonths !== undefined ? v.currentTenureMonths : existing.currentTenureMonths;
+    const nextTotalExperience =
+      v.totalExperienceMonths !== undefined
+        ? v.totalExperienceMonths
+        : existing.totalExperienceMonths;
+    if (
+      nextCurrentTenure !== null &&
+      nextTotalExperience !== null &&
+      nextCurrentTenure > nextTotalExperience
+    ) {
+      return bad('currentTenureMonths cannot exceed totalExperienceMonths');
+    }
+
+    const now = new Date().toISOString();
+    const patch: Partial<typeof schema.customerIncomeEmployment.$inferInsert> = {
+      currency: nextCurrency,
+      incomeKnown: nextIncomeKnown,
+      grossMonthlyIncomeMinor: nextGross,
+      netMonthlyIncomeMinor: nextNet,
+      currentTenureMonths: nextCurrentTenure,
+      totalExperienceMonths: nextTotalExperience,
+      version: existing.version + 1,
+      updatedAt: now,
+    };
+    if (v.employmentType !== undefined) patch.employmentType = v.employmentType;
+    if (v.employerOrBusinessName !== undefined) patch.employerOrBusinessName = v.employerOrBusinessName;
+    if (v.industrySector !== undefined) patch.industrySector = v.industrySector;
+    if (v.designationOrRole !== undefined) patch.designationOrRole = v.designationOrRole;
+    if (v.annualTurnoverMinor !== undefined) patch.annualTurnoverMinor = v.annualTurnoverMinor;
+    if (v.incomeProofAvailability !== undefined) {
+      patch.incomeProofAvailability = v.incomeProofAvailability;
+    }
+
+    const updated = await repo.updateIncomeEmploymentWithVersionCheck(
+      t.tenantId,
+      existing.id,
+      p.id,
+      existing.version,
+      patch
+    );
+    if (!updated) return conflict();
+
+    const totals = await repo.recomputeAndPersistProfileTotals(
+      t.tenantId,
+      p.id,
+      t.ctx.actorUserId,
+      db,
+      { invalidateVerification: true, bumpVersion: true }
+    );
+
+    await audit(t.ctx, AuditEvents.FINANCIAL_INCOME_UPDATED, 'CustomerIncomeEmployment', updated.id, {
+      financialProfileId: p.id,
+      employmentType: updated.employmentType,
+      incomeKnown: updated.incomeKnown,
+      active: updated.active,
+      isPrimary: updated.isPrimary,
+    });
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_INCOME_AGGREGATE_RECOMPUTED,
+      'CustomerFinancialProfile',
+      p.id,
+      {
+        financialProfileId: p.id,
+        activeIncomeCount: totals.activeIncomeCount,
+        profileVersion: totals.profileVersion,
+      }
+    );
+
+    if (totals.verificationInvalidated) {
+      await audit(
+        t.ctx,
+        AuditEvents.FINANCIAL_VERIFICATION_INVALIDATED,
+        'CustomerFinancialProfile',
+        p.id,
+        {
+          financialProfileId: p.id,
+          previousVerificationStatus: p.verificationStatus,
+          nextVerificationStatus: totals.verificationStatus,
+        }
+      );
+    }
+
+    return res.json({
+      data: projectIncome(updated),
+      aggregateActiveNetMonthlyIncomeMinor: totals.monthlyNetIncomeMinor,
+      profileVersion: totals.profileVersion,
+      verificationStatus: totals.verificationStatus,
+    });
+  },
+
+  async deactivateIncome(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req);
+    const p = await lockedDraftProfile(t);
+    const { version } = validateIncomeLifecycleActionInput(req.body);
+    const existing = await incomeForProfile(t, p.id, id(req.params.incomeId), true);
+
+    if (existing.version !== version) return conflict();
+    if (!existing.active) {
+      throw new AppError('CONFLICT', 409, 'Income record is already inactive');
+    }
+
+    const now = new Date().toISOString();
+    const updated = await repo.updateIncomeEmploymentWithVersionCheck(
+      t.tenantId,
+      existing.id,
+      p.id,
+      existing.version,
+      {
+        active: false,
+        isPrimary: false,
+        version: existing.version + 1,
+        updatedAt: now,
+      }
+    );
+    if (!updated) return conflict();
+
+    const totals = await repo.recomputeAndPersistProfileTotals(
+      t.tenantId,
+      p.id,
+      t.ctx.actorUserId,
+      db,
+      { invalidateVerification: true, bumpVersion: true }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_INCOME_DEACTIVATED,
+      'CustomerIncomeEmployment',
+      updated.id,
+      {
+        financialProfileId: p.id,
+        wasPrimary: existing.isPrimary,
+        active: false,
+      }
+    );
+
+    if (existing.isPrimary) {
+      await audit(
+        t.ctx,
+        AuditEvents.FINANCIAL_INCOME_PRIMARY_CHANGED,
+        'CustomerIncomeEmployment',
+        updated.id,
+        {
+          financialProfileId: p.id,
+          isPrimary: false,
+        }
+      );
+    }
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_INCOME_AGGREGATE_RECOMPUTED,
+      'CustomerFinancialProfile',
+      p.id,
+      {
+        financialProfileId: p.id,
+        activeIncomeCount: totals.activeIncomeCount,
+        profileVersion: totals.profileVersion,
+      }
+    );
+
+    if (totals.verificationInvalidated) {
+      await audit(
+        t.ctx,
+        AuditEvents.FINANCIAL_VERIFICATION_INVALIDATED,
+        'CustomerFinancialProfile',
+        p.id,
+        {
+          financialProfileId: p.id,
+          previousVerificationStatus: p.verificationStatus,
+          nextVerificationStatus: totals.verificationStatus,
+        }
+      );
+    }
+
+    return res.json({
+      data: projectIncome(updated),
+      aggregateActiveNetMonthlyIncomeMinor: totals.monthlyNetIncomeMinor,
+      profileVersion: totals.profileVersion,
+      verificationStatus: totals.verificationStatus,
+    });
+  },
+
+  async reactivateIncome(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req);
+    const p = await lockedDraftProfile(t);
+    const { version } = validateIncomeLifecycleActionInput(req.body);
+    const existing = await incomeForProfile(t, p.id, id(req.params.incomeId), true);
+
+    if (existing.version !== version) return conflict();
+    if (existing.active) {
+      throw new AppError('CONFLICT', 409, 'Income record is already active');
+    }
+    if (existing.currency !== p.currency) {
+      return bad('Income currency must match customer financial profile currency');
+    }
+
+    const now = new Date().toISOString();
+    const updated = await repo.updateIncomeEmploymentWithVersionCheck(
+      t.tenantId,
+      existing.id,
+      p.id,
+      existing.version,
+      {
+        active: true,
+        isPrimary: false,
+        version: existing.version + 1,
+        updatedAt: now,
+      }
+    );
+    if (!updated) return conflict();
+
+    const totals = await repo.recomputeAndPersistProfileTotals(
+      t.tenantId,
+      p.id,
+      t.ctx.actorUserId,
+      db,
+      { invalidateVerification: true, bumpVersion: true }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_INCOME_REACTIVATED,
+      'CustomerIncomeEmployment',
+      updated.id,
+      {
+        financialProfileId: p.id,
+        active: true,
+        isPrimary: false,
+      }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_INCOME_AGGREGATE_RECOMPUTED,
+      'CustomerFinancialProfile',
+      p.id,
+      {
+        financialProfileId: p.id,
+        activeIncomeCount: totals.activeIncomeCount,
+        profileVersion: totals.profileVersion,
+      }
+    );
+
+    if (totals.verificationInvalidated) {
+      await audit(
+        t.ctx,
+        AuditEvents.FINANCIAL_VERIFICATION_INVALIDATED,
+        'CustomerFinancialProfile',
+        p.id,
+        {
+          financialProfileId: p.id,
+          previousVerificationStatus: p.verificationStatus,
+          nextVerificationStatus: totals.verificationStatus,
+        }
+      );
+    }
+
+    return res.json({
+      data: projectIncome(updated),
+      aggregateActiveNetMonthlyIncomeMinor: totals.monthlyNetIncomeMinor,
+      profileVersion: totals.profileVersion,
+      verificationStatus: totals.verificationStatus,
+    });
+  },
+
+  async setPrimaryIncome(req: Request, res: Response) {
+    const t = await requireIncomeAccess(req);
+    const p = await lockedDraftProfile(t);
+    const { version } = validateIncomeLifecycleActionInput(req.body);
+    const existing = await incomeForProfile(t, p.id, id(req.params.incomeId), true);
+
+    if (existing.version !== version) return conflict();
+    if (!existing.active) {
+      throw new AppError('CONFLICT', 409, 'Only an active income record can be set as primary');
+    }
+
+    const now = new Date().toISOString();
+    const clearedPreviousPrimary = await repo.clearPrimaryIncomeForProfile(
+      t.tenantId,
+      p.id,
+      now,
+      existing.id
+    );
+
+    const updated = await repo.updateIncomeEmploymentWithVersionCheck(
+      t.tenantId,
+      existing.id,
+      p.id,
+      existing.version,
+      {
+        isPrimary: true,
+        version: existing.version + 1,
+        updatedAt: now,
+      }
+    );
+    if (!updated) return conflict();
+
+    const totals = await repo.recomputeAndPersistProfileTotals(
+      t.tenantId,
+      p.id,
+      t.ctx.actorUserId,
+      db,
+      { invalidateVerification: true, bumpVersion: true }
+    );
+
+    await audit(
+      t.ctx,
+      AuditEvents.FINANCIAL_INCOME_PRIMARY_CHANGED,
+      'CustomerIncomeEmployment',
+      updated.id,
+      {
+        financialProfileId: p.id,
+        isPrimary: true,
+        clearedPreviousPrimary,
+      }
+    );
+
+    if (totals.verificationInvalidated) {
+      await audit(
+        t.ctx,
+        AuditEvents.FINANCIAL_VERIFICATION_INVALIDATED,
+        'CustomerFinancialProfile',
+        p.id,
+        {
+          financialProfileId: p.id,
+          previousVerificationStatus: p.verificationStatus,
+          nextVerificationStatus: totals.verificationStatus,
+        }
+      );
+    }
+
+    return res.json({
+      data: projectIncome(updated),
+      aggregateActiveNetMonthlyIncomeMinor: totals.monthlyNetIncomeMinor,
+      profileVersion: totals.profileVersion,
+      verificationStatus: totals.verificationStatus,
+    });
+  },
 };
