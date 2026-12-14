@@ -1,17 +1,11 @@
-import crypto from 'crypto';
-import { and, eq } from 'drizzle-orm';
 import { withTenantTransaction } from '../db/client';
-import * as schema from '../db/schema';
 import { AppError } from '../middleware/errorHandler';
 import { financialProfilingRepository } from '../repositories/financialProfilingRepository';
-import { classifyIdentity } from '../security/identity';
 import {
-  createVerifiedReconciliationAuthority,
+  verifyReconciliationAuthority,
   SAFE_RECONCILIATION_ID_RE,
-  type VerifiedReconciliationAuthority,
 } from '../security/reconciliationAuthority';
 import { auditService } from './auditService';
-import { normalizeRoleName, tenantConfigService } from './tenantConfigService';
 import type {
   ObligationReconciliationChangedProfileMeta,
   ObligationReconciliationCursorPayload,
@@ -20,14 +14,14 @@ import type {
   ObligationReconciliationManualReviewMeta,
   ObligationReconciliationProfileResult,
   ObligationReconciliationSummary,
-  SecurityContext,
 } from '../../src/types';
+
+export { verifyReconciliationAuthority } from '../security/reconciliationAuthority';
 
 export const DEFAULT_RECONCILIATION_BATCH_SIZE = 100;
 export const MAX_RECONCILIATION_BATCH_SIZE = 500;
 const MAX_CURSOR_LENGTH = 256;
 const MAX_SUMMARY_DETAIL_ITEMS = 500;
-const DISABLED_ROLE_NAMES = new Set(['disabled', 'inactive', 'suspended', 'revoked', 'deleted']);
 
 export function validateReconciliationBatchSize(value: unknown): number {
   if (value === undefined || value === null) {
@@ -106,123 +100,6 @@ export function decodeReconciliationCursor(cursor: string): ObligationReconcilia
   return { v: 1, createdAt, id };
 }
 
-function authDenied(): never {
-  throw new AppError('AUTHORIZATION_ERROR', 403, 'Reconciliation authorization failed');
-}
-
-function isActorAccountDisabled(user: typeof schema.users.$inferSelect): boolean {
-  const rawRole = String(user.role || '').trim().toLowerCase();
-  if (!rawRole || DISABLED_ROLE_NAMES.has(rawRole)) {
-    return true;
-  }
-  const passwordHash = typeof user.passwordHash === 'string' ? user.passwordHash.trim() : '';
-  if (!passwordHash || passwordHash.toLowerCase().startsWith('disabled:')) {
-    return true;
-  }
-  return false;
-}
-
-/**
- * Resolves and verifies tenant and actor authority strictly from authoritative PostgreSQL
- * records (`tenants`, `users`, and effective tenant RBAC permissions) inside a tenant-scoped
- * RLS transaction. Never trusts caller-supplied roles or hardcoded ownership assertions.
- */
-export async function verifyReconciliationAuthority(
-  tenantId: string,
-  actorUserId: string,
-  options: {
-    executor?: any;
-    requestId?: string;
-  } = {}
-): Promise<VerifiedReconciliationAuthority> {
-  if (!SAFE_RECONCILIATION_ID_RE.test(tenantId) || !SAFE_RECONCILIATION_ID_RE.test(actorUserId)) {
-    authDenied();
-  }
-
-  const runVerification = async (tx: any): Promise<VerifiedReconciliationAuthority> => {
-    const tenantRows = await tx
-      .select()
-      .from(schema.tenants)
-      .where(eq(schema.tenants.id, tenantId))
-      .limit(1);
-
-    const tenant = tenantRows[0];
-    if (!tenant || tenant.status !== 'active') {
-      authDenied();
-    }
-
-    const userRows = await tx
-      .select()
-      .from(schema.users)
-      .where(and(eq(schema.users.tenantId, tenantId), eq(schema.users.id, actorUserId)))
-      .limit(1);
-
-    const user = userRows[0];
-    if (!user) {
-      authDenied();
-    }
-
-    // Reject cross-tenant, platform staff, disabled/passwordless, and non-owner accounts
-    if (user.tenantId !== tenantId) {
-      authDenied();
-    }
-    if (Boolean(user.isPlatformStaff) || classifyIdentity(user) !== 'tenant') {
-      authDenied();
-    }
-    if (isActorAccountDisabled(user)) {
-      authDenied();
-    }
-
-    const canonicalRole = normalizeRoleName(user.role);
-    if (canonicalRole !== 'owner') {
-      authDenied();
-    }
-
-    const effectivePerm = await tenantConfigService.getEffectiveRolePermission(
-      canonicalRole,
-      tenantId,
-      tx
-    );
-    const effectiveActions: string[] = Array.isArray(effectivePerm?.actions)
-      ? (effectivePerm.actions as string[])
-      : [];
-    if (
-      !effectivePerm ||
-      effectivePerm.scope !== 'COMPANY' ||
-      !effectiveActions.includes('EDIT') ||
-      !effectiveActions.includes('MANAGE_USERS') ||
-      !effectiveActions.includes('MANAGE_POLICY')
-    ) {
-      authDenied();
-    }
-
-    const securityContext: SecurityContext = {
-      tenantId: tenant.id,
-      actorUserId: user.id,
-      actorRole: 'owner',
-      actorTenantId: tenant.id,
-      actorTeamId: user.teamId ?? undefined,
-      isPlatformStaff: false,
-      impersonating: false,
-      mfaSetupOnly: false,
-      ipAddress: '127.0.0.1',
-      userAgent: 'dialpulse-obligation-reconciliation',
-      requestId: options.requestId || `reconcile_cfo_${crypto.randomUUID().slice(0, 12)}`,
-    };
-
-    return createVerifiedReconciliationAuthority({
-      tenantId: tenant.id,
-      actorUserId: user.id,
-      securityContext,
-    });
-  };
-
-  if (options.executor) {
-    return runVerification(options.executor);
-  }
-  return withTenantTransaction(tenantId, actorUserId, runVerification);
-}
-
 export interface ReconcileTenantObligationsParams {
   tenantId: string;
   actorUserId: string;
@@ -237,6 +114,7 @@ export interface ReconcileTenantObligationsParams {
 }
 
 function classifyUnexpectedError(err: unknown): ObligationReconciliationErrorCode {
+  if (err instanceof AppError && err.category === 'AUTHORIZATION_ERROR') return 'authorization_failure';
   if (err instanceof Error && err.message.includes('Security Audit Failure')) {
     return 'audit_failure';
   }
@@ -353,7 +231,6 @@ export async function reconcileTenantFinancialObligations(
             tx,
             {
               dryRun,
-              writeAudit: !dryRun,
               auditLogger: params.auditLogger,
             }
           )
@@ -363,6 +240,7 @@ export async function reconcileTenantFinancialObligations(
       }
     } catch (err) {
       const errorCode = classifyUnexpectedError(err);
+      if (errorCode === 'authorization_failure') throw err;
       scannedCount += 1;
       failedCount += 1;
       if (failedProfiles.length < MAX_SUMMARY_DETAIL_ITEMS) {
@@ -416,17 +294,19 @@ export async function reconcileTenantFinancialObligations(
     const batch = await withTenantTransaction(
       authority.tenantId,
       authority.actorUserId,
-      async (tx) =>
-        financialProfilingRepository.listProfileKeysForReconciliationBatch(
+      async (tx) => {
+        await verifyReconciliationAuthority(authority.tenantId, authority.actorUserId, { requestId: authority.securityContext.requestId });
+        return financialProfilingRepository.listProfileKeysForReconciliationBatch(
           authority.tenantId,
           { batchSize, cursor: currentCursor },
           tx
-        )
+        );
+      }
     );
 
     if (batch.items.length === 0) {
       nextCursor = null;
-      completed = true;
+      completed = failedCount === 0;
       break;
     }
 
@@ -439,7 +319,7 @@ export async function reconcileTenantFinancialObligations(
 
     if (!batch.hasMore) {
       nextCursor = null;
-      completed = true;
+      completed = failedCount === 0;
       break;
     }
 

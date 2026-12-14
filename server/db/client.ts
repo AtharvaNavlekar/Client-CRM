@@ -70,6 +70,11 @@ type TenantTx = Parameters<Parameters<PostgresJsDatabase<typeof schema>['transac
 type TenantScope = { tx: TenantTx; tenantId: string; actorId: string; afterCommit: Array<() => Promise<void>>; active: boolean };
 const tenantStorage = new AsyncLocalStorage<TenantScope>();
 
+export function isCurrentTenantTransaction(tenantId: string, actorId: string, executor: unknown): boolean {
+  const scope = tenantStorage.getStore();
+  return Boolean(scope?.active && scope.tenantId === tenantId && scope.actorId === actorId && scope.tx === executor);
+}
+
 export function deferTenantCommit(action: () => Promise<void>): boolean {
   const scope = tenantStorage.getStore();
   if (!scope) return false;

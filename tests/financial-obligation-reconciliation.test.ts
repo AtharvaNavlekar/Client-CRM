@@ -382,6 +382,21 @@ describe('DP-CRM-002-B04-H02 — Authorization (Cases 1–12)', () => {
     }
   });
 
+  test('H03. Authority factory is private, cloned authority and unscoped calls fail closed, and revoked owner cannot reuse authority', async () => {
+    const module = await import('../server/security/reconciliationAuthority');
+    assert.equal('createVerifiedReconciliationAuthority' in module, false);
+    const authority = await verifyReconciliationAuthority('tenant-apex', apexOwner.id);
+    const { profileId } = await createProfileWithLead({ tenantId: 'tenant-apex', actorId: apexOwner.id });
+    await assert.rejects(() => financialProfilingRepository.reconcileProfileObligationAggregate('tenant-apex', profileId, authority, db, { dryRun: true }), (err: any) => err?.statusCode === 403);
+    await assert.rejects(() => withTenantTransaction('tenant-apex', apexOwner.id, tx => financialProfilingRepository.reconcileProfileObligationAggregate('tenant-apex', profileId, { ...authority }, tx, { dryRun: true })), (err: any) => err?.statusCode === 403);
+    await db.update(schema.users).set({ role: 'telecaller' }).where(eq(schema.users.id, apexOwner.id));
+    try {
+      await assert.rejects(() => withTenantTransaction('tenant-apex', apexOwner.id, tx => financialProfilingRepository.reconcileProfileObligationAggregate('tenant-apex', profileId, authority, tx, { dryRun: true })), (err: any) => err?.statusCode === 403);
+    } finally {
+      await db.update(schema.users).set({ role: apexOwner.role }).where(eq(schema.users.id, apexOwner.id));
+    }
+  });
+
   test('07. Nonexistent actor ID is rejected with 403', async () => {
     await assert.rejects(
       () => verifyReconciliationAuthority('tenant-apex', 'usr-nonexistent-999'),
@@ -1480,30 +1495,19 @@ describe('DP-CRM-002-B04-H02 — Transaction Integrity, Concurrency & Dry-Run Pu
     const authority = await verifyReconciliationAuthority('tenant-apex', apexOwner.id);
 
     // Wrap executor so UPDATE sees a stale version (simulating a concurrent version bump)
-    const staleVersionExecutor = new Proxy(db as any, {
-      get(target, prop) {
-        if (prop === 'update') {
-          return () => ({
-            set: () => ({
-              where: () => ({
-                returning: async () => [], // zero rows matched due to concurrent version change
-              }),
-            }),
-          });
-        }
-        const val = Reflect.get(target, prop, target);
-        return typeof val === 'function' ? val.bind(target) : val;
-      },
-    });
-
-    const outcome = await financialProfilingRepository.reconcileProfileObligationAggregate(
-      'tenant-apex',
-      profileId,
-      authority,
-      staleVersionExecutor,
-      { dryRun: false }
-    );
-    assert.ok(outcome);
+    const outcome = await withTenantTransaction('tenant-apex', apexOwner.id, async (tx) => {
+      const originalUpdate = tx.update;
+      Object.defineProperty(tx, 'update', { configurable: true, value: () => ({
+        set: () => ({ where: () => ({ returning: async () => [] }) }),
+      }) });
+      try {
+        return await financialProfilingRepository.reconcileProfileObligationAggregate(
+          'tenant-apex', profileId, authority, tx, { dryRun: false }
+        );
+      } finally {
+        Object.defineProperty(tx, 'update', { configurable: true, writable: true, value: originalUpdate });
+      }
+    });    assert.ok(outcome);
     assert.equal(outcome.changed, false);
     assert.equal(outcome.failed, true);
     assert.equal(outcome.errorCode, 'concurrent_modification');
@@ -1525,30 +1529,19 @@ describe('DP-CRM-002-B04-H02 — Transaction Integrity, Concurrency & Dry-Run Pu
         auditCalls += 1;
       },
     };
-    const zeroRowExecutor = new Proxy(db as any, {
-      get(target, prop) {
-        if (prop === 'update') {
-          return () => ({
-            set: () => ({
-              where: () => ({
-                returning: async () => [],
-              }),
-            }),
-          });
-        }
-        const val = Reflect.get(target, prop, target);
-        return typeof val === 'function' ? val.bind(target) : val;
-      },
-    });
-
-    const outcome = await financialProfilingRepository.reconcileProfileObligationAggregate(
-      'tenant-apex',
-      profileId,
-      authority,
-      zeroRowExecutor,
-      { dryRun: false, auditLogger: countingAudit }
-    );
-    assert.equal(outcome?.changed, false);
+    const outcome = await withTenantTransaction('tenant-apex', apexOwner.id, async (tx) => {
+      const originalUpdate = tx.update;
+      Object.defineProperty(tx, 'update', { configurable: true, value: () => ({
+        set: () => ({ where: () => ({ returning: async () => [] }) }),
+      }) });
+      try {
+        return await financialProfilingRepository.reconcileProfileObligationAggregate(
+          'tenant-apex', profileId, authority, tx, { dryRun: false, auditLogger: countingAudit }
+        );
+      } finally {
+        Object.defineProperty(tx, 'update', { configurable: true, writable: true, value: originalUpdate });
+      }
+    });    assert.equal(outcome?.changed, false);
     assert.equal(outcome?.failed, true);
     assert.equal(outcome?.errorCode, 'concurrent_modification');
     assert.equal(auditCalls, 0);

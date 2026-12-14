@@ -30,17 +30,11 @@
  *     [--max-batches <n>] \
  *     [--dry-run | --apply]
  */
-import { closeDatabaseConnections } from '../server/db/client';
-import { connectDatabaseForMaintenance } from '../server/db/init';
 import { isStrictProductionRuntime } from '../server/security/runtimeEnvironment';
-import { SAFE_RECONCILIATION_ID_RE } from '../server/security/reconciliationAuthority';
-import {
-  DEFAULT_RECONCILIATION_BATCH_SIZE,
-  reconcileTenantFinancialObligations,
-  sanitizeReconciliationSummaryForOutput,
-  validateReconciliationBatchSize,
-  validateReconciliationMaxBatches,
-} from '../server/services/financialObligationReconciliationService';
+import { AppError } from '../server/middleware/errorHandler';
+
+class MaintenanceAuthorizationError extends Error {}
+let closeMaintenanceConnection: (() => Promise<void>) | undefined;
 
 export interface ParsedReconciliationCliArgs {
   tenantId: string;
@@ -52,7 +46,9 @@ export interface ParsedReconciliationCliArgs {
   maxBatches: number | null;
 }
 
-export function parseReconciliationArgs(argv: string[]): ParsedReconciliationCliArgs {
+export async function parseReconciliationArgs(argv: string[]): Promise<ParsedReconciliationCliArgs> {
+  const { SAFE_RECONCILIATION_ID_RE } = await import('../server/security/reconciliationAuthority');
+  const { DEFAULT_RECONCILIATION_BATCH_SIZE, validateReconciliationBatchSize, validateReconciliationMaxBatches } = await import('../server/services/financialObligationReconciliationService');
   let tenantId = '';
   let actorUserId = '';
   let financialProfileId = '';
@@ -124,24 +120,26 @@ export function parseReconciliationArgs(argv: string[]): ParsedReconciliationCli
 function assertMaintenanceEnvironmentAllowed(): void {
   const isProd = process.env.NODE_ENV === 'production' || isStrictProductionRuntime();
   if (isProd && process.env.DIALPULSE_MAINTENANCE_AUTHORIZED !== 'true') {
-    throw new Error(
-      'Production reconciliation requires explicit DIALPULSE_MAINTENANCE_AUTHORIZED=true maintenance authorization'
-    );
+    throw new MaintenanceAuthorizationError();
   }
 }
 
 function sanitizeCliErrorMessage(err: unknown): string {
-  if (err instanceof Error) {
-    // Strip any potential SQL fragments or sensitive parameters; surface only safe message text
-    const firstLine = err.message.split('\n')[0] || 'Reconciliation failed';
-    return firstLine.slice(0, 240);
+  if (err instanceof MaintenanceAuthorizationError) {
+    return 'Production reconciliation requires explicit DIALPULSE_MAINTENANCE_AUTHORIZED=true maintenance authorization';
   }
-  return 'Reconciliation failed';
+  if (err instanceof AppError && err.category === 'AUTHORIZATION_ERROR') return 'Reconciliation authorization failed';
+  if (err instanceof AppError && err.category === 'VALIDATION_ERROR') return 'Invalid reconciliation request';
+  return 'Reconciliation failed; inspect protected operational diagnostics.';
 }
 
 async function main() {
   assertMaintenanceEnvironmentAllowed();
-  const args = parseReconciliationArgs(process.argv.slice(2));
+  const args = await parseReconciliationArgs(process.argv.slice(2));
+  const { closeDatabaseConnections } = await import('../server/db/client');
+  closeMaintenanceConnection = closeDatabaseConnections;
+  const { connectDatabaseForMaintenance } = await import('../server/db/init');
+  const { reconcileTenantFinancialObligations, sanitizeReconciliationSummaryForOutput } = await import('../server/services/financialObligationReconciliationService');
   await connectDatabaseForMaintenance();
 
   const summary = await reconcileTenantFinancialObligations({
@@ -169,5 +167,5 @@ main()
     process.exitCode = 1;
   })
   .finally(async () => {
-    await closeDatabaseConnections().catch(() => {});
+    await closeMaintenanceConnection?.().catch(() => {});
   });

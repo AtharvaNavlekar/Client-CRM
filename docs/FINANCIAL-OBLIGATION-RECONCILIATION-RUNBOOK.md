@@ -103,3 +103,7 @@ DIALPULSE_MAINTENANCE_AUTHORIZED=true \
 - CLI output and audit metadata are sanitized and never print raw customer monetary amounts, balances, lender names, notes, SQL parameters, or credentials.
 - Never bypass PostgreSQL RLS or execute raw `UPDATE customer_financial_profiles` SQL outside audited tenant transactions.
 - Never modify `customer_financial_profile_revisions`.
+
+### H03 maintenance safety
+
+The operator must retain authorization throughout execution. Each profile and scan page rechecks current tenant and owner authorization; a revoked identity stops processing. A failed profile means the run is not successfully completed even if no continuation cursor remains; resolve failures and rerun from the beginning (idempotent). Unexpected CLI errors are deliberately generic; use protected operational diagnostics. The maintenance gate runs before database initialization.
