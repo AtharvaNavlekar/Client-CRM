@@ -180,21 +180,63 @@ jobs:
         timeout-minutes: 4
         run: docker pull ghcr.io/zaproxy/zaproxy@sha256:291e3fde81b6f4d6ee840e1d01d92bbe28eb153a263183c34b2caa6981651e3d
 
-      - name: Run isolated financial profiling foundation (PGlite, not external PostgreSQL)
+      - name: Run isolated financial profiling foundation and H02 reconciliation suites (PGlite)
         env:
           NODE_ENV: test
           REQUIRE_EXTERNAL_POSTGRES: "false"
           USE_EMBEDDED_POSTGRES: "true"
           DATABASE_URL: ""
           TENANT_DATABASE_URL: ""
-        run: bun run test:financial:foundation
+        run: |
+          bun run test:financial:foundation
+          bun run test:financial:reconciliation
 
-      - name: Run canonical regression, DP-CRM-001, Chromium and Redis-unavailable (R20) tests
+      - name: Run canonical core regression, DP-CRM-001, Chromium and Redis-unavailable (R20) tests
         env:
           DP_BROWSER_E2E: "true"
           DP_ZAP_BASELINE: "true"
         run: |
-          bun run test
+          bun run test:core
+          APP_PID="$(cat /tmp/ci-core-app.pid)"
+          kill -0 "$APP_PID"
+
+      - name: Recycle CI API server before financial profiling API regression phase (preserves production rate limits)
+        run: |
+          if [ -f /tmp/ci-core-app.pid ]; then
+            OLD_PID="$(cat /tmp/ci-core-app.pid)"
+            kill -TERM "$OLD_PID" 2>/dev/null || true
+            for i in $(seq 1 15); do
+              if ! kill -0 "$OLD_PID" 2>/dev/null; then break; fi
+              sleep 1
+            done
+            kill -KILL "$OLD_PID" 2>/dev/null || true
+          fi
+
+          bun run dev > /tmp/ci-core-app.log 2>&1 &
+          APP_PID=$!
+          echo "$APP_PID" > /tmp/ci-core-app.pid
+
+          READY=0
+          for i in $(seq 1 45); do
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "API server process exited unexpectedly during phase restart."
+              exit 1
+            fi
+            CODE="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/health/ready 2>/dev/null || true)"
+            if [ "$CODE" = "200" ]; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "API server did not become ready after phase recycle."
+            exit 1
+          fi
+
+      - name: Run financial profiling & loan products API regression suites (B02-B04)
+        run: |
+          bun run test:financial:api
           APP_PID="$(cat /tmp/ci-core-app.pid)"
           kill -0 "$APP_PID"
 

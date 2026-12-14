@@ -153,9 +153,14 @@ function projectIncome(i: CustomerIncomeEmployment): CustomerIncomeEmploymentVie
 }
 function projectObligation(o: CustomerFinancialObligation): CustomerFinancialObligationView {
   const consistencyReviewRequired =
-    o.outstandingPrincipalMinor !== null &&
-    o.originalSanctionedAmountMinor !== null &&
-    o.outstandingPrincipalMinor > o.originalSanctionedAmountMinor;
+    (o.outstandingPrincipalMinor !== null &&
+      o.originalSanctionedAmountMinor !== null &&
+      o.outstandingPrincipalMinor > o.originalSanctionedAmountMinor) ||
+    (o.borrowerRelationship === 'primary_borrower' &&
+      o.monthlyEmiMinor !== null &&
+      o.customerAttributableMonthlyMinor !== null &&
+      o.customerAttributableMonthlyMinor < o.monthlyEmiMinor) ||
+    (o.isSettled && o.lifecycleStatus === 'active');
   return {
     id: o.id,
     financialProfileId: o.financialProfileId,
@@ -1258,6 +1263,8 @@ export const financialProfilingHandlers = {
     const merged = {
       obligationCategory: nextCategory,
       obligationType: nextType,
+      borrowerRelationship:
+        v.borrowerRelationship !== undefined ? v.borrowerRelationship : existing.borrowerRelationship,
       isSecured: nextIsSecured,
       informationSource: nextInformationSource,
       verificationStatus: nextVerificationStatus,

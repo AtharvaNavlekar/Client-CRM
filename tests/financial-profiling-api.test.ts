@@ -1,17 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createPacedApiClient } from './helpers/rateLimitPacing';
 
 const base = process.env.TEST_URL || 'http://127.0.0.1:3000';
 const password = process.env.DIALPULSE_DEV_DEMO_PASSWORD || 'password123';
+const client = createPacedApiClient(base, password);
 async function call(token:string,method:string,path:string,body?:unknown) {
-  const r=await fetch(base+path,{method,headers:{Authorization:'Bearer '+token,...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});
-  return {status:r.status,data:await r.json().catch(()=>null)};
+  return client.call(token, method, path, body);
 }
 async function login(email:string):Promise<string> {
-  const r=await fetch(base+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
-  assert.equal(r.status,200);
-  const d=await r.json();assert.equal(typeof d.token,'string');return d.token;
+  return client.login(email);
 }
 test('DP-CRM-002-B02: scoped draft profile, protected enquiry writes and optimistic version checks',async()=>{
   const owner=await login('rahul@telecrm.in');

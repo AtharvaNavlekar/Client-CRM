@@ -1053,6 +1053,7 @@ function validateOptionalIsoDate(value: unknown, field: string): string | null {
 export interface ObligationConsistencyState {
   obligationCategory: FinancialObligationCategory;
   obligationType: FinancialObligationType;
+  borrowerRelationship?: ObligationBorrowerRelationship;
   isSecured: boolean | null;
   informationSource: FinancialInformationSource;
   verificationStatus: FinancialVerificationStatus;
@@ -1117,6 +1118,15 @@ export function validateMergedObligationConsistency(state: ObligationConsistency
       state.customerAttributableMonthlyMinor > state.monthlyEmiMinor
     ) {
       validationError('customerAttributableMonthlyMinor cannot exceed monthlyEmiMinor');
+    }
+    if (
+      state.borrowerRelationship === 'primary_borrower' &&
+      state.customerAttributableMonthlyMinor !== null &&
+      state.customerAttributableMonthlyMinor < state.monthlyEmiMinor
+    ) {
+      validationError(
+        'primary_borrower liability cannot be understated via customerAttributableMonthlyMinor; use co_borrower, joint_borrower, or other_responsible for shared repayments'
+      );
     }
   }
 

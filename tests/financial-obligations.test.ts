@@ -7,9 +7,11 @@ import {
 } from '../server/repositories/financialProfilingRepository';
 import { MAX_LOAN_AMOUNT_MINOR } from '../server/security/loanProductValidation';
 import type { CustomerFinancialObligation } from '../src/types';
+import { createPacedApiClient } from './helpers/rateLimitPacing';
 
 const base = process.env.TEST_URL || 'http://127.0.0.1:3000';
 const password = process.env.DIALPULSE_DEV_DEMO_PASSWORD || 'password123';
+const client = createPacedApiClient(base, password);
 
 interface ApiResponse {
   status: number;
@@ -23,34 +25,11 @@ async function call(
   body?: unknown,
   extraHeaders: Record<string, string> = {}
 ): Promise<ApiResponse> {
-  const headers: Record<string, string> = { ...extraHeaders };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
-  const response = await fetch(`${base}${path}`, {
-    method,
-    headers,
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  return {
-    status: response.status,
-    data: await response.json().catch(() => null),
-  };
+  return client.call(token, method, path, body, extraHeaders);
 }
 
 async function login(email: string): Promise<string> {
-  const response = await fetch(`${base}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  });
-  assert.equal(response.status, 200, `Login failed for ${email}`);
-  const data = await response.json();
-  assert.equal(typeof data.token, 'string');
-  return data.token;
+  return client.login(email);
 }
 
 async function createLeadWithDraftProfile(

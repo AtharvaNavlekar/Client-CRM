@@ -1,10 +1,16 @@
 import crypto from 'crypto';
-import { and, asc, desc, eq, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, ne, or, sql } from 'drizzle-orm';
 import { db } from '../db/client';
 import * as schema from '../db/schema';
 import { AppError } from '../middleware/errorHandler';
 import { MAX_LOAN_AMOUNT_MINOR } from '../security/loanProductValidation';
 import { OBLIGATION_TYPE_TO_CATEGORY } from '../security/financialProfilingValidation';
+import {
+  assertVerifiedReconciliationAuthority,
+  type VerifiedReconciliationAuthority,
+} from '../security/reconciliationAuthority';
+import { auditService } from '../services/auditService';
+import { AuditEvents, AuditOutcomes } from '../constants/auditEvents';
 import type {
   CustomerCreditScoreBand,
   CustomerEmploymentType,
@@ -30,12 +36,41 @@ import type {
   ObligationInterestRateType,
   ObligationLifecycleStatus,
   ObligationOverdueStatus,
+  ObligationReconciliationChangedProfileMeta,
+  ObligationReconciliationCursorPayload,
+  ObligationReconciliationErrorCode,
+  ObligationReconciliationFailedProfileMeta,
+  ObligationReconciliationManualReviewMeta,
   ObligationReconciliationProfileResult,
   ObligationReconciliationReviewReason,
+  ObligationReconciliationSkipReason,
   ObligationReconciliationSummary,
   VehicleCondition,
   VehicleRelationshipType,
 } from '../../src/types';
+
+export type ObligationAggregationErrorCode =
+  | 'currency_mismatch'
+  | 'arithmetic_overflow'
+  | 'invalid_monetary_value';
+
+export class ObligationAggregationError extends AppError {
+  readonly reconciliationCode: ObligationAggregationErrorCode;
+
+  constructor(
+    reconciliationCode: ObligationAggregationErrorCode,
+    message: string,
+    statusCode = 400
+  ) {
+    const category =
+      reconciliationCode === 'invalid_monetary_value' && statusCode >= 500
+        ? 'DATABASE_ERROR'
+        : 'VALIDATION_ERROR';
+    super(category, statusCode, message);
+    this.name = 'ObligationAggregationError';
+    this.reconciliationCode = reconciliationCode;
+  }
+}
 
 function toExactMinorUnits(value: unknown, field: string): number {
   let bi: bigint;
@@ -43,20 +78,43 @@ function toExactMinorUnits(value: unknown, field: string): number {
     bi = value;
   } else if (typeof value === 'number') {
     if (!Number.isSafeInteger(value)) {
-      throw new AppError('DATABASE_ERROR', 500, `Unsafe numeric precision encountered for ${field}`);
+      throw new ObligationAggregationError(
+        'invalid_monetary_value',
+        `Unsafe numeric precision encountered for ${field}`,
+        500
+      );
     }
     bi = BigInt(value);
-  } else if (typeof value === 'string' && /^\d+$/.test(value)) {
+  } else if (typeof value === 'string' && /^-?\d+$/.test(value)) {
     bi = BigInt(value);
   } else {
-    throw new AppError('DATABASE_ERROR', 500, `Invalid exact integer representation for ${field}`);
+    throw new ObligationAggregationError(
+      'invalid_monetary_value',
+      `Invalid exact integer representation for ${field}`,
+      500
+    );
   }
-  if (bi < 0n || bi > BigInt(MAX_LOAN_AMOUNT_MINOR)) {
-    throw new AppError('DATABASE_ERROR', 500, `Monetary value out of exact safe bounds for ${field}`);
+  if (bi < 0n) {
+    throw new ObligationAggregationError(
+      'invalid_monetary_value',
+      `Negative monetary value encountered for ${field}`,
+      500
+    );
+  }
+  if (bi > BigInt(MAX_LOAN_AMOUNT_MINOR)) {
+    throw new ObligationAggregationError(
+      'arithmetic_overflow',
+      `Monetary value exceeds supported exact safe bounds for ${field}`,
+      500
+    );
   }
   const num = Number(bi);
   if (!Number.isSafeInteger(num)) {
-    throw new AppError('DATABASE_ERROR', 500, `Unsafe integer conversion for ${field}`);
+    throw new ObligationAggregationError(
+      'invalid_monetary_value',
+      `Unsafe integer conversion for ${field}`,
+      500
+    );
   }
   return num;
 }
@@ -71,7 +129,11 @@ export function sumExactMinorUnits(values: readonly number[], field: string): nu
   for (const v of values) {
     total += BigInt(toExactMinorUnits(v, field));
     if (total > BigInt(MAX_LOAN_AMOUNT_MINOR)) {
-      throw new AppError('VALIDATION_ERROR', 400, `Aggregate ${field} exceeds supported monetary bounds`);
+      throw new ObligationAggregationError(
+        'arithmetic_overflow',
+        `Aggregate ${field} exceeds supported monetary bounds`,
+        400
+      );
     }
   }
   return Number(total);
@@ -104,10 +166,10 @@ export function computeObligationAggregate(
 
   for (const o of activeRows) {
     if (o.currency !== currency) {
-      throw new AppError(
-        'VALIDATION_ERROR',
-        400,
-        'Cannot aggregate obligation records with mismatched currencies'
+      throw new ObligationAggregationError(
+        'currency_mismatch',
+        'Cannot aggregate obligation records with mismatched currencies',
+        400
       );
     }
 
@@ -141,7 +203,9 @@ export function computeObligationAggregate(
 
     if (o.borrowerRelationship === 'primary_borrower') {
       if (o.repaymentKnown && o.monthlyEmiMinor !== null) {
-        const directMinor = o.customerAttributableMonthlyMinor ?? o.monthlyEmiMinor;
+        // A primary borrower is directly liable for the full monthly EMI; never allow
+        // customerAttributableMonthlyMinor to understate direct primary liability.
+        const directMinor = o.monthlyEmiMinor;
         directMonthlyValues.push(directMinor);
         knownRepaymentCount += 1;
         if (o.toBeForeclosed) {
@@ -1024,74 +1088,199 @@ export const financialProfilingRepository = {
   },
 
   /**
-   * Idempotently reconciles a single current working profile's persisted
+   * Lists a bounded keyset-paginated slice of profile keys for tenant-wide reconciliation
+   * in deterministic `(created_at ASC, id ASC)` order. Fetches `batchSize + 1` rows so
+   * callers know accurately whether more batches remain.
+   */
+  async listProfileKeysForReconciliationBatch(
+    tenantId: string,
+    options: {
+      batchSize: number;
+      cursor?: ObligationReconciliationCursorPayload | null;
+    },
+    executor: any = db
+  ): Promise<{
+    items: Array<{ id: string; createdAt: string }>;
+    hasMore: boolean;
+  }> {
+    const batchSize = options.batchSize;
+    if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 500) {
+      throw new AppError('VALIDATION_ERROR', 400, 'Reconciliation batchSize must be an integer between 1 and 500');
+    }
+
+    const cursor = options.cursor ?? null;
+    const whereClause = cursor
+      ? and(
+          eq(schema.customerFinancialProfiles.tenantId, tenantId),
+          or(
+            gt(schema.customerFinancialProfiles.createdAt, cursor.createdAt),
+            and(
+              eq(schema.customerFinancialProfiles.createdAt, cursor.createdAt),
+              gt(schema.customerFinancialProfiles.id, cursor.id)
+            )
+          )
+        )
+      : eq(schema.customerFinancialProfiles.tenantId, tenantId);
+
+    const rows = await executor
+      .select({
+        id: schema.customerFinancialProfiles.id,
+        createdAt: schema.customerFinancialProfiles.createdAt,
+      })
+      .from(schema.customerFinancialProfiles)
+      .where(whereClause)
+      .orderBy(asc(schema.customerFinancialProfiles.createdAt), asc(schema.customerFinancialProfiles.id))
+      .limit(batchSize + 1);
+
+    const hasMore = rows.length > batchSize;
+    const items = hasMore ? rows.slice(0, batchSize) : rows;
+    return { items, hasMore };
+  },
+
+  /**
+   * Idempotently reconciles a single financial profile's persisted
    * `monthly_existing_obligations_minor` against corrected active obligation aggregation.
-   * - Runs strictly within the caller's tenant-scoped executor (never bypasses RLS).
+   *
+   * Security & integrity invariants:
+   * - Requires an unforgeable `VerifiedReconciliationAuthority` verified from DB records.
+   * - Runs strictly within the caller's tenant-scoped RLS executor (never bypasses RLS).
+   * - Only automatically mutates editable `'draft'` profiles. Finalized (`'active'`) and
+   *   `'archived'` profiles are NEVER automatically modified; inconsistent non-draft profiles
+   *   are flagged for authorized manual review.
    * - Never mutates immutable `customer_financial_profile_revisions` snapshots.
-   * - No-ops without version bump or verification invalidation when the persisted total is already exact.
-   * - Invalidates `customer_confirmed` verification status and increments `version` only on material change.
+   * - Verifies `.returning({ id })` row count on optimistic version UPDATE; zero-row updates
+   *   are reported as `concurrent_modification` failure rather than silent success.
+   * - Writes critical audit events inside the SAME database transaction as the profile update
+   *   so an audit failure atomically rolls back the financial mutation.
+   * - Classifies currency mismatch, arithmetic overflow, and invalid monetary values distinctly.
    */
   async reconcileProfileObligationAggregate(
     tenantId: string,
     financialProfileId: string,
-    actorUserId: string,
+    authority: VerifiedReconciliationAuthority,
     executor: any = db,
-    options: { dryRun?: boolean } = {}
+    options: {
+      dryRun?: boolean;
+      writeAudit?: boolean;
+      auditLogger?: Pick<typeof auditService, 'logCritical'>;
+    } = {}
   ): Promise<ObligationReconciliationProfileResult | null> {
+    assertVerifiedReconciliationAuthority(authority, tenantId);
+
     const dryRun = Boolean(options.dryRun);
-    const profile = await this.findProfileById(
-      tenantId,
-      financialProfileId,
-      { forUpdate: !dryRun },
-      executor
-    );
+    const writeAudit = options.writeAudit !== false;
+    const auditLogger = options.auditLogger ?? auditService;
+    const actorUserId = authority.actorUserId;
+
+    let profile: CustomerFinancialProfile | null;
+    try {
+      profile = await this.findProfileById(
+        tenantId,
+        financialProfileId,
+        { forUpdate: !dryRun },
+        executor
+      );
+    } catch (err) {
+      if (err instanceof ObligationAggregationError) {
+        return {
+          financialProfileId,
+          leadId: '',
+          profileStatus: 'draft',
+          currency: 'INR',
+          changed: false,
+          skipped: false,
+          skipReason: null,
+          failed: true,
+          errorCode: err.reconciliationCode,
+          dryRun,
+          previousMonthlyExistingObligationsMinor: 0,
+          nextMonthlyExistingObligationsMinor: 0,
+          previousProfileVersion: 0,
+          nextProfileVersion: 0,
+          previousVerificationStatus: 'unverified',
+          nextVerificationStatus: 'unverified',
+          verificationInvalidated: false,
+          manualReviewRequired: true,
+          reviewReasons: [err.reconciliationCode],
+          aggregate: null,
+        };
+      }
+      throw err;
+    }
+
     if (!profile) {
       return null;
     }
 
-    const allObligations = await this.listObligationsByProfileId(
-      tenantId,
-      financialProfileId,
-      { activeOnly: false },
-      executor
-    );
-
     const reviewReasons: ObligationReconciliationReviewReason[] = [];
+    const buildFailedResult = (
+      errorCode: ObligationReconciliationErrorCode,
+      extraReason?: ObligationReconciliationReviewReason
+    ): ObligationReconciliationProfileResult => {
+      if (extraReason && !reviewReasons.includes(extraReason)) {
+        reviewReasons.push(extraReason);
+      }
+      return {
+        financialProfileId: profile.id,
+        leadId: profile.leadId,
+        profileStatus: profile.profileStatus,
+        currency: profile.currency,
+        changed: false,
+        skipped: false,
+        skipReason: null,
+        failed: true,
+        errorCode,
+        dryRun,
+        previousMonthlyExistingObligationsMinor: profile.monthlyExistingObligationsMinor,
+        nextMonthlyExistingObligationsMinor: profile.monthlyExistingObligationsMinor,
+        previousProfileVersion: profile.version,
+        nextProfileVersion: profile.version,
+        previousVerificationStatus: profile.verificationStatus,
+        nextVerificationStatus: profile.verificationStatus,
+        verificationInvalidated: false,
+        manualReviewRequired: true,
+        reviewReasons,
+        aggregate: null,
+      };
+    };
+
+    let allObligations: CustomerFinancialObligation[];
+    try {
+      allObligations = await this.listObligationsByProfileId(
+        tenantId,
+        financialProfileId,
+        { activeOnly: false },
+        executor
+      );
+    } catch (err) {
+      if (err instanceof ObligationAggregationError) {
+        return buildFailedResult(err.reconciliationCode, err.reconciliationCode);
+      }
+      throw err;
+    }
+
     const hasConsistencyReview = allObligations.some(
       (o) =>
         o.active &&
-        o.outstandingPrincipalMinor !== null &&
-        o.originalSanctionedAmountMinor !== null &&
-        o.outstandingPrincipalMinor > o.originalSanctionedAmountMinor
+        ((o.outstandingPrincipalMinor !== null &&
+          o.originalSanctionedAmountMinor !== null &&
+          o.outstandingPrincipalMinor > o.originalSanctionedAmountMinor) ||
+          (o.borrowerRelationship === 'primary_borrower' &&
+            o.monthlyEmiMinor !== null &&
+            o.customerAttributableMonthlyMinor !== null &&
+            o.customerAttributableMonthlyMinor < o.monthlyEmiMinor) ||
+          (o.isSettled && o.lifecycleStatus === 'active'))
     );
     if (hasConsistencyReview) {
       reviewReasons.push('consistency_review_required');
     }
 
-    let obligationAggregate: CustomerObligationAggregateSummary | null = null;
+    let obligationAggregate: CustomerObligationAggregateSummary;
     try {
       obligationAggregate = computeObligationAggregate(allObligations, profile.currency);
     } catch (err) {
-      if (err instanceof AppError && err.category === 'VALIDATION_ERROR') {
-        reviewReasons.push('currency_mismatch');
-        return {
-          financialProfileId: profile.id,
-          leadId: profile.leadId,
-          profileStatus: profile.profileStatus,
-          currency: profile.currency,
-          changed: false,
-          dryRun,
-          previousMonthlyExistingObligationsMinor: profile.monthlyExistingObligationsMinor,
-          nextMonthlyExistingObligationsMinor: profile.monthlyExistingObligationsMinor,
-          previousProfileVersion: profile.version,
-          nextProfileVersion: profile.version,
-          previousVerificationStatus: profile.verificationStatus,
-          nextVerificationStatus: profile.verificationStatus,
-          verificationInvalidated: false,
-          manualReviewRequired: true,
-          reviewReasons,
-          aggregate: null,
-        };
+      if (err instanceof ObligationAggregationError) {
+        return buildFailedResult(err.reconciliationCode, err.reconciliationCode);
       }
       throw err;
     }
@@ -1104,7 +1293,47 @@ export const financialProfilingRepository = {
     }
 
     const nextTotalMinor = obligationAggregate.knownActiveMonthlyObligationsMinor;
-    const changed = profile.monthlyExistingObligationsMinor !== nextTotalMinor;
+    const totalDiffers = profile.monthlyExistingObligationsMinor !== nextTotalMinor;
+
+    // Enforce canonical financial profile lifecycle:
+    // Only 'draft' working profiles are eligible for automatic reconciliation writes.
+    // Finalized ('active') and 'archived' profiles are NEVER auto-mutated; inconsistent totals
+    // are flagged for authorized manual review.
+    if (profile.profileStatus !== 'draft') {
+      const skipReason: ObligationReconciliationSkipReason =
+        profile.profileStatus === 'archived' ? 'archived_profile' : 'active_profile';
+      if (totalDiffers) {
+        reviewReasons.push(
+          profile.profileStatus === 'archived'
+            ? 'archived_profile_inconsistent'
+            : 'active_profile_inconsistent'
+        );
+      }
+      return {
+        financialProfileId: profile.id,
+        leadId: profile.leadId,
+        profileStatus: profile.profileStatus,
+        currency: profile.currency,
+        changed: false,
+        skipped: true,
+        skipReason,
+        failed: false,
+        errorCode: null,
+        dryRun,
+        previousMonthlyExistingObligationsMinor: profile.monthlyExistingObligationsMinor,
+        nextMonthlyExistingObligationsMinor: profile.monthlyExistingObligationsMinor,
+        previousProfileVersion: profile.version,
+        nextProfileVersion: profile.version,
+        previousVerificationStatus: profile.verificationStatus,
+        nextVerificationStatus: profile.verificationStatus,
+        verificationInvalidated: false,
+        manualReviewRequired: reviewReasons.length > 0,
+        reviewReasons,
+        aggregate: obligationAggregate,
+      };
+    }
+
+    const changed = totalDiffers;
     const verificationInvalidated =
       changed && profile.verificationStatus === 'customer_confirmed';
     const nextVerificationStatus = verificationInvalidated
@@ -1113,7 +1342,7 @@ export const financialProfilingRepository = {
     const nextVersion = changed ? profile.version + 1 : profile.version;
 
     if (changed && !dryRun) {
-      await executor
+      const updatedRows = await executor
         .update(schema.customerFinancialProfiles)
         .set({
           monthlyExistingObligationsMinor: nextTotalMinor,
@@ -1126,9 +1355,56 @@ export const financialProfilingRepository = {
           and(
             eq(schema.customerFinancialProfiles.tenantId, tenantId),
             eq(schema.customerFinancialProfiles.id, financialProfileId),
+            eq(schema.customerFinancialProfiles.profileStatus, 'draft'),
             eq(schema.customerFinancialProfiles.version, profile.version)
           )
-        );
+        )
+        .returning({ id: schema.customerFinancialProfiles.id });
+
+      if (updatedRows.length !== 1) {
+        return buildFailedResult('concurrent_modification', 'concurrent_modification');
+      }
+
+      if (writeAudit) {
+        await auditLogger.logCritical({
+          eventType: AuditEvents.FINANCIAL_OBLIGATION_AGGREGATE_RECOMPUTED,
+          outcome: AuditOutcomes.SUCCESS,
+          securityContext: authority.securityContext,
+          resourceType: 'CustomerFinancialProfile',
+          resourceId: profile.id,
+          action: 'reconcile_financial_obligations',
+          metadata: {
+            financialProfileId: profile.id,
+            reconciliationRun: true,
+            activeObligationCount: obligationAggregate.activeObligationCount,
+            totalObligationCount: obligationAggregate.totalObligationCount,
+            knownRepaymentCount: obligationAggregate.knownRepaymentCount,
+            unknownRepaymentCount: obligationAggregate.unknownRepaymentCount,
+            plannedForeclosureCount: obligationAggregate.plannedForeclosureCount,
+            completenessStatus: obligationAggregate.completenessStatus,
+            profileVersion: nextVersion,
+          },
+          tx: executor,
+        });
+
+        if (verificationInvalidated) {
+          await auditLogger.logCritical({
+            eventType: AuditEvents.FINANCIAL_VERIFICATION_INVALIDATED,
+            outcome: AuditOutcomes.SUCCESS,
+            securityContext: authority.securityContext,
+            resourceType: 'CustomerFinancialProfile',
+            resourceId: profile.id,
+            action: 'reconcile_financial_obligations',
+            metadata: {
+              financialProfileId: profile.id,
+              reconciliationRun: true,
+              previousVerificationStatus: profile.verificationStatus,
+              nextVerificationStatus,
+            },
+            tx: executor,
+          });
+        }
+      }
     }
 
     return {
@@ -1137,6 +1413,10 @@ export const financialProfilingRepository = {
       profileStatus: profile.profileStatus,
       currency: profile.currency,
       changed,
+      skipped: false,
+      skipReason: null,
+      failed: false,
+      errorCode: null,
       dryRun,
       previousMonthlyExistingObligationsMinor: profile.monthlyExistingObligationsMinor,
       nextMonthlyExistingObligationsMinor: nextTotalMinor,
@@ -1152,42 +1432,83 @@ export const financialProfilingRepository = {
   },
 
   /**
-   * Idempotently reconciles current working financial profiles for a single tenant.
-   * Must be executed inside an active tenant-scoped RLS transaction.
+   * Reconciles a single keyset-paginated batch of financial profiles within an active
+   * tenant-scoped RLS executor. For multi-batch tenant-wide execution with per-profile
+   * atomic transaction boundaries, use `financialObligationReconciliationService`.
    */
   async reconcileTenantObligationAggregates(
     tenantId: string,
-    actorUserId: string,
+    authority: VerifiedReconciliationAuthority,
     executor: any = db,
-    options: { dryRun?: boolean; limit?: number } = {}
+    options: {
+      dryRun?: boolean;
+      batchSize?: number;
+      cursor?: ObligationReconciliationCursorPayload | null;
+      encodeCursor?: (payload: ObligationReconciliationCursorPayload) => string;
+      includeResults?: boolean;
+      writeAudit?: boolean;
+      auditLogger?: Pick<typeof auditService, 'logCritical'>;
+    } = {}
   ): Promise<ObligationReconciliationSummary> {
+    assertVerifiedReconciliationAuthority(authority, tenantId);
+
     const dryRun = Boolean(options.dryRun);
-    const limit = Math.min(Math.max(1, options.limit ?? 1000), 5000);
-    const profileRows = await executor
-      .select({ id: schema.customerFinancialProfiles.id })
-      .from(schema.customerFinancialProfiles)
-      .where(eq(schema.customerFinancialProfiles.tenantId, tenantId))
-      .orderBy(asc(schema.customerFinancialProfiles.createdAt), asc(schema.customerFinancialProfiles.id))
-      .limit(limit);
+    const batchSize = options.batchSize ?? 100;
+    const includeResults = options.includeResults !== false;
+
+    const { items, hasMore } = await this.listProfileKeysForReconciliationBatch(
+      tenantId,
+      { batchSize, cursor: options.cursor ?? null },
+      executor
+    );
 
     const results: ObligationReconciliationProfileResult[] = [];
+    const changedProfiles: ObligationReconciliationChangedProfileMeta[] = [];
+    const manualReviewProfiles: ObligationReconciliationManualReviewMeta[] = [];
+    const failedProfiles: ObligationReconciliationFailedProfileMeta[] = [];
+    let scannedCount = 0;
     let reconciledCount = 0;
     let unchangedCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
     let verificationInvalidatedCount = 0;
     let manualReviewCount = 0;
+    let lastProcessed: { id: string; createdAt: string } | null = null;
 
-    for (const row of profileRows) {
+    for (const row of items) {
+      lastProcessed = row;
       const result = await this.reconcileProfileObligationAggregate(
         tenantId,
         row.id,
-        actorUserId,
+        authority,
         executor,
-        { dryRun }
+        {
+          dryRun,
+          writeAudit: options.writeAudit,
+          auditLogger: options.auditLogger,
+        }
       );
       if (!result) continue;
-      results.push(result);
-      if (result.changed) {
+      scannedCount += 1;
+      if (includeResults) {
+        results.push(result);
+      }
+      if (result.failed) {
+        failedCount += 1;
+        failedProfiles.push({
+          financialProfileId: result.financialProfileId,
+          errorCode: result.errorCode ?? 'database_failure',
+        });
+      } else if (result.skipped) {
+        skippedCount += 1;
+      } else if (result.changed) {
         reconciledCount += 1;
+        changedProfiles.push({
+          financialProfileId: result.financialProfileId,
+          previousProfileVersion: result.previousProfileVersion,
+          nextProfileVersion: result.nextProfileVersion,
+          verificationInvalidated: result.verificationInvalidated,
+        });
       } else {
         unchangedCount += 1;
       }
@@ -1196,18 +1517,38 @@ export const financialProfilingRepository = {
       }
       if (result.manualReviewRequired) {
         manualReviewCount += 1;
+        manualReviewProfiles.push({
+          financialProfileId: result.financialProfileId,
+          profileStatus: result.profileStatus,
+          reviewReasons: result.reviewReasons,
+        });
       }
     }
+
+    const nextCursor =
+      hasMore && lastProcessed && options.encodeCursor
+        ? options.encodeCursor({ v: 1, createdAt: lastProcessed.createdAt, id: lastProcessed.id })
+        : null;
 
     return {
       tenantId,
       dryRun,
-      scannedCount: results.length,
+      scannedCount,
       reconciledCount,
       unchangedCount,
+      skippedCount,
+      failedCount,
       verificationInvalidatedCount,
       manualReviewCount,
-      results,
+      batchesProcessed: items.length > 0 ? 1 : 0,
+      batchSize,
+      nextCursor,
+      completed: !hasMore,
+      changedProfiles,
+      manualReviewProfiles,
+      failedProfiles,
+      summaryTruncated: false,
+      ...(includeResults ? { results } : {}),
     };
   },
 

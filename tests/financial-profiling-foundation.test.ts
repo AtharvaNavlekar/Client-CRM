@@ -24,6 +24,10 @@ import {
   financialProfilingRepository,
   sumExactMinorUnits,
 } from '../server/repositories/financialProfilingRepository';
+import {
+  encodeReconciliationCursor,
+  verifyReconciliationAuthority,
+} from '../server/services/financialObligationReconciliationService';
 import { loanProductRepository } from '../server/repositories/loanProductRepository';
 import {
   assertCanEditCustomerFinancialProfile,
@@ -1426,12 +1430,16 @@ describe('DP-CRM-002-B04-H01: Category Consistency Constraint, Idempotent Reconc
     );
     assert.equal(revBefore.monthlyExistingObligationsMinor, 2_500_000);
 
+    // Resolve verified DB-backed owner authorities for tenant-apex and tenant-zenith
+    const apexAuthority = await verifyReconciliationAuthority('tenant-apex', apexOwner.id);
+    const zenithAuthority = await verifyReconciliationAuthority('tenant-zenith', zenithOwner.id);
+
     // 3. Dry-run detects understatement and verification invalidation without mutating DB
     const dryRunRes = await withTenantTransaction('tenant-apex', apexOwner.id, (tx) =>
       financialProfilingRepository.reconcileProfileObligationAggregate(
         'tenant-apex',
         profileId,
-        apexOwner.id,
+        apexAuthority,
         tx,
         { dryRun: true }
       )
@@ -1453,7 +1461,7 @@ describe('DP-CRM-002-B04-H01: Category Consistency Constraint, Idempotent Reconc
       financialProfilingRepository.reconcileProfileObligationAggregate(
         'tenant-zenith',
         profileId,
-        zenithOwner.id,
+        zenithAuthority,
         tx,
         { dryRun: false }
       )
@@ -1465,7 +1473,7 @@ describe('DP-CRM-002-B04-H01: Category Consistency Constraint, Idempotent Reconc
       financialProfilingRepository.reconcileProfileObligationAggregate(
         'tenant-apex',
         profileId,
-        apexOwner.id,
+        apexAuthority,
         tx,
         { dryRun: false }
       )
@@ -1501,7 +1509,7 @@ describe('DP-CRM-002-B04-H01: Category Consistency Constraint, Idempotent Reconc
       financialProfilingRepository.reconcileProfileObligationAggregate(
         'tenant-apex',
         profileId,
-        apexOwner.id,
+        apexAuthority,
         tx,
         { dryRun: false }
       )
@@ -1516,14 +1524,14 @@ describe('DP-CRM-002-B04-H01: Category Consistency Constraint, Idempotent Reconc
     const tenantSummary = await withTenantTransaction('tenant-apex', apexOwner.id, (tx) =>
       financialProfilingRepository.reconcileTenantObligationAggregates(
         'tenant-apex',
-        apexOwner.id,
+        apexAuthority,
         tx,
-        { dryRun: false }
+        { dryRun: false, encodeCursor: encodeReconciliationCursor }
       )
     );
     assert.equal(tenantSummary.tenantId, 'tenant-apex');
     assert.ok(tenantSummary.scannedCount >= 1);
-    const matched = tenantSummary.results.find((r) => r.financialProfileId === profileId);
+    const matched = (tenantSummary.results ?? []).find((r) => r.financialProfileId === profileId);
     assert.ok(matched);
     assert.equal(matched.changed, false);
   });

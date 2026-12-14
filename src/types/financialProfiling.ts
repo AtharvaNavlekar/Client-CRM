@@ -314,11 +314,33 @@ export interface CustomerObligationAggregateSummary {
   completenessStatus: ObligationAggregateCompletenessStatus;
 }
 
+export type ObligationReconciliationErrorCode =
+  | 'currency_mismatch'
+  | 'arithmetic_overflow'
+  | 'invalid_monetary_value'
+  | 'concurrent_modification'
+  | 'authorization_failure'
+  | 'audit_failure'
+  | 'database_failure';
+
+export type ObligationReconciliationSkipReason = 'archived_profile' | 'active_profile';
+
 export type ObligationReconciliationReviewReason =
   | 'incomplete_obligations'
   | 'unresolved_special_status'
   | 'consistency_review_required'
-  | 'currency_mismatch';
+  | 'currency_mismatch'
+  | 'arithmetic_overflow'
+  | 'invalid_monetary_value'
+  | 'archived_profile_inconsistent'
+  | 'active_profile_inconsistent'
+  | 'concurrent_modification';
+
+export interface ObligationReconciliationCursorPayload {
+  v: 1;
+  createdAt: string;
+  id: string;
+}
 
 export interface ObligationReconciliationProfileResult {
   financialProfileId: string;
@@ -326,6 +348,10 @@ export interface ObligationReconciliationProfileResult {
   profileStatus: CustomerFinancialProfileStatus;
   currency: string;
   changed: boolean;
+  skipped: boolean;
+  skipReason: ObligationReconciliationSkipReason | null;
+  failed: boolean;
+  errorCode: ObligationReconciliationErrorCode | null;
   dryRun: boolean;
   previousMonthlyExistingObligationsMinor: number;
   nextMonthlyExistingObligationsMinor: number;
@@ -339,15 +365,43 @@ export interface ObligationReconciliationProfileResult {
   aggregate: CustomerObligationAggregateSummary | null;
 }
 
+export interface ObligationReconciliationChangedProfileMeta {
+  financialProfileId: string;
+  previousProfileVersion: number;
+  nextProfileVersion: number;
+  verificationInvalidated: boolean;
+}
+
+export interface ObligationReconciliationManualReviewMeta {
+  financialProfileId: string;
+  profileStatus: CustomerFinancialProfileStatus;
+  reviewReasons: ObligationReconciliationReviewReason[];
+}
+
+export interface ObligationReconciliationFailedProfileMeta {
+  financialProfileId: string;
+  errorCode: ObligationReconciliationErrorCode;
+}
+
 export interface ObligationReconciliationSummary {
   tenantId: string;
   dryRun: boolean;
   scannedCount: number;
   reconciledCount: number;
   unchangedCount: number;
+  skippedCount: number;
+  failedCount: number;
   verificationInvalidatedCount: number;
   manualReviewCount: number;
-  results: ObligationReconciliationProfileResult[];
+  batchesProcessed: number;
+  batchSize: number;
+  nextCursor: string | null;
+  completed: boolean;
+  changedProfiles: ObligationReconciliationChangedProfileMeta[];
+  manualReviewProfiles: ObligationReconciliationManualReviewMeta[];
+  failedProfiles: ObligationReconciliationFailedProfileMeta[];
+  summaryTruncated: boolean;
+  results?: ObligationReconciliationProfileResult[];
 }
 
 export interface CustomerFinancialObligationListResponse {

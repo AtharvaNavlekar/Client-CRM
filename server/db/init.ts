@@ -42,6 +42,46 @@ function ensurePostgresRunning() {
 }
 
 /**
+ * Establishes database connectivity for maintenance scripts (such as reconciliation)
+ * WITHOUT executing migrations or development seeding. Guarantees `--dry-run`
+ * performs zero write side effects against the database.
+ */
+export async function connectDatabaseForMaintenance(): Promise<void> {
+  const strictExternalDb =
+    isStrictProductionRuntime() ||
+    isExternalPostgresRequired();
+  const forceEmbedded =
+    !strictExternalDb &&
+    (process.env.USE_EMBEDDED_POSTGRES === 'true' || Boolean(process.env.PGLITE_DATA_DIR?.trim()));
+
+  if (forceEmbedded) {
+    const dataDir = resolveEmbeddedPostgresDataDir();
+    await activateEmbeddedPostgres(dataDir);
+    await db.execute(sql`SELECT 1 as connected`);
+  } else {
+    ensurePostgresRunning();
+
+    try {
+      await db.execute(sql`SELECT 1 as connected`);
+    } catch (connErr: any) {
+      if (strictExternalDb) {
+        throw new Error('Failed to connect to required external PostgreSQL database.');
+      }
+      const safeCode = connErr?.cause?.code || connErr?.code || 'CONNECTION_FAILED';
+      console.warn(
+        `[DB] External PostgreSQL unreachable (${safeCode}); starting persistent embedded PostgreSQL (PGlite)...`
+      );
+      await activateEmbeddedPostgres();
+      await db.execute(sql`SELECT 1 as connected`);
+    }
+  }
+
+  if (isStrictProductionRuntime()) {
+    await verifyRuntimeDatabaseRoles();
+  }
+}
+
+/**
  * Initializes the database on server startup.
  * Ensures connectivity, executes pending migrations, and runs idempotent dev provisioning.
  * Fails loudly on connectivity or migration errors instead of silently degrading.
@@ -51,42 +91,13 @@ export async function initializeDatabase(): Promise<void> {
   lastInitError = null;
 
   try {
-    const strictExternalDb =
-      isStrictProductionRuntime() ||
-      isExternalPostgresRequired();
-    const forceEmbedded =
-      !strictExternalDb &&
-      (process.env.USE_EMBEDDED_POSTGRES === 'true' || Boolean(process.env.PGLITE_DATA_DIR?.trim()));
-
-    if (forceEmbedded) {
-      const dataDir = resolveEmbeddedPostgresDataDir();
-      await activateEmbeddedPostgres(dataDir);
-      await db.execute(sql`SELECT 1 as connected`);
-      console.log('[DB] Embedded PostgreSQL (PGlite) connection established.');
-    } else {
-      ensurePostgresRunning();
-
-      // 1. Verify connection (with automatic embedded PostgreSQL fallback only when external DB is not strictly required)
-      try {
-        await db.execute(sql`SELECT 1 as connected`);
-        console.log('[DB] PostgreSQL connection established.');
-      } catch (connErr: any) {
-        if (strictExternalDb) {
-          throw new Error('Failed to connect to required external PostgreSQL database.');
-        }
-        const safeCode = connErr?.cause?.code || connErr?.code || 'CONNECTION_FAILED';
-        console.warn(
-          `[DB] External PostgreSQL unreachable (${safeCode}); starting persistent embedded PostgreSQL (PGlite)...`
-        );
-        await activateEmbeddedPostgres();
-        await db.execute(sql`SELECT 1 as connected`);
-        console.log('[DB] Embedded PostgreSQL (PGlite) connection established.');
-      }
-    }
+    await connectDatabaseForMaintenance();
+    console.log('[DB] Database connection established.');
 
     // Production runtime logins must never own schema or run DDL.
-    if (isStrictProductionRuntime()) await verifyRuntimeDatabaseRoles();
-    else await runMigrations();
+    if (!isStrictProductionRuntime()) {
+      await runMigrations();
+    }
 
     // 3. Run development provisioning if in development mode or managed preview and not explicitly skipped
     const skipProvisioning = process.env.SKIP_DEV_PROVISIONING === 'true';
