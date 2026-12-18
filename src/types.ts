@@ -450,7 +450,7 @@ export interface ReportStats {
   conversionRate: number;
   leadsWon: number;
   leadsLost: number;
-  whatsappDeliveryRate: number;
+  whatsappDeliveryRate: number | null;
   leadsBySource: { source: string; count: number; percentage: number }[];
   leadsByStage: { stage: string; count: number }[];
   callsPerRep: { repName: string; totalCalls: number; convertedCalls: number; totalDurationMin: number }[];

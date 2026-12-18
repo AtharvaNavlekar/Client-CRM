@@ -1,9 +1,17 @@
 import { DatabaseState, ReportStats, User, ContactFrequencyRules, HourlyCallActivity, RepLeaderboardItem, Lead, SecurityContext, ViewScope } from '../src/types';
 import { auditRepository } from './repositories';
 import { db } from './db/client';
-import { leads, calls, messages, users} from './db/schema';
-import { eq, and, inArray } from 'drizzle-orm';
+import { leads, calls, messages, users, tenants } from './db/schema';
+import { eq, and, inArray, sql } from 'drizzle-orm';
 import { parseUtcTimestampMs } from './security/utcTimestamp';
+import {
+  normalizeStageCategory,
+  validateTimeZone,
+  getDatePartsInTimeZone,
+  addCalendarDays,
+  zonedWallTimeToUtc,
+  getHourInTimeZone,
+} from '../src/utils/dashboardMetrics';
 
 export const DEFAULT_FREQUENCY_RULES: ContactFrequencyRules = {
   callCapMaxAttempts: 3,
@@ -48,7 +56,7 @@ export async function calculateReports(tenantId: string | undefined, scope: View
       conversionRate: 0,
       leadsWon: 0,
       leadsLost: 0,
-      whatsappDeliveryRate: 100,
+      whatsappDeliveryRate: null,
       leadsBySource: [],
       leadsByStage: DEFAULT_PIPELINE_STAGES.map((st) => ({ stage: st.id as any, count: 0 })),
       callsPerRep: [],
@@ -79,23 +87,61 @@ export async function calculateReports(tenantId: string | undefined, scope: View
     userConditions.push(inArray(users.teamId, ids));
     messageConditions.push(inArray(messages.teamId, ids));
   }
-  const leadsData = await db.select().from(leads).where(and(...leadConditions));
-  const callsData = await db.select().from(calls).where(and(...callConditions));
-  const usersData = await db.select().from(users).where(and(...userConditions));
-  const pipelineStages = await tenantConfigService.getPipelineStages(tenantId);
+  const [leadsData, callsData, usersData, pipelineStages, tenantRows, waDeliveryRows] = await Promise.all([
+    db.select().from(leads).where(and(...leadConditions)),
+    db.select().from(calls).where(and(...callConditions)),
+    db.select().from(users).where(and(...userConditions)),
+    tenantConfigService.getPipelineStages(tenantId),
+    db.select({ timezone: tenants.timezone }).from(tenants).where(eq(tenants.id, tenantId)).limit(1),
+    db
+      .select({
+        total: sql<number>`count(*)::int`,
+        delivered: sql<number>`count(*) filter (where ${messages.deliveryStatus} = 'Delivered')::int`,
+      })
+      .from(messages)
+      .where(
+        and(
+          ...messageConditions,
+          eq(messages.direction, 'outbound'),
+          sql`lower(${messages.channel}) = 'whatsapp'`
+        )
+      ),
+  ]);
+
+  const tenantTz = validateTimeZone(tenantRows[0]?.timezone);
+  const stageCategoryByKey = new Map<string, 'active' | 'won' | 'lost'>();
+  for (const st of pipelineStages) {
+    const idCat = normalizeStageCategory(st.id);
+    const titleCat = normalizeStageCategory(st.title);
+    const resolvedCat = idCat !== 'active' ? idCat : titleCat;
+    stageCategoryByKey.set(st.id, resolvedCat);
+    stageCategoryByKey.set(st.id.trim().toLowerCase(), resolvedCat);
+  }
+  const getStageCategory = (stage: string): 'active' | 'won' | 'lost' => {
+    const direct = stageCategoryByKey.get(stage) ?? stageCategoryByKey.get((stage || '').trim().toLowerCase());
+    if (direct) return direct;
+    return normalizeStageCategory(stage);
+  };
 
   const leadsObj = leadsData as unknown as Lead[];
   const callsObj = callsData as any[];
   const usersObj = usersData as any[];
 
   const totalLeads = leadsObj.length;
-  const leadsWon = leadsObj.filter((l: Lead) => l.stage === 'Won').length;
-  const leadsLost = leadsObj.filter((l: Lead) => l.stage === 'Lost').length;
+  const leadsWon = leadsObj.filter((l: Lead) => getStageCategory(l.stage) === 'won').length;
+  const leadsLost = leadsObj.filter((l: Lead) => getStageCategory(l.stage) === 'lost').length;
   const conversionRate = totalLeads > 0 ? Math.round((leadsWon / totalLeads) * 100) : 0;
 
-  // Calls made today (last 24h)
-  const oneDayAgo = Date.now() - 24 * 3600 * 1000;
-  const callsMadeToday = callsObj.filter((c: any) => parseUtcTimestampMs(c.timestamp) >= oneDayAgo).length;
+  // Calls made today (calendar day starting 00:00 in tenant timezone)
+  const nowDate = new Date();
+  const now = nowDate.getTime();
+  const todayParts = getDatePartsInTimeZone(nowDate, tenantTz);
+  const todayStartMs = zonedWallTimeToUtc(todayParts.year, todayParts.month, todayParts.day, 0, 0, 0, 0, tenantTz).getTime();
+  const todayEndMs = zonedWallTimeToUtc(todayParts.year, todayParts.month, todayParts.day, 23, 59, 59, 999, tenantTz).getTime();
+  const callsMadeToday = callsObj.filter((c: any) => {
+    const ts = parseUtcTimestampMs(c.timestamp);
+    return Number.isFinite(ts) && ts >= todayStartMs && ts <= todayEndMs;
+  }).length;
 
   // Source breakdown
   const sourceMap = new Map<string, number>();
@@ -129,20 +175,25 @@ export async function calculateReports(tenantId: string | undefined, scope: View
     };
   });
 
-  // Leads over time (past 7 days)
+  // Leads over time (past 7 calendar days in tenant timezone)
+  const dayLabelFormatter = new Intl.DateTimeFormat('en-IN', {
+    timeZone: tenantTz,
+    month: 'short',
+    day: 'numeric',
+  });
+  const forbiddenStageKeys = new Set(['__proto__', 'constructor', 'prototype']);
   const days: { date: string; [stage: string]: number | string }[] = [];
   for (let i = 6; i >= 0; i--) {
-    const d = new Date(Date.now() - i * 24 * 3600 * 1000);
-    const dateStr = d.toLocaleDateString('en-IN', { month: 'short', day: 'numeric' });
-    const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-    const dayEnd = dayStart + 24 * 3600 * 1000;
+    const parts = addCalendarDays(todayParts.year, todayParts.month, todayParts.day, -i);
+    const dayStart = zonedWallTimeToUtc(parts.year, parts.month, parts.day, 0, 0, 0, 0, tenantTz).getTime();
+    const dayEnd = zonedWallTimeToUtc(parts.year, parts.month, parts.day, 23, 59, 59, 999, tenantTz).getTime();
+    const dateStr = dayLabelFormatter.format(new Date(dayStart));
 
     const dayLeads = leadsObj.filter((l: Lead) => {
       const t = parseUtcTimestampMs(l.createdDate);
-      return t >= dayStart && t < dayEnd;
+      return Number.isFinite(t) && t >= dayStart && t <= dayEnd;
     });
 
-    const forbiddenStageKeys = new Set(['__proto__', 'constructor', 'prototype']);
     const dayEntries = new Map<string, number | string>([['date', dateStr]]);
     stages.forEach(st => {
       if (!forbiddenStageKeys.has(st)) {
@@ -153,24 +204,21 @@ export async function calculateReports(tenantId: string | undefined, scope: View
     days.push(Object.fromEntries(dayEntries) as { date: string; [stage: string]: number | string });
   }
 
-  // WhatsApp delivery rate computation
-  const allMessagesData = await db.select().from(messages).where(and(...messageConditions));
-  const allMessages = allMessagesData as any[];
-  const outboundMessages = allMessages.filter((m: any) => m.direction === 'outbound');
-  const deliveredCount = outboundMessages.filter((m: any) => m.deliveryStatus === 'Delivered').length;
-  const whatsappDeliveryRate = outboundMessages.length > 0
-    ? Math.round((deliveredCount / outboundMessages.length) * 100)
-    : 99;
+  // WhatsApp delivery rate computation (WhatsApp outbound channel only; null when none sent)
+  const waTotal = Number(waDeliveryRows[0]?.total ?? 0);
+  const waDelivered = Number(waDeliveryRows[0]?.delivered ?? 0);
+  const whatsappDeliveryRate = waTotal > 0 ? Math.round((waDelivered / waTotal) * 100) : null;
 
-  // Hour-by-hour call activity (0 to 23 hours, business hours peak 9 AM - 8 PM)
+  // Hour-by-hour call activity (business hours 8 AM - 8 PM in tenant timezone)
   const hourlyMap: Record<number, { calls: number; conversions: number; followUps: number; missedFollowUps: number }> = {};
   for (let h = 8; h <= 20; h++) {
     hourlyMap[h] = { calls: 0, conversions: 0, followUps: 0, missedFollowUps: 0 };
   }
 
   callsObj.forEach((c: any) => {
-    const d = new Date(parseUtcTimestampMs(c.timestamp));
-    const hour = d.getHours();
+    const ts = parseUtcTimestampMs(c.timestamp);
+    if (!Number.isFinite(ts)) return;
+    const hour = getHourInTimeZone(new Date(ts), tenantTz);
     if (hourlyMap[hour]) {
       hourlyMap[hour].calls += 1;
       if (c.outcome === 'Converted') hourlyMap[hour].conversions += 1;
@@ -178,13 +226,13 @@ export async function calculateReports(tenantId: string | undefined, scope: View
     }
   });
 
-  // Calculate missed followups per hour
-  const now = Date.now();
+  // Calculate missed followups per hour in tenant timezone (excluding won/lost stage categories)
   leadsObj.forEach((l: Lead) => {
     if (l.callbackReminder) {
       const cbTime = parseUtcTimestampMs(l.callbackReminder);
-      if (cbTime < now && l.stage !== 'Won' && l.stage !== 'Lost') {
-        const hour = new Date(cbTime).getHours();
+      const cat = getStageCategory(l.stage);
+      if (Number.isFinite(cbTime) && cbTime < now && cat === 'active') {
+        const hour = getHourInTimeZone(new Date(cbTime), tenantTz);
         if (hourlyMap[hour]) {
           hourlyMap[hour].missedFollowUps += 1;
         }
@@ -209,7 +257,7 @@ export async function calculateReports(tenantId: string | undefined, scope: View
   // Real-time rep leaderboard
   const repLeaderboard: RepLeaderboardItem[] = repList.map((rep: User) => {
     const repCalls = callsObj.filter((c: any) => c.repId === rep.id);
-    const repWon = leadsObj.filter((l: Lead) => l.assignedRepId === rep.id && l.stage === 'Won').length;
+    const repWon = leadsObj.filter((l: Lead) => l.assignedRepId === rep.id && getStageCategory(l.stage) === 'won').length;
     const repTotalLeads = leadsObj.filter((l: Lead) => l.assignedRepId === rep.id).length;
     const convRate = repTotalLeads > 0 ? Math.round((repWon / repTotalLeads) * 100) : 0;
     const totalSecs = repCalls.reduce((acc: number, c: any) => acc + (c.duration || 0), 0);

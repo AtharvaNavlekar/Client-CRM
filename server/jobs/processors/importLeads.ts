@@ -2,7 +2,7 @@ import { importContactRestrictions, importPauseEnd, normalizeImportedLead } from
 import { isBoundedNumber, validateLeadComplianceFields, validateLeadOptionalFields } from '../../security/requestValidation';
 import { reloadJobActor } from '../authorization';
 import { Job, UnrecoverableError } from 'bullmq';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, inArray, sql } from 'drizzle-orm';
 import crypto from 'crypto';
 import { ImportLeadsPayload } from '../types';
 import { db, withTenantTransaction } from '../../db/client';
@@ -61,11 +61,34 @@ export async function processImportLeads(job: Job<ImportLeadsPayload>) {
     throw new UnrecoverableError('Authorization denied at execution time for lead import.');
   }
 
-  // 2. Load tenant-specific pipeline stages, custom fields, and existing phone index
+  // 2. Load tenant-specific pipeline stages, custom fields, and bounded existing phone index
+  const candidatePhones = Array.from(
+    new Set(
+      rawLeads
+        .map((item) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) return '';
+          const rawPhone =
+            typeof (item as any).phone === 'string' || Number.isSafeInteger((item as any).phone)
+              ? String((item as any).phone).trim()
+              : '';
+          if (!isValidPhone(rawPhone)) return '';
+          return normalizePhoneForComparison(rawPhone);
+        })
+        .filter((phone) => phone.length > 0)
+    )
+  );
+  // Matches normalizePhoneForComparison (keep only ASCII digits and '+')
+  const normalizedPhoneExpr = sql`regexp_replace(${leads.phone}, '[^0-9+]', '', 'g')`;
+
   const [pipelineStages, customFieldDefs, existingTenantLeads] = await Promise.all([
     tenantConfigService.getPipelineStages(tenantId, tx),
     tenantConfigService.getCustomFields(tenantId, tx),
-    tx.select({ phone: leads.phone }).from(leads).where(eq(leads.tenantId, tenantId)),
+    candidatePhones.length > 0
+      ? tx
+          .select({ phone: leads.phone })
+          .from(leads)
+          .where(and(eq(leads.tenantId, tenantId), inArray(normalizedPhoneExpr, candidatePhones)))
+      : Promise.resolve([]),
   ]);
 
   const validStageIds = new Set(pipelineStages.map((s) => s.id));

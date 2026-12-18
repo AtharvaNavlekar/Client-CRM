@@ -334,7 +334,7 @@ export function normalizeStageCategory(stage: string): 'active' | 'won' | 'lost'
 /**
  * Resolve date parts (YYYY, MM, DD) in a given IANA timezone cleanly without external dependencies.
  */
-function getDatePartsInTimeZone(date: Date, timeZone: string): { year: number; month: number; day: number } {
+export function getDatePartsInTimeZone(date: Date, timeZone: string): { year: number; month: number; day: number } {
   const safeTz = validateTimeZone(timeZone);
   const formatter = new Intl.DateTimeFormat('en-CA', {
     timeZone: safeTz,
@@ -347,6 +347,17 @@ function getDatePartsInTimeZone(date: Date, timeZone: string): { year: number; m
   const month = Number(parts.find((p) => p.type === 'month')?.value || date.getUTCMonth() + 1);
   const day = Number(parts.find((p) => p.type === 'day')?.value || date.getUTCDate());
   return { year, month, day };
+}
+
+export function getHourInTimeZone(date: Date, timeZone: string): number {
+  const safeTz = validateTimeZone(timeZone);
+  const formatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone: safeTz,
+    hour: '2-digit',
+    hour12: false,
+  });
+  const raw = Number(formatter.formatToParts(date).find((p) => p.type === 'hour')?.value ?? date.getUTCHours());
+  return raw === 24 ? 0 : raw;
 }
 
 export function validateTimeZone(tz?: string | null): string {
@@ -367,7 +378,7 @@ function formatYmd(year: number, month: number, day: number): string {
   return `${year}-${pad2(month)}-${pad2(day)}`;
 }
 
-function addCalendarDays(year: number, month: number, day: number, deltaDays: number): { year: number; month: number; day: number } {
+export function addCalendarDays(year: number, month: number, day: number, deltaDays: number): { year: number; month: number; day: number } {
   const utc = new Date(Date.UTC(year, month - 1, day + deltaDays));
   return {
     year: utc.getUTCFullYear(),
@@ -395,7 +406,7 @@ function getTimeZoneOffsetMs(utcDate: Date, timeZone: string): number {
   return asUtc - truncatedUtcMs;
 }
 
-function zonedWallTimeToUtc(
+export function zonedWallTimeToUtc(
   year: number,
   month: number,
   day: number,
@@ -628,6 +639,10 @@ export interface ComputeDashboardInput {
   complianceRules: ContactFrequencyRules | null;
   loanProductsCounts: { active: number; inactive: number } | null;
   recentAuditEventsCount: number | null;
+  /** Optional SQL-computed overrides so callers can pass period-bounded calls/messages without losing history metadata. */
+  earliestCallMsOverride?: number | null;
+  earliestMsgMsOverride?: number | null;
+  contactedLeadIdsOverride?: ReadonlySet<string>;
 }
 
 const DEFAULT_STAGE_CONFIGS: PipelineStageConfig[] = [
@@ -680,16 +695,24 @@ export function computeDashboardSummary(input: ComputeDashboardInput): Dashboard
   };
 
   const earliestLeadMs = findEarliestMs(input.leads.map((l) => l.createdDate));
-  const earliestCallMs = findEarliestMs(input.calls.map((c) => c.timestamp));
-  const earliestMsgMs = findEarliestMs(input.messages.map((m) => m.timestamp));
+  const earliestCallMs =
+    input.earliestCallMsOverride !== undefined
+      ? input.earliestCallMsOverride
+      : findEarliestMs(input.calls.map((c) => c.timestamp));
+  const earliestMsgMs =
+    input.earliestMsgMsOverride !== undefined
+      ? input.earliestMsgMsOverride
+      : findEarliestMs(input.messages.map((m) => m.timestamp));
 
   // Index calls & outbound messages by leadId to detect genuinely uncontacted New leads
-  const contactedLeadIds = new Set<string>();
-  for (const call of input.calls) {
-    if (call.leadId) contactedLeadIds.add(call.leadId);
-  }
-  for (const msg of input.messages) {
-    if (msg.leadId && msg.direction === 'outbound') contactedLeadIds.add(msg.leadId);
+  const contactedLeadIds = new Set<string>(input.contactedLeadIdsOverride ?? []);
+  if (!input.contactedLeadIdsOverride) {
+    for (const call of input.calls) {
+      if (call.leadId) contactedLeadIds.add(call.leadId);
+    }
+    for (const msg of input.messages) {
+      if (msg.leadId && msg.direction === 'outbound') contactedLeadIds.add(msg.leadId);
+    }
   }
 
   const userDirectory = new Map<string, User>();

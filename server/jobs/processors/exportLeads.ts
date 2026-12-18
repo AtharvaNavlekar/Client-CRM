@@ -5,6 +5,7 @@ import { leads } from '../../db/schema';
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import { can, getScope } from '../../policy';
 import { auditService } from '../../services/auditService';
+import { AuditEvents, AuditOutcomes } from '../../constants/auditEvents';
 import { reloadJobActor } from '../authorization';
 
 export async function processExportLeads(job: Job<ExportLeadsPayload>) {
@@ -23,7 +24,7 @@ export async function processExportLeads(job: Job<ExportLeadsPayload>) {
   // that an external storage URL contains a generated file.
   const [row] = await tx.select({ count: sql<number>`count(*)::int` }).from(leads).where(and(...conditions));
   await auditService.logCritical({
-    eventType: 'DATA_EXPORT_COMPLETED', outcome: 'SUCCESS',
+    eventType: AuditEvents.DATA_EXPORT_ELIGIBILITY_CHECKED, outcome: AuditOutcomes.SUCCESS,
     reason: 'Scoped export eligibility checked; no file generated',
     securityContext: context,
     metadata: { jobId, actionType: 'EXPORT', deliverySupported: false },

@@ -37,7 +37,8 @@ import {
   validateSettingsPipelinePayload,
   validateFeatureCheckQuery,
   validateTenantSuspendPayload,
-  validateClientSecurityEventPayload
+  validateClientSecurityEventPayload,
+  parsePaginationParams
 } from './server/security/requestValidation';
 import { validateEnvironmentIsolation } from './server/security/environmentIsolation';
 import {
@@ -67,7 +68,7 @@ import { tenantRoute, verifyTenantAccessInTx } from './server/middleware/tenantT
 import { auditService } from './server/services/auditService';
 import { AuditEvents, AuditOutcomes } from './server/constants/auditEvents';
 import { sessions, impersonationSessions } from './server/db/schema';
-import { eq, sql, and, desc, or, ilike, inArray, isNull } from 'drizzle-orm';
+import { eq, sql, and, asc, desc, or, ilike, inArray, isNull, gte, lte } from 'drizzle-orm';
 import * as schema from './server/db/schema';
 import express from 'express';
 import 'express-async-errors';
@@ -174,8 +175,10 @@ async function adapterLogAudit(req: express.Request, action: string, details: st
     eventType = AuditEvents.SECURITY_ALERT_CREATED;
   } else if (action === 'USER_INVITED') {
     eventType = AuditEvents.USER_CREATED;
-  } else if (action === 'DATA_EXPORT') {
-    eventType = AuditEvents.DATA_EXPORT_COMPLETED;
+  } else if (action === 'DATA_EXPORT' || action === 'DATA_EXPORT_REQUESTED') {
+    eventType = AuditEvents.DATA_EXPORT_REQUESTED;
+  } else if (action === 'DATA_EXPORT_ELIGIBILITY_CHECKED') {
+    eventType = AuditEvents.DATA_EXPORT_ELIGIBILITY_CHECKED;
   } else if (action === 'LEAD_CREATED') {
     eventType = AuditEvents.LEAD_CREATED;
   } else if (action === 'LEAD_REASSIGNED') {
@@ -188,8 +191,14 @@ async function adapterLogAudit(req: express.Request, action: string, details: st
     eventType = AuditEvents.LEAD_DELETED;
   } else if (action === 'CSV_BULK_IMPORT') {
     eventType = AuditEvents.CSV_BULK_IMPORT;
+  } else if (action === 'CSV_BULK_IMPORT_QUEUED') {
+    eventType = AuditEvents.CSV_BULK_IMPORT_QUEUED;
   } else if (action === 'BULK_LEAD_UPDATE') {
     eventType = AuditEvents.BULK_LEAD_UPDATE;
+  } else if (action === 'BULK_LEAD_UPDATE_QUEUED') {
+    eventType = AuditEvents.BULK_LEAD_UPDATE_QUEUED;
+  } else if (action === 'COMPLIANCE_VIOLATION') {
+    eventType = AuditEvents.COMPLIANCE_VIOLATION;
   } else if (action === 'CALL_LOGGED') {
     eventType = AuditEvents.CALL_CREATED;
   } else if (action === 'WHATSAPP_MESSAGE_QUEUED' || action === 'WHATSAPP_INBOUND') {
@@ -408,7 +417,7 @@ export async function configureApp(
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Idempotency-Key', 'X-Idempotency-Key'],
-    exposedHeaders: ['Content-Disposition', 'RateLimit', 'RateLimit-Policy', 'Retry-After']
+    exposedHeaders: ['Content-Disposition', 'RateLimit', 'RateLimit-Policy', 'Retry-After', 'X-Total-Count', 'X-Limit', 'X-Offset', 'X-Has-More']
   }));
 
   // Protect unauthenticated and public requests before parsing, I/O or auth.
@@ -959,32 +968,53 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     res.json(tenantTeams);
   }));
 
+  function setPaginationHeaders(res: express.Response, total: number, limit: number, offset: number): void {
+    res.setHeader('X-Total-Count', String(total));
+    res.setHeader('X-Limit', String(limit));
+    res.setHeader('X-Offset', String(offset));
+    res.setHeader('X-Has-More', String(offset + limit < total));
+  }
+
   // 4. User Directory APIs
+  const USERS_QUERY_KEYS = new Set(['limit', 'offset']);
   targetApp.get('/api/users', tenantRoute(async (req, res) => {
     const tenantId = req.securityContext?.tenantId;
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
-    assertNoQueryParams(req.query as Record<string, unknown>);
+    assertAllowedKeys(req.query, USERS_QUERY_KEYS, 'query parameter');
+    const { limit, offset } = parsePaginationParams(req.query as Record<string, unknown>, { defaultLimit: 200, maxLimit: 500 });
     if (!(await can(req.securityContext!, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Directory access denied' });
 
     const scope = await getScope(req.securityContext!);
     if (scope === 'DENY') {
+      setPaginationHeaders(res, 0, limit, offset);
       return res.json([]);
     }
 
     const conditions = [eq(schema.users.tenantId, tenantId)];
     if (scope === 'TEAM') {
-      if (!req.securityContext!.actorTeamId) return res.json([]);
+      if (!req.securityContext!.actorTeamId) {
+        setPaginationHeaders(res, 0, limit, offset);
+        return res.json([]);
+      }
       conditions.push(eq(schema.users.teamId, req.securityContext!.actorTeamId));
     } else if (scope === 'ALL_TEAMS') {
-      if (!req.securityContext!.actorManagesTeamIds?.length) return res.json([]);
+      if (!req.securityContext!.actorManagesTeamIds?.length) {
+        setPaginationHeaders(res, 0, limit, offset);
+        return res.json([]);
+      }
       conditions.push(inArray(schema.users.teamId, req.securityContext!.actorManagesTeamIds));
     } else if (scope === 'SELF') {
       conditions.push(eq(schema.users.id, req.securityContext!.actorUserId));
     }
 
-    const usersData = await db.select().from(schema.users).where(and(...conditions)).limit(200);
+    const whereClause = and(...conditions);
+    const [countRows, usersData] = await Promise.all([
+      db.select({ total: sql<number>`count(*)::int` }).from(schema.users).where(whereClause),
+      db.select().from(schema.users).where(whereClause).orderBy(asc(schema.users.id)).limit(limit).offset(offset)
+    ]);
+    setPaginationHeaders(res, Number(countRows[0]?.total ?? 0), limit, offset);
     res.json(usersData.map(sanitizeUser as any));
   }));
 
@@ -1094,11 +1124,14 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   }));
 
   // 5. Leads APIs
+  const LEADS_QUERY_KEYS = new Set(['repId', 'source', 'stage', 'search', 'limit', 'offset']);
   targetApp.get('/api/leads', tenantRoute(async (req, res) => {
     const tenantId = req.securityContext?.tenantId;
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
+    assertAllowedKeys(req.query, LEADS_QUERY_KEYS, 'query parameter');
+    const { limit, offset } = parsePaginationParams(req.query as Record<string, unknown>, { defaultLimit: 200, maxLimit: 500 });
 
     if (!(await can(req.securityContext!, 'leads:read'))) {
       return res.status(403).json({ error: 'Forbidden: Lacks leads:read permission.', code: 'FORBIDDEN' });
@@ -1106,16 +1139,23 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     const scope = await getScope(req.securityContext!);
     if (scope === 'DENY') {
+      setPaginationHeaders(res, 0, limit, offset);
       return res.json([]);
     }
 
     const conditions = [eq(schema.leads.tenantId, tenantId)];
 
     if (scope === 'TEAM') {
-      if (!req.securityContext!.actorTeamId) return res.json([]);
+      if (!req.securityContext!.actorTeamId) {
+        setPaginationHeaders(res, 0, limit, offset);
+        return res.json([]);
+      }
       conditions.push(eq(schema.leads.teamId, req.securityContext!.actorTeamId));
     } else if (scope === 'ALL_TEAMS') {
-      if (!req.securityContext!.actorManagesTeamIds?.length) return res.json([]);
+      if (!req.securityContext!.actorManagesTeamIds?.length) {
+        setPaginationHeaders(res, 0, limit, offset);
+        return res.json([]);
+      }
       conditions.push(inArray(schema.leads.teamId, req.securityContext!.actorManagesTeamIds));
     } else if (scope === 'SELF') {
       conditions.push(eq(schema.leads.assignedRepId, req.securityContext!.actorUserId));
@@ -1154,12 +1194,18 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       }
     }
 
-    const leads = await db
-      .select()
-      .from(schema.leads)
-      .where(and(...conditions))
-      .orderBy(desc(schema.leads.createdDate))
-      .limit(200);
+    const whereClause = and(...conditions);
+    const [countRows, leads] = await Promise.all([
+      db.select({ total: sql<number>`count(*)::int` }).from(schema.leads).where(whereClause),
+      db
+        .select()
+        .from(schema.leads)
+        .where(whereClause)
+        .orderBy(desc(schema.leads.createdDate), desc(schema.leads.id))
+        .limit(limit)
+        .offset(offset)
+    ]);
+    setPaginationHeaders(res, Number(countRows[0]?.total ?? 0), limit, offset);
     res.json(leads.map((l) => applyLeadFieldPermissions(normalizeLeadForResponse(l), accessProfile)));
   }));
 
@@ -1196,7 +1242,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     // Queue the background job (fails truthfully with 503 if Redis/BullMQ unavailable)
     const job = await enqueueJob('EXPORT_LEADS', req.securityContext!, { format });
 
-    await adapterLogAudit(req, 'DATA_EXPORT', `Queued export job in ${format} format`, req.user, getClientIp(req), {
+    await adapterLogAudit(req, 'DATA_EXPORT_REQUESTED', `Queued export job in ${format} format`, req.user, getClientIp(req), {
       actionType: 'EXPORT',
       requiredApproval: requiresApproval,
       metadata: { jobId: job.id }
@@ -1969,7 +2015,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   }));
 
   // 6. Calls APIs
-  const CALLS_QUERY_KEYS = new Set(['leadId', 'repId']);
+  const CALLS_QUERY_KEYS = new Set(['leadId', 'repId', 'limit', 'offset']);
   targetApp.get('/api/calls', tenantRoute(async (req, res) => {
     const tenantId = req.securityContext?.tenantId;
     if (!tenantId) {
@@ -1977,6 +2023,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     }
 
     assertAllowedKeys(req.query, CALLS_QUERY_KEYS, 'query parameter');
+    const { limit, offset } = parsePaginationParams(req.query as Record<string, unknown>, { defaultLimit: 200, maxLimit: 500 });
     const requestedRepId = req.query.repId as string | undefined;
     const requestedLeadId = req.query.leadId as string | undefined;
     if (requestedRepId !== undefined && !validateBoundedText(requestedRepId, 1, 200)) {
@@ -1989,6 +2036,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!(await can(req.securityContext!, 'calls:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Read access denied' });
     const scope = await getScope(req.securityContext!);
     if (scope === 'DENY') {
+      setPaginationHeaders(res, 0, limit, offset);
       return res.json([]);
     }
 
@@ -2022,7 +2070,10 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
         conditions.push(eq(schema.calls.repId, req.securityContext!.actorUserId));
       }
     } else if (scope === 'TEAM') {
-      if (!req.securityContext!.actorTeamId) return res.json([]);
+      if (!req.securityContext!.actorTeamId) {
+        setPaginationHeaders(res, 0, limit, offset);
+        return res.json([]);
+      }
       if (requestedRepId) {
         const [targetRep] = await db
           .select({ id: schema.users.id, teamId: schema.users.teamId })
@@ -2039,7 +2090,10 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       }
       conditions.push(eq(schema.calls.teamId, req.securityContext!.actorTeamId));
     } else if (scope === 'ALL_TEAMS') {
-      if (!req.securityContext!.actorManagesTeamIds?.length) return res.json([]);
+      if (!req.securityContext!.actorManagesTeamIds?.length) {
+        setPaginationHeaders(res, 0, limit, offset);
+        return res.json([]);
+      }
       if (requestedRepId) {
         const [targetRep] = await db
           .select({ id: schema.users.id, teamId: schema.users.teamId })
@@ -2064,7 +2118,12 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       tenantId
     );
     const accessProfile = resolveEffectiveAccessProfile(req.securityContext!, actorPerm || null);
-    const calls = await db.select().from(schema.calls).where(and(...conditions)).orderBy(desc(schema.calls.timestamp)).limit(200);
+    const whereClause = and(...conditions);
+    const [countRows, calls] = await Promise.all([
+      db.select({ total: sql<number>`count(*)::int` }).from(schema.calls).where(whereClause),
+      db.select().from(schema.calls).where(whereClause).orderBy(desc(schema.calls.timestamp), desc(schema.calls.id)).limit(limit).offset(offset)
+    ]);
+    setPaginationHeaders(res, Number(countRows[0]?.total ?? 0), limit, offset);
     res.json(calls.map((c) => applyCallFieldPermissions(normalizeCallForResponse(c), accessProfile)));
   }));
 
@@ -2185,12 +2244,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   }));
 
   // 7. WhatsApp Messaging APIs
-  const MESSAGES_QUERY_KEYS = new Set(['leadId']);
+  const MESSAGES_QUERY_KEYS = new Set(['leadId', 'limit', 'offset']);
   targetApp.get('/api/messages', tenantRoute(async (req, res) => {
     const tenantId = req.securityContext?.tenantId;
     if (!tenantId) return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
 
     assertAllowedKeys(req.query, MESSAGES_QUERY_KEYS, 'query parameter');
+    const { limit, offset } = parsePaginationParams(req.query as Record<string, unknown>, { defaultLimit: 200, maxLimit: 500 });
     const requestedLeadId = req.query.leadId as string | undefined;
     if (requestedLeadId !== undefined && !validateBoundedText(requestedLeadId, 1, 200)) {
       return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid leadId filter' });
@@ -2198,7 +2258,10 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     if (!(await can(req.securityContext!, 'leads:read'))) return res.status(403).json({ code: 'FORBIDDEN', error: 'Read access denied' });
     const scope = await getScope(req.securityContext!);
-    if (scope === 'DENY') return res.json([]);
+    if (scope === 'DENY') {
+      setPaginationHeaders(res, 0, limit, offset);
+      return res.json([]);
+    }
 
     if (requestedLeadId) {
       const leadRows = await db
@@ -2219,10 +2282,16 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (requestedLeadId) conditions.push(eq(schema.messages.leadId, requestedLeadId));
 
     if (scope === 'TEAM') {
-      if (!req.securityContext!.actorTeamId) return res.json([]);
+      if (!req.securityContext!.actorTeamId) {
+        setPaginationHeaders(res, 0, limit, offset);
+        return res.json([]);
+      }
       conditions.push(eq(schema.messages.teamId, req.securityContext!.actorTeamId));
     } else if (scope === 'ALL_TEAMS') {
-      if (!req.securityContext!.actorManagesTeamIds?.length) return res.json([]);
+      if (!req.securityContext!.actorManagesTeamIds?.length) {
+        setPaginationHeaders(res, 0, limit, offset);
+        return res.json([]);
+      }
       conditions.push(inArray(schema.messages.teamId, req.securityContext!.actorManagesTeamIds));
     } else if (scope === 'SELF' && !requestedLeadId) {
       conditions.push(eq(schema.messages.repId, req.securityContext!.actorUserId));
@@ -2233,7 +2302,12 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       tenantId
     );
     const accessProfile = resolveEffectiveAccessProfile(req.securityContext!, actorPerm || null);
-    const msgs = await db.select().from(schema.messages).where(and(...conditions)).orderBy(desc(schema.messages.timestamp)).limit(200);
+    const whereClause = and(...conditions);
+    const [countRows, msgs] = await Promise.all([
+      db.select({ total: sql<number>`count(*)::int` }).from(schema.messages).where(whereClause),
+      db.select().from(schema.messages).where(whereClause).orderBy(desc(schema.messages.timestamp), desc(schema.messages.id)).limit(limit).offset(offset)
+    ]);
+    setPaginationHeaders(res, Number(countRows[0]?.total ?? 0), limit, offset);
     res.json(msgs.map((m) => applyMessageFieldPermissions(m, accessProfile)));
   }));
 
@@ -2580,12 +2654,19 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (user.id !== context.actorUserId && !(await can(context, 'leads:reassign'))) return false;
     return canManageAssignee(context, user);
   }
+  const TICKETS_QUERY_KEYS = new Set(['limit', 'offset']);
   targetApp.get('/api/tickets', tenantRoute(async (req, res) => {
     const access = await ticketScope(req);
     if (!access) return ticketDenied(res);
-    assertNoQueryParams(req.query as Record<string, unknown>);
-    const rows = await db.select().from(schema.tickets).where(and(...access.conditions)).orderBy(desc(schema.tickets.createdDate)).limit(100);
+    assertAllowedKeys(req.query, TICKETS_QUERY_KEYS, 'query parameter');
+    const { limit, offset } = parsePaginationParams(req.query as Record<string, unknown>, { defaultLimit: 100, maxLimit: 500 });
+    const whereClause = and(...access.conditions);
+    const [countRows, rows] = await Promise.all([
+      db.select({ total: sql<number>`count(*)::int` }).from(schema.tickets).where(whereClause),
+      db.select().from(schema.tickets).where(whereClause).orderBy(desc(schema.tickets.createdDate), desc(schema.tickets.id)).limit(limit).offset(offset)
+    ]);
     const replies = rows.length ? await db.select().from(schema.ticketReplies).where(inArray(schema.ticketReplies.ticketId, rows.map(t => t.id))).orderBy(schema.ticketReplies.timestamp) : [];
+    setPaginationHeaders(res, Number(countRows[0]?.total ?? 0), limit, offset);
     res.json(rows.map(ticket => ({ ...ticket, replies: replies.filter(reply => reply.ticketId === ticket.id) })));
   }));
 
@@ -2800,6 +2881,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const [
       scopedLeadsRaw,
       scopedCallsRaw,
+      earliestCallRows,
+      callContactedRows,
       scopedUsersRaw,
       scopedTeamsRaw,
       scopedTicketsRaw,
@@ -2809,8 +2892,24 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       loanProductRows,
       auditCountRows
     ] = await Promise.all([
-      db.select().from(schema.leads).where(and(...leadConditions)).orderBy(desc(schema.leads.createdDate)),
-      db.select().from(schema.calls).where(and(...callConditions)).orderBy(desc(schema.calls.timestamp)),
+      db.select().from(schema.leads).where(and(...leadConditions)).orderBy(desc(schema.leads.createdDate), desc(schema.leads.id)),
+      db
+        .select()
+        .from(schema.calls)
+        .where(and(
+          ...callConditions,
+          gte(schema.calls.timestamp, resolvedPeriod.range.previousStartIso),
+          lte(schema.calls.timestamp, resolvedPeriod.range.endIso)
+        ))
+        .orderBy(desc(schema.calls.timestamp), desc(schema.calls.id)),
+      db
+        .select({ minTs: sql<string | null>`min(${schema.calls.timestamp})` })
+        .from(schema.calls)
+        .where(and(...callConditions)),
+      db
+        .selectDistinct({ leadId: schema.calls.leadId })
+        .from(schema.calls)
+        .where(and(...callConditions)),
       db.select({
         id: schema.users.id,
         tenantId: schema.users.tenantId,
@@ -2821,8 +2920,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
         managesTeamIds: schema.users.managesTeamIds
       }).from(schema.users).where(and(...userConditions)),
       db.select({ id: schema.teams.id }).from(schema.teams).where(and(...teamConditions)),
+      // Query all scoped non-closed tickets without truncation so newer resolved/closed tickets never hide open/overdue items
       ticketAccess
-        ? db.select().from(schema.tickets).where(and(...ticketAccess.conditions)).orderBy(desc(schema.tickets.createdDate)).limit(100)
+        ? db
+            .select()
+            .from(schema.tickets)
+            .where(and(...ticketAccess.conditions, sql`lower(${schema.tickets.status}) NOT IN ('resolved', 'closed')`))
+            .orderBy(desc(schema.tickets.createdDate), desc(schema.tickets.id))
         : Promise.resolve([]),
       tenantConfigService.getPipelineStages(tenantId),
       tenantConfigService.getCustomFields(tenantId),
@@ -2838,13 +2942,45 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     const normalizedLeads = scopedLeadsRaw.map(normalizeImportedLead);
     const visibleLeadIds = normalizedLeads.map((l) => l.id);
 
-    const scopedMessagesRaw = visibleLeadIds.length > 0
-      ? await db
-          .select()
-          .from(schema.messages)
-          .where(and(eq(schema.messages.tenantId, tenantId), inArray(schema.messages.leadId, visibleLeadIds)))
-          .orderBy(desc(schema.messages.timestamp))
-      : [];
+    const [scopedMessagesRaw, earliestMsgRows, msgContactedRows] = visibleLeadIds.length > 0
+      ? await Promise.all([
+          db
+            .select()
+            .from(schema.messages)
+            .where(and(
+              eq(schema.messages.tenantId, tenantId),
+              inArray(schema.messages.leadId, visibleLeadIds),
+              gte(schema.messages.timestamp, resolvedPeriod.range.previousStartIso),
+              lte(schema.messages.timestamp, resolvedPeriod.range.endIso)
+            ))
+            .orderBy(desc(schema.messages.timestamp), desc(schema.messages.id)),
+          db
+            .select({ minTs: sql<string | null>`min(${schema.messages.timestamp})` })
+            .from(schema.messages)
+            .where(and(eq(schema.messages.tenantId, tenantId), inArray(schema.messages.leadId, visibleLeadIds))),
+          db
+            .selectDistinct({ leadId: schema.messages.leadId })
+            .from(schema.messages)
+            .where(and(
+              eq(schema.messages.tenantId, tenantId),
+              inArray(schema.messages.leadId, visibleLeadIds),
+              eq(schema.messages.direction, 'outbound')
+            ))
+        ])
+      : [[], [], []];
+
+    const toNullableMs = (val: string | null | undefined): number | null => {
+      if (!val) return null;
+      const ms = parseUtcTimestampMs(val);
+      return Number.isFinite(ms) ? ms : null;
+    };
+    const contactedLeadIds = new Set<string>();
+    for (const row of callContactedRows) {
+      if (row.leadId) contactedLeadIds.add(row.leadId);
+    }
+    for (const row of msgContactedRows) {
+      if (row.leadId) contactedLeadIds.add(row.leadId);
+    }
 
     let loanProductsCounts: { active: number; inactive: number } | null = null;
     if (Array.isArray(loanProductRows)) {
@@ -2886,7 +3022,10 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       customFieldsCount: customFieldsCfg.length,
       complianceRules: complianceRulesCfg,
       loanProductsCounts,
-      recentAuditEventsCount: auditCountRows ? Number(auditCountRows[0]?.count ?? 0) : null
+      recentAuditEventsCount: auditCountRows ? Number(auditCountRows[0]?.count ?? 0) : null,
+      earliestCallMsOverride: toNullableMs(earliestCallRows[0]?.minTs),
+      earliestMsgMsOverride: toNullableMs(earliestMsgRows[0]?.minTs),
+      contactedLeadIdsOverride: contactedLeadIds
     });
 
     res.setHeader('Cache-Control', 'no-store');

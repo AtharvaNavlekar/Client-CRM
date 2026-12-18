@@ -148,6 +148,47 @@ export function assertNoQueryParams(query: Record<string, unknown>): void {
   assertAllowedKeys(query, EMPTY_KEYS, 'query parameter');
 }
 
+export interface PaginationParams {
+  limit: number;
+  offset: number;
+}
+
+const DEFAULT_MAX_OFFSET = 100_000;
+
+export function parsePaginationParams(
+  query: Record<string, unknown>,
+  options: { defaultLimit: number; maxLimit?: number; maxOffset?: number }
+): PaginationParams {
+  const maxLimit = options.maxLimit ?? 500;
+  const maxOffset = options.maxOffset ?? DEFAULT_MAX_OFFSET;
+
+  let limit = options.defaultLimit;
+  if (query.limit !== undefined) {
+    if (typeof query.limit !== 'string' || !/^\d+$/.test(query.limit)) {
+      throw new AppError('VALIDATION_ERROR', 400, `Invalid limit parameter; must be an integer between 1 and ${maxLimit}`);
+    }
+    const parsed = Number(query.limit);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maxLimit) {
+      throw new AppError('VALIDATION_ERROR', 400, `Invalid limit parameter; must be an integer between 1 and ${maxLimit}`);
+    }
+    limit = parsed;
+  }
+
+  let offset = 0;
+  if (query.offset !== undefined) {
+    if (typeof query.offset !== 'string' || !/^\d+$/.test(query.offset)) {
+      throw new AppError('VALIDATION_ERROR', 400, `Invalid offset parameter; must be an integer between 0 and ${maxOffset}`);
+    }
+    const parsed = Number(query.offset);
+    if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > maxOffset) {
+      throw new AppError('VALIDATION_ERROR', 400, `Invalid offset parameter; must be an integer between 0 and ${maxOffset}`);
+    }
+    offset = parsed;
+  }
+
+  return { limit, offset };
+}
+
 export const ALLOWED_CALL_OUTCOMES: ReadonlySet<string> = new Set([
   'Interested',
   'Follow-up',
