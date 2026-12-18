@@ -276,7 +276,7 @@ export interface DashboardSummaryResponse {
   };
 }
 
-const CONNECTED_CALL_OUTCOMES = new Set<string>([
+export const CONNECTED_CALL_OUTCOMES = new Set<string>([
   'connected',
   'interested',
   'follow-up',
@@ -520,10 +520,14 @@ export function resolveDashboardPeriod(
       if (spanDays > MAX_CUSTOM_RANGE_DAYS) {
         return { ok: false, error: `Custom date range cannot exceed ${MAX_CUSTOM_RANGE_DAYS} days.` };
       }
+      const todayKey = formatYmd(today.year, today.month, today.day);
+      const startKey = formatYmd(parsedStart.year, parsedStart.month, parsedStart.day);
+      if (startKey > todayKey) {
+        return { ok: false, error: 'startDate cannot be in the future.' };
+      }
       startYmd = parsedStart;
       endYmd = parsedEnd;
-      label = `${formatYmd(startYmd.year, startYmd.month, startYmd.day)} to ${formatYmd(endYmd.year, endYmd.month, endYmd.day)}`;
-      const todayKey = formatYmd(today.year, today.month, today.day);
+      label = `${startKey} to ${formatYmd(endYmd.year, endYmd.month, endYmd.day)}`;
       isPartialPeriod = formatYmd(endYmd.year, endYmd.month, endYmd.day) >= todayKey;
       break;
     }
@@ -1181,8 +1185,19 @@ export function computeDashboardSummary(input: ComputeDashboardInput): Dashboard
     row.talkDurationSecondsInPeriod += Number(call.duration) || 0;
   }
 
+  const userNameById = new Map<string, string>();
+  for (const user of input.users) {
+    if (user?.id) userNameById.set(user.id, user.name || 'Unknown Rep');
+  }
+
   for (const msg of msgsCurr) {
     if (msg.direction !== 'outbound') continue;
+    const msgRepId = typeof msg.repId === 'string' && msg.repId.trim() ? msg.repId.trim() : null;
+    if (msgRepId) {
+      const row = ensureRep(msgRepId, userNameById.get(msgRepId) || 'Unknown Rep');
+      row.messagesOutboundInPeriod += 1;
+      continue;
+    }
     const owner = leadOwnerMap.get(msg.leadId);
     if (!owner) continue;
     const row = ensureRep(owner.repId, owner.repName);

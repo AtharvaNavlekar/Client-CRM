@@ -75,9 +75,9 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
   const canEditLead = hasCapability('edit');
   const phoneAccess = getFieldAccess('phone');
   const notesAccess = getFieldAccess('notes');
-  const valueAccess = getFieldAccess('dealValue');
+  const valueAccess = getFieldAccess('value');
   const isPhoneMasked = phoneAccess === 'masked' || phoneAccess === 'hidden';
-  const canEditNotes = canEditLead && notesAccess === 'editable';
+  const canEditNotes = canEditLead && notesAccess === 'edit';
 
   const effectiveStages = useMemo(() => {
     const base = pipelineStages.length > 0 ? [...pipelineStages].sort((a, b) => a.order - b.order) : DEFAULT_STAGES;
@@ -634,7 +634,7 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
             {/* Estimated Value */}
             <div className="px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-left">
               <span className="block text-[10px] uppercase font-bold tracking-wider text-slate-500 dark:text-slate-400">
-                Estimated Value {valueAccess === 'read_only' ? '(Read-only)' : ''}
+                Estimated Value {valueAccess === 'view' ? '(Read-only)' : ''}
               </span>
               <span className="text-sm font-extrabold text-[#00695C] dark:text-teal-400">
                 {valueAccess === 'hidden' || valueAccess === 'masked' ? 'Restricted' : formatCurrency(lead.value)}
@@ -899,9 +899,11 @@ export const LeadProfileView: React.FC<LeadProfileViewProps> = ({
                   </div>
 
                   <div>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 block font-medium">Estimated Value</span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 block font-medium">
+                      Estimated Value {valueAccess === 'view' ? '(Read-only)' : ''}
+                    </span>
                     <span className="font-extrabold text-slate-900 dark:text-slate-100 text-base mt-0.5 block">
-                      {formatCurrency(lead.value)}
+                      {valueAccess === 'hidden' || valueAccess === 'masked' ? 'Restricted' : formatCurrency(lead.value)}
                     </span>
                   </div>
                 </div>

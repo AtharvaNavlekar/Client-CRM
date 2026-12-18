@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { AvatarBadge } from '../common/AvatarBadge';
 import { Lead, Call, Message, User } from '../../types';
+import { CONNECTED_CALL_OUTCOMES, normalizeStageCategory } from '../../utils/dashboardMetrics';
 import {
   Search,
   Download,
@@ -150,7 +151,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
         const memberCalls = filteredCalls.filter((c) => c.repId === u.id);
         const memberLeads = leads.filter((l) => l.assignedRepId === u.id);
         const memberMessages = filteredMessages.filter(
-          (m) => leadOwnerById.get(m.leadId) === u.id
+          (m) => (m.repId && m.repId.trim() ? m.repId.trim() : leadOwnerById.get(m.leadId)) === u.id
         );
 
         const durationSeconds = memberCalls.reduce(
@@ -163,7 +164,9 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
           ['NO ANSWER', 'BUSY', 'MISSED'].includes((c.outcome || '').toUpperCase())
         ).length;
         const connected60sPlus = memberCalls.filter(
-          (c) => (Number(c.duration) || 0) >= 60
+          (c) =>
+            (Number(c.duration) || 0) >= 60 &&
+            CONNECTED_CALL_OUTCOMES.has((c.outcome || '').trim().toLowerCase())
         ).length;
 
         const sortedCallTimes = memberCalls
@@ -171,9 +174,12 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
           .filter((item) => !Number.isNaN(item.ts))
           .sort((a, b) => a.ts - b.ts);
 
-        const wonLeads = memberLeads.filter((l) =>
-          (l.stage || '').toLowerCase().includes('won')
-        );
+        const wonLeads = memberLeads.filter((l) => {
+          if (normalizeStageCategory(l.stage) !== 'won') return false;
+          if (periodCutoff === null) return true;
+          const ts = Date.parse(l.updatedAt || l.createdDate || '');
+          return Number.isFinite(ts) && ts >= periodCutoff;
+        });
         const sales = wonLeads.reduce((sum, l) => sum + (Number(l.value) || 0), 0);
 
         let overdue = 0;
@@ -236,7 +242,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
       .sort((a, b) => b.sales - a.sales || b.calls - a.calls || b.durationSeconds - a.durationSeconds);
 
     return rows.map((row, idx) => ({ ...row, rank: idx + 1 }));
-  }, [users, leads, filteredCalls, filteredMessages, roleFilter, teammateSearch]);
+  }, [users, leads, filteredCalls, filteredMessages, periodCutoff, roleFilter, teammateSearch]);
 
   const selectedMember = useMemo(() => {
     if (!selectedMemberId) return null;

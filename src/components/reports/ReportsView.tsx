@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   BarChart3,
   TrendingUp,
@@ -12,7 +12,10 @@ import {
   Sparkles,
   Layers,
   Award,
-  Clock
+  Clock,
+  MessageSquare,
+  AlertCircle,
+  RefreshCw
 } from 'lucide-react';
 import {
   BarChart,
@@ -34,17 +37,31 @@ export const ReportsView: React.FC = () => {
   const { currentUser } = useAuth();
   const [stats, setStats] = useState<ReportStats | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const isLeaderOrAdmin = ['tl', 'tl_head', 'it', 'owner', 'cto'].includes(currentUser?.role || '');
 
-  useEffect(() => {
+  const fetchReports = useCallback(() => {
     if (!isLeaderOrAdmin) return;
     setIsLoading(true);
+    setError(null);
     api.getReports()
-      .then(data => setStats(data))
-      .catch(e => console.error('Error fetching reports:', e))
+      .then((data) => {
+        if (!data || !Array.isArray(data.leadsBySource)) {
+          throw new Error('Server returned an unexpected reports response.');
+        }
+        setStats(data);
+      })
+      .catch((e: any) => {
+        console.error('Error fetching reports:', e);
+        setError(e?.message || 'Unable to load reports right now. Please try again.');
+      })
       .finally(() => setIsLoading(false));
   }, [isLeaderOrAdmin]);
+
+  useEffect(() => {
+    fetchReports();
+  }, [fetchReports]);
 
   // Role Gate Restriction
   if (!isLeaderOrAdmin) {
@@ -63,6 +80,33 @@ export const ReportsView: React.FC = () => {
         <p className="text-xs text-slate-500 dark:text-slate-400">
           Contact your workspace administrator if your role requires reporting access.
         </p>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div
+        role="alert"
+        className="bg-white dark:bg-slate-900 rounded-3xl p-8 border border-rose-200 dark:border-rose-900 shadow-sm text-center max-w-xl mx-auto my-12 space-y-4"
+      >
+        <div className="w-12 h-12 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 flex items-center justify-center mx-auto">
+          <AlertCircle className="w-6 h-6" aria-hidden="true" />
+        </div>
+        <h2 className="text-base font-bold text-[#18211F] dark:text-[#F1F5F3] font-heading">
+          Failed to Load Reports
+        </h2>
+        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+          {error}
+        </p>
+        <button
+          type="button"
+          onClick={fetchReports}
+          className="inline-flex items-center space-x-1.5 min-h-[40px] px-5 py-2 rounded-full bg-[#00695C] hover:bg-[#005449] text-white text-xs font-semibold transition-colors"
+        >
+          <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Retry</span>
+        </button>
       </div>
     );
   }
@@ -102,7 +146,7 @@ export const ReportsView: React.FC = () => {
       </div>
 
       {/* KPI Cards Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4 tabular-nums">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3 sm:gap-4 tabular-nums">
         {/* KPI 1: Total Leads */}
         <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
           <div className="flex items-center justify-between text-slate-600 dark:text-slate-300 text-xs mb-1">
@@ -148,6 +192,24 @@ export const ReportsView: React.FC = () => {
           <div className="text-2xl font-black text-purple-700 dark:text-purple-300">{stats.leadsWon}</div>
           <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
             {stats.leadsLost} dropped
+          </div>
+        </div>
+
+        {/* KPI 5: WhatsApp Delivery */}
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
+          <div className="flex items-center justify-between text-slate-600 dark:text-slate-300 text-xs mb-1">
+            <span className="font-semibold uppercase tracking-wider">WhatsApp Delivery</span>
+            <MessageSquare className="w-4 h-4 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+          </div>
+          <div className="text-2xl font-black text-teal-700 dark:text-teal-300">
+            {stats.whatsappDeliveryRate === null || stats.whatsappDeliveryRate === undefined
+              ? '—'
+              : `${stats.whatsappDeliveryRate}%`}
+          </div>
+          <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+            {stats.whatsappDeliveryRate === null || stats.whatsappDeliveryRate === undefined
+              ? 'No outbound WhatsApp messages'
+              : 'Outbound WhatsApp delivered'}
           </div>
         </div>
       </div>

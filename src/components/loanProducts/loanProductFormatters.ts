@@ -113,9 +113,14 @@ export const WORKFLOW_OWNER_ROLE_LABELS: Record<LoanWorkflowOwnerRole, string> =
  * into exact integer minor units (e.g. 15000050 paise) with ZERO floating-point arithmetic.
  */
 export function parseMajorToMinorUnits(raw: string): number | null {
-  const cleaned = raw.replace(/,/g, '').trim();
-  if (!cleaned) return null;
-  if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const isValidUngrouped = /^\d+(?:\.\d{1,2})?$/.test(trimmed);
+  const isValidInternational = /^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/.test(trimmed);
+  const isValidIndian = /^\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d{1,2})?$/.test(trimmed);
+  if (!isValidUngrouped && !isValidInternational && !isValidIndian) return null;
+
+  const cleaned = trimmed.replace(/,/g, '');
 
   const [wholePart, fracPart = ''] = cleaned.split('.');
   const paddedFrac = fracPart.padEnd(2, '0');

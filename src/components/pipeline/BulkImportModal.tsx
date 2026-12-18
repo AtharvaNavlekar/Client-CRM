@@ -6,6 +6,27 @@ import { csvContactRestrictions, parseLeadCsv } from '../../utils/leadImport';
 import { useModalFocusTrap } from '../../utils/useModalFocusTrap';
 import { api } from '../../services/api';
 
+export const ALLOWED_LEAD_SOURCES = [
+  'Website',
+  'WhatsApp',
+  'Facebook',
+  'Google Ads',
+  'IndiaMART',
+  'Manual',
+] as const;
+
+export function normalizeImportSource(raw?: string): { source: Lead['source']; defaulted: boolean } {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) {
+    return { source: 'Manual', defaulted: false };
+  }
+  const matched = ALLOWED_LEAD_SOURCES.find((allowed) => allowed.toLowerCase() === trimmed.toLowerCase());
+  if (matched) {
+    return { source: matched, defaulted: false };
+  }
+  return { source: 'Manual', defaulted: true };
+}
+
 interface BulkImportModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -48,6 +69,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
   const [sourceCol, setSourceCol] = useState('source');
   const [notesCol, setNotesCol] = useState('notes');
   const [valueCol, setValueCol] = useState('value');
+  const [industryCol, setIndustryCol] = useState('industry');
 
   const modalRef = useModalFocusTrap(isOpen, onClose);
 
@@ -115,10 +137,21 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
     setSourceCol(findMatch(['source', 'channel', 'origin', 'platform']));
     setNotesCol(findMatch(['note', 'remark', 'requirement', 'desc']));
     setValueCol(findMatch(['val', 'amount', 'budget', 'price']));
+    setIndustryCol(findMatch(['industry', 'sector', 'company', 'vertical']));
 
   };
 
   const previewRows = csvRows.slice(0, 5).map(values => Object.fromEntries(headers.map((key, i) => [key, values[i]])));
+  const previewSourceIdx = headers.indexOf(sourceCol);
+  const unrecognizedSources = previewSourceIdx >= 0
+    ? Array.from(
+        new Set(
+          csvRows
+            .map((cells) => (cells[previewSourceIdx] ?? '').trim())
+            .filter((raw) => raw.length > 0 && normalizeImportSource(raw).defaulted)
+        )
+      )
+    : [];
 
   const handleExecuteImport = async () => {
     if (!csvText) {
@@ -135,21 +168,25 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
     const sourceIdx = headers.indexOf(sourceCol);
     const notesIdx = headers.indexOf(notesCol);
     const valueIdx = headers.indexOf(valueCol);
+    const industryIdx = headers.indexOf(industryCol);
     const leadsToImport: Partial<Lead>[] = [];
 
     for (const [index, cells] of csvRows.entries()) {
       try {
-        const value = cells[valueIdx];
+        const value = valueIdx >= 0 ? cells[valueIdx] : '';
         if (value && (!/^\d+(?:\.\d+)?$/.test(value) || Number(value) > 1e12)) {
           throw new Error('Deal value must be a non-negative number up to 1 trillion.');
         }
-        const source = cells[sourceIdx];
+        const rawSource = sourceIdx >= 0 ? cells[sourceIdx] : undefined;
+        const { source } = normalizeImportSource(rawSource);
+        const industry = industryIdx >= 0 ? (cells[industryIdx]?.trim() || undefined) : undefined;
         leadsToImport.push({
           name: cells[nameIdx],
           phone: cells[phoneIdx],
-          source: (['Website', 'WhatsApp', 'Facebook', 'Google Ads', 'IndiaMART', 'Manual'].includes(source) ? source : 'Manual') as Lead['source'],
-          notes: cells[notesIdx],
+          source,
+          notes: notesIdx >= 0 ? cells[notesIdx] : undefined,
           value: value ? Number(value) : undefined,
+          industry,
           ...csvContactRestrictions(headers, cells)
         });
       } catch (err) {
@@ -394,13 +431,37 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
                     options={headers.map(h => ({ value: h, label: h }))}
                   />
                 </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    Industry / Sector
+                  </label>
+                  <MaterialDropdown
+                    value={industryCol}
+                    onChange={(val) => setIndustryCol(val)}
+                    variant="form"
+                    options={[{ value: '', label: '— Not mapped —' }, ...headers.map(h => ({ value: h, label: h }))]}
+                  />
+                </div>
               </div>
             </div>
           )}
 
           {/* Preview rows table */}
           {previewRows.length > 0 && (
-            <div>
+            <div className="space-y-2">
+              {unrecognizedSources.length > 0 && (
+                <div
+                  role="status"
+                  className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    Unrecognized source value{unrecognizedSources.length > 1 ? 's' : ''} ({unrecognizedSources.slice(0, 4).join(', ')}
+                    {unrecognizedSources.length > 4 ? ` +${unrecognizedSources.length - 4} more` : ''}) will be imported as <strong>Manual</strong>.
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between mb-1.5">
                 <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
                   Data Preview (First {previewRows.length} Rows)
@@ -420,19 +481,32 @@ Bhavna Mehra,+91 98444 55667,Google Ads,Health insurance plan for senior citizen
                     <tr>
                       <th className="p-2.5">Name ({nameCol})</th>
                       <th className="p-2.5">Phone ({phoneCol})</th>
-                      <th className="p-2.5">Source ({sourceCol})</th>
+                      <th className="p-2.5">Source ({sourceCol || 'Manual'})</th>
+                      {industryCol && <th className="p-2.5">Industry ({industryCol})</th>}
                       <th className="p-2.5">Notes</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-800 dark:text-slate-200 font-normal">
-                    {previewRows.map((r, i) => (
-                      <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                        <td className="p-2.5 font-medium">{r[nameCol]}</td>
-                        <td className="p-2.5 font-mono text-slate-600 dark:text-slate-400">{r[phoneCol]}</td>
-                        <td className="p-2.5">{r[sourceCol] || 'Manual'}</td>
-                        <td className="p-2.5 text-slate-500 truncate max-w-xs">{r[notesCol] || '-'}</td>
-                      </tr>
-                    ))}
+                    {previewRows.map((r, i) => {
+                      const rawSource = sourceCol ? r[sourceCol] : '';
+                      const normalized = normalizeImportSource(rawSource);
+                      return (
+                        <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                          <td className="p-2.5 font-medium">{r[nameCol]}</td>
+                          <td className="p-2.5 font-mono text-slate-600 dark:text-slate-400">{r[phoneCol]}</td>
+                          <td className="p-2.5">
+                            <span>{normalized.source}</span>
+                            {normalized.defaulted && (
+                              <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 text-[10px] font-semibold">
+                                was "{rawSource}"
+                              </span>
+                            )}
+                          </td>
+                          {industryCol && <td className="p-2.5 text-slate-600 dark:text-slate-300">{r[industryCol] || '-'}</td>}
+                          <td className="p-2.5 text-slate-500 truncate max-w-xs">{r[notesCol] || '-'}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

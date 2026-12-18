@@ -1,5 +1,5 @@
 import { AccountSecurity } from './components/auth/AccountSecurity';
-import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense, lazy } from 'react';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { BottomNavBar } from './components/layout/BottomNavBar';
@@ -10,8 +10,9 @@ import { AlertCircle, X, ShieldAlert, Compass } from 'lucide-react';
 import { Lead, Call, Message, CustomField, PipelineStageConfig } from './types';
 import { useAuth, usePolicy, AuthProvider, AuthContext } from './context/AuthContext';
 import { ThemeProvider, ThemeContext } from './context/ThemeContext';
-import { api, setAppSecurityLocked } from './services/api';
+import { api, fetchAllPages, pollJobUntilDone, setAppSecurityLocked } from './services/api';
 import { sessionSnapshot } from './services/browserSession';
+import { normalizeStageCategory } from './utils/dashboardMetrics';
 import { useIsDesktop } from './utils/useBreakpoint';
 import { useDevToolsDeterrence } from './utils/deterrence';
 import { useAutomationDetection } from './utils/automationDetection';
@@ -214,6 +215,7 @@ const AppContent: React.FC<{ key?: string }> = () => {
   const [openTicketsCount, setOpenTicketsCount] = useState<number>(0);
   const [isLoadingData, setIsLoadingData] = useState<boolean>(true);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [partialLoadWarning, setPartialLoadWarning] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastSuccessfulRefreshAt, setLastSuccessfulRefreshAt] = useState<string | null>(null);
@@ -296,27 +298,92 @@ const AppContent: React.FC<{ key?: string }> = () => {
     }
     setIsLoadingData(true);
     setDataError(null);
+    setPartialLoadWarning(null);
     try {
-      const [fetchedLeads, fetchedCalls, fetchedMessages, fetchedSettings, fetchedTickets] = await Promise.all([
-        api.getLeads().catch(() => []),
-        api.getCalls().catch(() => []),
-        api.getMessages().catch(() => []),
-        api.getSettings().catch(() => null),
-        api.getTickets().catch(() => [])
+      const [leadsRes, callsRes, messagesRes, settingsRes, ticketsRes] = await Promise.allSettled([
+        fetchAllPages(({ limit, offset }) => api.getLeadsPage({ limit, offset }), { pageSize: 500, maxPages: 20 }),
+        fetchAllPages(({ limit, offset }) => api.getCallsPage({ limit, offset }), { pageSize: 500, maxPages: 20 }),
+        fetchAllPages(({ limit, offset }) => api.getMessagesPage({ limit, offset }), { pageSize: 500, maxPages: 20 }),
+        api.getSettings(),
+        fetchAllPages(({ limit, offset }) => api.getTicketsPage({ limit, offset }), { pageSize: 500, maxPages: 20 }),
       ]);
       if (!mounted.current) return;
-      setLeads(fetchedLeads);
-      setCalls(fetchedCalls);
-      setMessages(fetchedMessages || []);
-      if (fetchedSettings?.pipelineStages) setPipelineStages(fetchedSettings.pipelineStages);
-      if (fetchedSettings?.customFields) setCustomFields(fetchedSettings.customFields);
-      if (Array.isArray(fetchedTickets)) {
-        const activeTickets = fetchedTickets.filter(
+
+      const settled = [
+        { name: 'leads', res: leadsRes },
+        { name: 'calls', res: callsRes },
+        { name: 'messages', res: messagesRes },
+        { name: 'settings', res: settingsRes },
+        { name: 'tickets', res: ticketsRes },
+      ];
+
+      // Ignore aborted/unauthenticated transitions without clobbering state
+      if (
+        !sessionSnapshot().token &&
+        settled.some((entry) => entry.res.status === 'rejected' && (entry.res.reason as any)?.status === 401)
+      ) {
+        return;
+      }
+
+      const failedNames: string[] = [];
+      const truncatedNames: string[] = [];
+
+      if (leadsRes.status === 'fulfilled') {
+        setLeads(leadsRes.value.items);
+        if (leadsRes.value.truncated) truncatedNames.push('leads');
+      } else {
+        failedNames.push('leads');
+        console.error('Failed to load leads:', leadsRes.reason);
+      }
+
+      if (callsRes.status === 'fulfilled') {
+        setCalls(callsRes.value.items);
+        if (callsRes.value.truncated) truncatedNames.push('calls');
+      } else {
+        failedNames.push('calls');
+        console.error('Failed to load calls:', callsRes.reason);
+      }
+
+      if (messagesRes.status === 'fulfilled') {
+        setMessages(messagesRes.value.items);
+        if (messagesRes.value.truncated) truncatedNames.push('messages');
+      } else {
+        failedNames.push('messages');
+        console.error('Failed to load messages:', messagesRes.reason);
+      }
+
+      if (settingsRes.status === 'fulfilled') {
+        if (settingsRes.value?.pipelineStages) setPipelineStages(settingsRes.value.pipelineStages);
+        if (settingsRes.value?.customFields) setCustomFields(settingsRes.value.customFields);
+      } else {
+        failedNames.push('settings');
+        console.error('Failed to load settings:', settingsRes.reason);
+      }
+
+      if (ticketsRes.status === 'fulfilled') {
+        const activeTickets = ticketsRes.value.items.filter(
           (t: any) => t.status !== 'Resolved' && t.status !== 'Closed'
         ).length;
         setOpenTicketsCount(activeTickets);
+        if (ticketsRes.value.truncated) truncatedNames.push('tickets');
+      } else {
+        failedNames.push('tickets');
+        console.error('Failed to load tickets:', ticketsRes.reason);
       }
-      setLastSuccessfulRefreshAt(new Date().toISOString());
+
+      if (truncatedNames.length > 0) {
+        setPartialLoadWarning(
+          `Showing the first 10,000 records for ${truncatedNames.join(', ')}. Use server-side search or filters to narrow large datasets.`
+        );
+      }
+
+      if (failedNames.length > 0) {
+        setDataError(
+          `Unable to refresh ${failedNames.join(', ')}. Previously loaded records are still shown.`
+        );
+      } else {
+        setLastSuccessfulRefreshAt(new Date().toISOString());
+      }
     } catch (err: any) {
       if (err?.status === 401 && !sessionSnapshot().token) return;
       console.error('Failed to load CRM data:', err);
@@ -411,10 +478,9 @@ const AppContent: React.FC<{ key?: string }> = () => {
         assignedRepId: updates.assignedRepId
       });
       if (result?.jobId) {
-        setTimeout(() => loadCrmData(), 1500);
-      } else {
-        await loadCrmData();
+        await pollJobUntilDone((id) => api.getJob(id), result.jobId, { intervalMs: 750, maxAttempts: 30 });
       }
+      await loadCrmData();
     } catch (err: any) {
       console.error('Failed to persist bulk update:', err);
       setActionError(err?.message || 'Bulk update could not be completed. Please try again.');
@@ -441,10 +507,21 @@ const AppContent: React.FC<{ key?: string }> = () => {
     setSelectedLeadForDetail(lead);
   };
 
+  // Track leads with real call or outbound message history for accurate uncontacted views
+  const contactedLeadIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of calls) {
+      if (c.leadId) set.add(c.leadId);
+    }
+    for (const m of messages) {
+      if (m.direction === 'outbound' && m.leadId) set.add(m.leadId);
+    }
+    return set;
+  }, [calls, messages]);
+
   // Count genuinely scheduled active callbacks due (overdue or due today) from real timestamps
   const callbacksDueCount = leads.filter((l) => {
-    const lowerStage = (l.stage || '').trim().toLowerCase();
-    if (lowerStage === 'won' || lowerStage === 'lost') return false;
+    if (normalizeStageCategory(l.stage) !== 'active') return false;
     if (!l.callbackReminder) return false;
     const ms = Date.parse(l.callbackReminder);
     if (!Number.isFinite(ms)) return false;
@@ -673,6 +750,8 @@ const AppContent: React.FC<{ key?: string }> = () => {
                     leads={leads}
                     users={users}
                     pipelineStages={pipelineStages}
+                    contactedLeadIds={contactedLeadIds}
+                    partialLoadWarning={partialLoadWarning}
                     initialStageFilter={leadStageFilter}
                     initialSpecialFilter={leadSpecialFilter}
                     onClearSpecialFilter={() => setLeadSpecialFilter('all')}

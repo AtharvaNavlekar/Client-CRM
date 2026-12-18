@@ -340,7 +340,8 @@ runTest('12. CSV exports neutralize spreadsheet formulas and gate lead export/im
   const leadsList = readRel('src/components/leads/LeadsListView.tsx');
   assert.ok(leadsList.includes("can('leads:export')"), 'LeadsListView must gate CSV export behind leads:export policy');
   assert.ok(leadsList.includes("can('leads:import')"), 'LeadsListView must gate CSV import behind leads:import policy');
-  assert.ok(leadsList.includes('/^[=+\\-@\\t\\r]/'), 'LeadsListView CSV export must neutralize spreadsheet formula prefixes');
+  assert.ok(leadsList.includes("api.exportLeads('csv'"), 'LeadsListView must route CSV exports through audited server api.exportLeads');
+  assert.ok(!leadsList.includes("type: 'text/csv"), 'LeadsListView must not perform un-audited client-side CSV Blob exports');
 
   const activityLogs = readRel('src/components/audit/ActivityLogsView.tsx');
   assert.ok(activityLogs.includes('/^[=+\\-@\\t\\r]/'), 'ActivityLogsView CSV export must neutralize spreadsheet formula prefixes');

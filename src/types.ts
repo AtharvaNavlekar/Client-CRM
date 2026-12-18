@@ -227,6 +227,8 @@ export interface Message {
   id: string;
   tenantId?: string; // Multi-tenant isolation scope
   leadId: string;
+  repId?: string;
+  channel?: string;
   direction: MessageDirection;
   text: string;
   timestamp: string; // ISO string

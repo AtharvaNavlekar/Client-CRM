@@ -262,11 +262,116 @@ export async function authFetch(url: string, options: RequestInit = {}): Promise
   return response;
 }
 
+export interface PaginationMeta {
+  total: number | null;
+  limit: number | null;
+  offset: number | null;
+  hasMore: boolean;
+}
+
+export interface PaginatedResponse<T> {
+  items: T[];
+  pagination: PaginationMeta;
+}
+
+const parseHeaderInt = (raw: string | null): number | null => {
+  if (raw === null || raw.trim() === '') return null;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+};
+
+export function parsePaginationHeaders(headers: Headers, itemCount = 0): PaginationMeta {
+  const total = parseHeaderInt(headers.get('X-Total-Count'));
+  const limit = parseHeaderInt(headers.get('X-Limit'));
+  const offset = parseHeaderInt(headers.get('X-Offset'));
+  const rawHasMore = headers.get('X-Has-More');
+  let hasMore = false;
+  if (rawHasMore !== null && rawHasMore.trim() !== '') {
+    const normalized = rawHasMore.trim().toLowerCase();
+    hasMore = normalized === 'true' || normalized === '1';
+  } else if (total !== null && offset !== null) {
+    hasMore = offset + itemCount < total;
+  }
+  return { total, limit, offset, hasMore };
+}
+
+export async function fetchAllPages<T>(
+  fetchPage: (params: { limit: number; offset: number }) => Promise<PaginatedResponse<T>>,
+  options?: { pageSize?: number; maxPages?: number }
+): Promise<{ items: T[]; truncated: boolean; total: number | null }> {
+  const pageSize = Math.max(1, Math.min(500, options?.pageSize ?? 500));
+  const maxPages = Math.max(1, Math.min(100, options?.maxPages ?? 20));
+  const items: T[] = [];
+  let offset = 0;
+  let total: number | null = null;
+  let truncated = false;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const res = await fetchPage({ limit: pageSize, offset });
+    const batch = Array.isArray(res.items) ? res.items : [];
+    items.push(...batch);
+    if (res.pagination.total !== null) {
+      total = res.pagination.total;
+    }
+
+    if (batch.length === 0 || !res.pagination.hasMore) {
+      return { items, truncated: false, total };
+    }
+
+    offset += batch.length;
+    if (page === maxPages - 1) {
+      truncated = true;
+    }
+  }
+
+  return { items, truncated, total };
+}
+
+export async function pollJobUntilDone<
+  T extends { status?: string; errorDetails?: { message?: string }; resultMetadata?: Record<string, any> } = any
+>(
+  fetchJob: (jobId: string) => Promise<T>,
+  jobId: string,
+  options?: { intervalMs?: number; maxAttempts?: number }
+): Promise<T> {
+  const intervalMs = Math.max(0, options?.intervalMs ?? 750);
+  const maxAttempts = Math.max(1, options?.maxAttempts ?? 30);
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const job = await fetchJob(jobId);
+    const status = String(job?.status || '').toUpperCase();
+    if (status === 'COMPLETED') {
+      return job;
+    }
+    if (status === 'FAILED') {
+      throw new Error(job?.errorDetails?.message || 'Background job failed on the server.');
+    }
+    if (attempt < maxAttempts - 1 && intervalMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+  }
+
+  throw new Error('Background job is still processing. Please refresh shortly to check the latest status.');
+}
+
 export const api = {
   // Users & Auth
-  async getUsers(): Promise<User[]> {
-    const res = await authFetch('/api/users');
-    return res.json();
+  async getUsersPage(params?: { limit?: number; offset?: number }): Promise<PaginatedResponse<User>> {
+    const query = new URLSearchParams();
+    if (typeof params?.limit === 'number') query.append('limit', String(params.limit));
+    if (typeof params?.offset === 'number') query.append('offset', String(params.offset));
+    const qs = query.toString();
+    const res = await authFetch(qs ? `/api/users?${qs}` : '/api/users');
+    const items = await res.json();
+    return {
+      items: Array.isArray(items) ? items : [],
+      pagination: parsePaginationHeaders(res.headers, Array.isArray(items) ? items.length : 0),
+    };
+  },
+
+  async getUsers(params?: { limit?: number; offset?: number }): Promise<User[]> {
+    const page = await api.getUsersPage(params);
+    return page.items;
   },
 
   async login(email: string, password: string, mfaCode?: string, rememberMe?: boolean): Promise<{ user: User; token: string; securityContext?: any; permissions?: any; effectiveAccess?: any }> {
@@ -381,15 +486,27 @@ export const api = {
   },
 
   // Leads
-  async getLeads(params?: { repId?: string; source?: string; stage?: string; search?: string }): Promise<Lead[]> {
+  async getLeadsPage(params?: { repId?: string; source?: string; stage?: string; search?: string; limit?: number; offset?: number }): Promise<PaginatedResponse<Lead>> {
     const query = new URLSearchParams();
     if (params?.repId) query.append('repId', params.repId);
     if (params?.source) query.append('source', params.source);
     if (params?.stage) query.append('stage', params.stage);
     if (params?.search) query.append('search', params.search);
+    if (typeof params?.limit === 'number') query.append('limit', String(params.limit));
+    if (typeof params?.offset === 'number') query.append('offset', String(params.offset));
 
-    const res = await authFetch(`/api/leads?${query.toString()}`);
-    return res.json();
+    const qs = query.toString();
+    const res = await authFetch(qs ? `/api/leads?${qs}` : '/api/leads');
+    const items = await res.json();
+    return {
+      items: Array.isArray(items) ? items : [],
+      pagination: parsePaginationHeaders(res.headers, Array.isArray(items) ? items.length : 0),
+    };
+  },
+
+  async getLeads(params?: { repId?: string; source?: string; stage?: string; search?: string; limit?: number; offset?: number }): Promise<Lead[]> {
+    const page = await api.getLeadsPage(params);
+    return page.items;
   },
 
   async getLead(id: string): Promise<Lead> {
@@ -452,7 +569,10 @@ export const api = {
     return res.json();
   },
 
-  async exportLeads(format: 'csv' | 'json' = 'csv', confirmed?: boolean): Promise<Blob | Lead[] | { requiresApproval: boolean; message: string }> {
+  async exportLeads(
+    format: 'csv' | 'json' = 'csv',
+    confirmed?: boolean
+  ): Promise<Blob | Lead[] | { requiresApproval?: boolean; message: string; jobId?: string; status?: string }> {
     const res = await authFetch(`/api/leads/export?format=${format}${confirmed ? '&confirmed=true' : ''}`);
     if (res.status === 202) {
       return res.json();
@@ -464,13 +584,25 @@ export const api = {
   },
 
   // Calls
-  async getCalls(params?: { leadId?: string; repId?: string }): Promise<Call[]> {
+  async getCallsPage(params?: { leadId?: string; repId?: string; limit?: number; offset?: number }): Promise<PaginatedResponse<Call>> {
     const query = new URLSearchParams();
     if (params?.leadId) query.append('leadId', params.leadId);
     if (params?.repId) query.append('repId', params.repId);
+    if (typeof params?.limit === 'number') query.append('limit', String(params.limit));
+    if (typeof params?.offset === 'number') query.append('offset', String(params.offset));
 
-    const res = await authFetch(`/api/calls?${query.toString()}`);
-    return res.json();
+    const qs = query.toString();
+    const res = await authFetch(qs ? `/api/calls?${qs}` : '/api/calls');
+    const items = await res.json();
+    return {
+      items: Array.isArray(items) ? items : [],
+      pagination: parsePaginationHeaders(res.headers, Array.isArray(items) ? items.length : 0),
+    };
+  },
+
+  async getCalls(params?: { leadId?: string; repId?: string; limit?: number; offset?: number }): Promise<Call[]> {
+    const page = await api.getCallsPage(params);
+    return page.items;
   },
 
   async logCall(callData: {
@@ -489,10 +621,23 @@ export const api = {
   },
 
   // Messages
-  async getMessages(leadId?: string): Promise<Message[]> {
-    const query = leadId ? `?leadId=${encodeURIComponent(leadId)}` : '';
-    const res = await authFetch(`/api/messages${query}`);
-    return res.json();
+  async getMessagesPage(params?: { leadId?: string; limit?: number; offset?: number }): Promise<PaginatedResponse<Message>> {
+    const query = new URLSearchParams();
+    if (params?.leadId) query.append('leadId', params.leadId);
+    if (typeof params?.limit === 'number') query.append('limit', String(params.limit));
+    if (typeof params?.offset === 'number') query.append('offset', String(params.offset));
+    const qs = query.toString();
+    const res = await authFetch(qs ? `/api/messages?${qs}` : '/api/messages');
+    const items = await res.json();
+    return {
+      items: Array.isArray(items) ? items : [],
+      pagination: parsePaginationHeaders(res.headers, Array.isArray(items) ? items.length : 0),
+    };
+  },
+
+  async getMessages(leadId?: string, params?: { limit?: number; offset?: number }): Promise<Message[]> {
+    const page = await api.getMessagesPage({ leadId, limit: params?.limit, offset: params?.offset });
+    return page.items;
   },
 
   async sendMessage(leadId: string, text: string, direction: 'inbound' | 'outbound' = 'outbound', overrideCompliance?: boolean): Promise<Message> {
@@ -545,9 +690,22 @@ export const api = {
   },
 
   // Tickets
-  async getTickets(): Promise<Ticket[]> {
-    const res = await authFetch('/api/tickets');
-    return res.json();
+  async getTicketsPage(params?: { limit?: number; offset?: number }): Promise<PaginatedResponse<Ticket>> {
+    const query = new URLSearchParams();
+    if (typeof params?.limit === 'number') query.append('limit', String(params.limit));
+    if (typeof params?.offset === 'number') query.append('offset', String(params.offset));
+    const qs = query.toString();
+    const res = await authFetch(qs ? `/api/tickets?${qs}` : '/api/tickets');
+    const items = await res.json();
+    return {
+      items: Array.isArray(items) ? items : [],
+      pagination: parsePaginationHeaders(res.headers, Array.isArray(items) ? items.length : 0),
+    };
+  },
+
+  async getTickets(params?: { limit?: number; offset?: number }): Promise<Ticket[]> {
+    const page = await api.getTicketsPage(params);
+    return page.items;
   },
 
   async createTicket(ticketData: {

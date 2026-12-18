@@ -37,6 +37,8 @@ import { LeadCardList } from './LeadCardList';
 import { MobileFilterSheet } from './MobileFilterSheet';
 import { useAuth, usePolicy } from '../../context/AuthContext';
 import { SavedViewSelector, type SavedViewOption } from '../ui/SavedViewSelector';
+import { api, pollJobUntilDone } from '../../services/api';
+import { normalizeStageCategory } from '../../utils/dashboardMetrics';
 
 export type LeadSpecialFilterPreset =
   | 'all'
@@ -55,6 +57,8 @@ interface LeadsListViewProps {
   leads: Lead[];
   users?: User[];
   pipelineStages?: PipelineStageConfig[];
+  contactedLeadIds?: ReadonlySet<string>;
+  partialLoadWarning?: string | null;
   initialStageFilter?: string;
   initialSpecialFilter?: LeadSpecialFilterPreset;
   onClearSpecialFilter?: () => void;
@@ -79,6 +83,8 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   leads,
   users = [],
   pipelineStages = [],
+  contactedLeadIds,
+  partialLoadWarning = null,
   initialStageFilter,
   initialSpecialFilter = 'all',
   onClearSpecialFilter,
@@ -254,13 +260,24 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
   const [isBulkEditOpen, setIsBulkEditOpen] = useState(false);
   const [bulkStatus, setBulkStatus] = useState<string>('');
   const [bulkAssignee, setBulkAssignee] = useState<string>('');
-  const [bulkRating, setBulkRating] = useState<number>(0);
   const [bulkEditError, setBulkEditError] = useState<string | null>(null);
   const [isBulkSubmitting, setIsBulkSubmitting] = useState(false);
   const bulkEditTrapRef = useModalFocusTrap(isBulkEditOpen, () => setIsBulkEditOpen(false));
 
   const [isBulkWacaOpen, setIsBulkWacaOpen] = useState(false);
   const bulkWacaTrapRef = useModalFocusTrap(isBulkWacaOpen, () => setIsBulkWacaOpen(false));
+
+  // Audited Server Export Dialog State
+  const [exportDialog, setExportDialog] = useState<{
+    open: boolean;
+    phase: 'confirm' | 'processing' | 'done' | 'error';
+    message: string;
+    jobId?: string;
+    deliverySupported?: boolean;
+  }>({ open: false, phase: 'confirm', message: '' });
+  const exportDialogTrapRef = useModalFocusTrap(exportDialog.open, () =>
+    setExportDialog((prev) => (prev.phase === 'processing' ? prev : { ...prev, open: false }))
+  );
 
   // Responsive: detect mobile breakpoint
   const isMobile = useIsMobile();
@@ -347,7 +364,8 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
       // Operational preset filter handed off from Dashboard
       if (specialFilter !== 'all') {
         const lowerStage = (lead.stage || '').trim().toLowerCase();
-        const isClosed = lowerStage === 'won' || lowerStage === 'lost';
+        const isClosed = normalizeStageCategory(lead.stage) !== 'active';
+        const isContacted = contactedLeadIds ? contactedLeadIds.has(lead.id) : false;
         const now = Date.now();
         const endOfDay = new Date();
         endOfDay.setHours(23, 59, 59, 999);
@@ -363,7 +381,7 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
             Boolean(lead.preferences?.blockedReason) ||
             Boolean(lead.preferences?.isPaused30Days) ||
             lead.fatigueStatus === 'capped';
-          if (lowerStage !== 'new' || isRestricted) return false;
+          if (lowerStage !== 'new' || isContacted || isRestricted) return false;
         }
         if (specialFilter === 'compliance_flagged') {
           const flagged =
@@ -378,7 +396,8 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
       // Saved Operational View Preset (UX-007)
       if (savedView !== 'all') {
         const lowerStage = (lead.stage || '').trim().toLowerCase();
-        const isClosed = lowerStage === 'won' || lowerStage === 'lost';
+        const isClosed = normalizeStageCategory(lead.stage) !== 'active';
+        const isContacted = contactedLeadIds ? contactedLeadIds.has(lead.id) : false;
         const endOfDay = new Date();
         endOfDay.setHours(23, 59, 59, 999);
         const cbMs = lead.callbackReminder ? Date.parse(lead.callbackReminder) : NaN;
@@ -392,7 +411,7 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
         } else if (savedView === 'callbacks_today') {
           if (isClosed || !Number.isFinite(cbMs) || cbMs > endOfDay.getTime()) return false;
         } else if (savedView === 'uncontacted') {
-          if (lowerStage !== 'new') return false;
+          if (lowerStage !== 'new' || isContacted) return false;
         } else if (savedView === 'high_value') {
           if ((Number(lead.value) || 0) < 1500000) return false;
         }
@@ -400,7 +419,7 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
 
       return true;
     });
-  }, [leads, searchQuery, searchField, stageFilter, assigneeFilter, sourceFilter, dateFilter, complianceFilter, specialFilter, savedView, currentUser]);
+  }, [leads, searchQuery, searchField, stageFilter, assigneeFilter, sourceFilter, dateFilter, complianceFilter, specialFilter, savedView, currentUser, contactedLeadIds]);
 
   const savedViewOptions: SavedViewOption<LeadsSavedViewId>[] = useMemo(() => {
     const endOfDay = new Date();
@@ -412,9 +431,12 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
     let highValueCount = 0;
     for (const l of leads) {
       const lower = (l.stage || '').trim().toLowerCase();
-      const closed = lower === 'won' || lower === 'lost';
+      const closed = normalizeStageCategory(l.stage) !== 'active';
+      const isContacted = contactedLeadIds ? contactedLeadIds.has(l.id) : false;
       if (lower === 'new') {
-        uncontactedCount += 1;
+        if (!isContacted) {
+          uncontactedCount += 1;
+        }
         if (!currentUser || l.assignedRepId === currentUser.id || l.assignedRepName === currentUser.name) {
           myNewCount += 1;
         }
@@ -432,7 +454,7 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
       { id: 'uncontacted', label: 'Uncontacted', count: uncontactedCount },
       { id: 'high_value', label: 'High Value', count: highValueCount },
     ];
-  }, [leads, currentUser]);
+  }, [leads, currentUser, contactedLeadIds]);
 
   // Sorted Leads
   const sortedLeads = useMemo(() => {
@@ -541,8 +563,10 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
         updates.assignedRepName = rep.name;
       }
     }
-    if (bulkRating > 0) {
-      updates.customFields = { rating: bulkRating };
+
+    if (!updates.stage && !updates.assignedRepId) {
+      setBulkEditError('Select a pipeline stage or a new lead owner before applying updates.');
+      return;
     }
 
     setBulkEditError(null);
@@ -552,7 +576,6 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
       setIsBulkEditOpen(false);
       setBulkStatus('');
       setBulkAssignee('');
-      setBulkRating(0);
     } catch (err: any) {
       setBulkEditError(err?.message || 'Bulk update could not be completed.');
     } finally {
@@ -592,44 +615,105 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
     setCurrentPage(1);
   };
 
-  // CSV Export with real fields, RBAC check, and spreadsheet formula neutralization
+  // Audited Server CSV Export (removes un-audited client Blob download)
+  const executeServerExport = async (confirmed: boolean) => {
+    setExportDialog({
+      open: true,
+      phase: 'processing',
+      message: confirmed
+        ? 'Submitting audited export request...'
+        : 'Checking export authorization and audit requirements...',
+    });
+
+    try {
+      const res = await api.exportLeads('csv', confirmed);
+
+      if (res instanceof Blob) {
+        const url = URL.createObjectURL(res);
+        const link = document.createElement('a');
+        link.setAttribute('href', url);
+        link.setAttribute('download', `dialpulse_leads_${new Date().toISOString().slice(0, 10)}.csv`);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+        setExportDialog({
+          open: true,
+          phase: 'done',
+          message: 'Export completed and downloaded.',
+          deliverySupported: true,
+        });
+        return;
+      }
+
+      if (res && !Array.isArray(res) && res.requiresApproval) {
+        setExportDialog({
+          open: true,
+          phase: 'confirm',
+          message:
+            res.message ||
+            'Bulk lead exports are audited server-side. Confirm to submit an export eligibility request.',
+        });
+        return;
+      }
+
+      if (res && !Array.isArray(res) && res.jobId) {
+        setExportDialog({
+          open: true,
+          phase: 'processing',
+          jobId: res.jobId,
+          message: `Checking server export job (${res.jobId})...`,
+        });
+
+        const job = await pollJobUntilDone((id) => api.getJob(id), res.jobId, {
+          intervalMs: 750,
+          maxAttempts: 25,
+        });
+        const meta = job?.resultMetadata || {};
+        if (meta.deliverySupported === false) {
+          setExportDialog({
+            open: true,
+            phase: 'done',
+            jobId: res.jobId,
+            deliverySupported: false,
+            message:
+              meta.note ||
+              meta.message ||
+              'Export eligibility was verified and audit-logged on the server. Direct CSV file delivery is not enabled in this deployment yet.',
+          });
+          return;
+        }
+        setExportDialog({
+          open: true,
+          phase: 'done',
+          jobId: res.jobId,
+          deliverySupported: true,
+          message: 'Server export job completed.',
+        });
+        return;
+      }
+
+      setExportDialog({
+        open: true,
+        phase: 'done',
+        deliverySupported: false,
+        message:
+          (res && !Array.isArray(res) && res.message) ||
+          'Export request was recorded by the server.',
+      });
+    } catch (err: any) {
+      setExportDialog({
+        open: true,
+        phase: 'error',
+        message: err?.message || 'Unable to process the server export request.',
+      });
+    }
+  };
+
   const handleExportCsv = () => {
     setIsMoreMenuOpen(false);
     if (!canExportLeads) return;
-    const sanitizeCsvCell = (value: unknown): string => {
-      const str = String(value ?? '');
-      const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
-      return `"${safe.replace(/"/g, '""')}"`;
-    };
-    const headers = ['ID', 'Name', 'Phone', 'Email', 'Company', 'Stage', 'Assignee', 'Source', 'Value', 'Rating', 'Created'];
-    const rows = filteredLeads.map((l) => {
-      const rating = (l.customFields?.rating as number) ?? (l as any).rating ?? 0;
-      const company = l.industry || (l as any).companyOrProject || '';
-      const assignee = l.assignedRepName || (l as any).assignee || '';
-      return [
-        sanitizeCsvCell(l.id),
-        sanitizeCsvCell(l.name || ''),
-        sanitizeCsvCell(l.phone || ''),
-        sanitizeCsvCell(l.email || ''),
-        sanitizeCsvCell(company),
-        sanitizeCsvCell(l.stage || ''),
-        sanitizeCsvCell(assignee),
-        sanitizeCsvCell(l.source || ''),
-        sanitizeCsvCell(l.value || 0),
-        sanitizeCsvCell(rating),
-        sanitizeCsvCell(l.createdDate || '')
-      ];
-    });
-    const csvContent = [headers.map(sanitizeCsvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.setAttribute('href', url);
-    link.setAttribute('download', `dialpulse_leads_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    void executeServerExport(false);
   };
 
   const handleOpenImportModal = () => {
@@ -687,6 +771,15 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
 
       {/* Top Toolbar */}
       <div className={`bg-[#F7F9F8] dark:bg-[#101513] border-b border-[#D8E0DD]/70 dark:border-[#34403C]/70 shrink-0 ${isMobile ? 'p-3 space-y-2.5' : 'px-5 py-3 space-y-2.5'}`}>
+        {partialLoadWarning && (
+          <div
+            role="status"
+            className="flex items-start gap-2 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200"
+          >
+            <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{partialLoadWarning}</span>
+          </div>
+        )}
         {specialFilter !== 'all' && (
           <div
             role="status"
@@ -895,7 +988,7 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
                       className="w-full text-left px-3 py-2 text-xs rounded-xl flex items-center space-x-2 text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B] transition-colors"
                     >
                       <Download className="w-4 h-4 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
-                      <span>Export Filtered CSV</span>
+                      <span>Export Leads CSV (Audited)</span>
                     </button>
                   )}
                   {canImportLeads && onOpenImport && (
@@ -1776,33 +1869,22 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
                 <label className="block text-xs font-medium text-[#475569] dark:text-[#94A3B8] mb-1.5 uppercase tracking-wider">
                   Update Priority Stars
                 </label>
-                <div className="flex items-center space-x-2 pt-1">
+                <div className="flex items-center space-x-2 pt-1 opacity-50" aria-disabled="true">
                   {[1, 2, 3, 4, 5].map((star) => (
                     <button
                       key={star}
                       type="button"
-                      onClick={() => setBulkRating(star)}
-                      className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[#CCE8E1]/50 transition-colors"
+                      disabled
+                      aria-label={`Priority star ${star} (unsupported in bulk edit)`}
+                      className="w-9 h-9 rounded-full flex items-center justify-center cursor-not-allowed"
                     >
-                      <Star
-                        className={`w-6 h-6 ${
-                          star <= bulkRating
-                            ? 'text-amber-500 fill-amber-500'
-                            : 'text-[#E2E8F0] dark:text-[#475569]'
-                        }`}
-                      />
+                      <Star className="w-6 h-6 text-[#CBD5E1] dark:text-[#475569]" aria-hidden="true" />
                     </button>
                   ))}
-                  {bulkRating > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setBulkRating(0)}
-                      className="text-xs text-[#475569] hover:underline ml-2"
-                    >
-                      Clear
-                    </button>
-                  )}
                 </div>
+                <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] mt-1">
+                  Bulk priority rating is not supported yet. Update stars individually from the table or lead profile.
+                </p>
               </div>
             </div>
 
@@ -1816,12 +1898,112 @@ export const LeadsListView: React.FC<LeadsListViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={isBulkSubmitting}
+                disabled={isBulkSubmitting || (!bulkStatus && !bulkAssignee)}
                 onClick={handleApplyBulkEdit}
                 className="px-5 py-2 text-xs font-semibold rounded-full bg-[#00695C] text-white hover:bg-[#005449] shadow-xs disabled:opacity-50"
               >
                 {isBulkSubmitting ? 'Applying...' : 'Apply Updates'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Audited Server Export Dialog */}
+      {exportDialog.open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && exportDialog.phase !== 'processing') {
+              setExportDialog((prev) => ({ ...prev, open: false }));
+            }
+          }}
+        >
+          <div
+            ref={exportDialogTrapRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="export-dialog-title"
+            className="bg-[#F8FAF9] dark:bg-[#161A19] rounded-3xl p-5 sm:p-6 max-w-md w-full border border-[#CBD5E1] dark:border-[#334155] shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-[#CBD5E1]/60 dark:border-[#334155]">
+              <h3 id="export-dialog-title" className="text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9] flex items-center gap-2 m3-title-medium">
+                <Download className="w-5 h-5 text-[#00695C] dark:text-[#80D5C4]" aria-hidden="true" />
+                <span>
+                  {exportDialog.phase === 'confirm'
+                    ? 'Confirm Audited Export'
+                    : exportDialog.phase === 'processing'
+                    ? 'Processing Export Request'
+                    : exportDialog.phase === 'error'
+                    ? 'Export Request Failed'
+                    : 'Export Request Status'}
+                </span>
+              </h3>
+              {exportDialog.phase !== 'processing' && (
+                <button
+                  type="button"
+                  aria-label="Close export dialog"
+                  onClick={() => setExportDialog((prev) => ({ ...prev, open: false }))}
+                  className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-[#475569] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B]"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <div
+              className={`p-3.5 rounded-2xl border text-xs leading-relaxed flex items-start gap-2.5 ${
+                exportDialog.phase === 'error'
+                  ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                  : exportDialog.phase === 'done' && exportDialog.deliverySupported === false
+                  ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                  : exportDialog.phase === 'done'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                  : 'bg-white dark:bg-[#101513] border-[#CBD5E1]/80 dark:border-[#334155] text-[#334155] dark:text-[#CBD5E1]'
+              }`}
+            >
+              {exportDialog.phase === 'processing' ? (
+                <div className="w-4 h-4 border-2 border-[#00695C] border-t-transparent rounded-full animate-spin shrink-0 mt-0.5" />
+              ) : exportDialog.phase === 'error' || exportDialog.deliverySupported === false ? (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              ) : exportDialog.phase === 'done' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              ) : null}
+              <div className="space-y-1">
+                <p>{exportDialog.message}</p>
+                {exportDialog.jobId && (
+                  <p className="font-mono text-[11px] opacity-80">Job ID: {exportDialog.jobId}</p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end space-x-2 pt-3 border-t border-[#CBD5E1]/60 dark:border-[#334155]">
+              {exportDialog.phase === 'confirm' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setExportDialog((prev) => ({ ...prev, open: false }))}
+                    className="min-h-[40px] px-4 py-2 text-xs font-medium rounded-full text-[#475569] dark:text-[#94A3B8] hover:bg-[#F1F5F4] dark:hover:bg-[#1E293B]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void executeServerExport(true)}
+                    className="min-h-[40px] px-5 py-2 text-xs font-semibold rounded-full bg-[#00695C] text-white hover:bg-[#005449] shadow-xs"
+                  >
+                    Confirm &amp; Request Export
+                  </button>
+                </>
+              ) : exportDialog.phase !== 'processing' ? (
+                <button
+                  type="button"
+                  onClick={() => setExportDialog((prev) => ({ ...prev, open: false }))}
+                  className="min-h-[40px] px-5 py-2 text-xs font-semibold rounded-full bg-[#00695C] text-white hover:bg-[#005449] shadow-xs"
+                >
+                  Close
+                </button>
+              ) : null}
             </div>
           </div>
         </div>
