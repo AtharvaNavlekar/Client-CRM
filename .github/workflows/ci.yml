@@ -185,11 +185,26 @@ jobs:
           NODE_ENV: test
           REQUIRE_EXTERNAL_POSTGRES: "false"
           USE_EMBEDDED_POSTGRES: "true"
+          ENABLE_DEV_PROVISIONING: "true"
+          SKIP_DEV_PROVISIONING: "false"
           DATABASE_URL: ""
           TENANT_DATABASE_URL: ""
         run: |
           bun run test:financial:foundation
           bun run test:financial:reconciliation
+
+      - name: Run isolated Phase 1–4 regression suites (PGlite, Asia/Kolkata & UTC)
+        env:
+          NODE_ENV: test
+          REQUIRE_EXTERNAL_POSTGRES: "false"
+          USE_EMBEDDED_POSTGRES: "true"
+          ENABLE_DEV_PROVISIONING: "true"
+          SKIP_DEV_PROVISIONING: "false"
+          DATABASE_URL: ""
+          TENANT_DATABASE_URL: ""
+        run: |
+          TZ=Asia/Kolkata bun run test:phases
+          TZ=UTC bun run test:phases
 
       - name: Run canonical core regression, DP-CRM-001, Chromium and Redis-unavailable (R20) tests
         env:

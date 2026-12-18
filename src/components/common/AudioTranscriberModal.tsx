@@ -31,6 +31,7 @@ export const AudioTranscriberModal: React.FC<AudioTranscriberModalProps> = ({
   const [recordingDuration, setRecordingDuration] = useState(0);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [transcription, setTranscription] = useState('');
+  const [usedModel, setUsedModel] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [audioBlobUrl, setAudioBlobUrl] = useState<string | null>(null);
@@ -53,6 +54,7 @@ export const AudioTranscriberModal: React.FC<AudioTranscriberModalProps> = ({
       setAudioBlobUrl(null);
     }
     setTranscription('');
+    setUsedModel(null);
     setErrorMessage(null);
     setRecordingDuration(0);
     onClose();
@@ -69,6 +71,7 @@ export const AudioTranscriberModal: React.FC<AudioTranscriberModalProps> = ({
   const startRecording = async () => {
     setErrorMessage(null);
     setTranscription('');
+    setUsedModel(null);
     audioChunksRef.current = [];
     if (audioBlobUrl) {
       URL.revokeObjectURL(audioBlobUrl);
@@ -98,7 +101,7 @@ export const AudioTranscriberModal: React.FC<AudioTranscriberModalProps> = ({
         const url = URL.createObjectURL(audioBlob);
         setAudioBlobUrl(url);
 
-        // Send to backend for transcription with gemini-3.5-transcribe
+        // Send to backend for transcription with Gemini AI
         await transcribeAudioBlob(audioBlob);
       };
 
@@ -172,6 +175,7 @@ export const AudioTranscriberModal: React.FC<AudioTranscriberModalProps> = ({
 
       const data = await response.json();
       setTranscription(data.text || 'No speech detected in audio.');
+      setUsedModel(typeof data.model === 'string' && data.model.trim() ? data.model.trim() : null);
     } catch (err: any) {
       console.error('Transcription error:', err);
       setErrorMessage(err.message || 'Transcription failed. Please try speaking again.');
@@ -225,7 +229,7 @@ export const AudioTranscriberModal: React.FC<AudioTranscriberModalProps> = ({
                 Audio Voice Transcriber
               </h2>
               <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
-                Powered by Gemini <span className="font-mono font-semibold text-[#00695C] dark:text-[#80D5C4]">gemini-3.5-transcribe</span>
+                Powered by <span className="font-semibold text-[#00695C] dark:text-[#80D5C4]">Gemini AI</span>
               </p>
             </div>
           </div>
@@ -286,7 +290,7 @@ export const AudioTranscriberModal: React.FC<AudioTranscriberModalProps> = ({
                 <RefreshCw className="w-10 h-10 text-[#00695C] dark:text-[#80D5C4] animate-spin" />
                 <div className="text-center">
                   <p className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                    Transcribing with gemini-3.5-transcribe...
+                    Transcribing audio with Gemini...
                   </p>
                   <p className="text-xs text-[#475569] dark:text-[#94A3B8] mt-0.5">
                     Analyzing speech modality and telecalling context
@@ -344,6 +348,11 @@ export const AudioTranscriberModal: React.FC<AudioTranscriberModalProps> = ({
                 <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] flex items-center space-x-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-[#00695C] dark:text-[#80D5C4]" />
                   <span>Transcribed Notes</span>
+                  {usedModel && (
+                    <span className="font-mono text-[10px] font-medium text-[#475569] dark:text-[#94A3B8]">
+                      ({usedModel})
+                    </span>
+                  )}
                 </span>
 
                 <button

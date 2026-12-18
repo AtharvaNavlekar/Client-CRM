@@ -17,7 +17,8 @@ try {
   assert.ok(existsSync(path.join(out, 'meta', String(last.idx).padStart(4,'0')+'_snapshot.json')), 'Latest snapshot missing');
   assert.ok(existsSync(path.join(out, 'meta/0009_snapshot.json')), 'B01 snapshot missing');
   writeFileSync(schemaPath, readFileSync(path.join(root, 'server/db/schema.ts'), 'utf8'));
-  const r = spawnSync(process.execPath, [path.join(root,'node_modules/drizzle-kit/bin.cjs'), 'generate', '--dialect=postgresql', '--schema='+path.relative(root,schemaPath), '--out='+path.relative(root,out), '--name=schema_drift_check'], {cwd:root,encoding:'utf8',input:'',timeout:90000,env:{PATH:process.env.PATH,CI:'true',NODE_ENV:'test'}});
+  const toPosixRelative = (targetPath) => path.relative(root, targetPath).split(path.sep).join('/');
+  const r = spawnSync(process.execPath, [path.join(root,'node_modules/drizzle-kit/bin.cjs'), 'generate', '--dialect=postgresql', '--schema='+toPosixRelative(schemaPath), '--out='+toPosixRelative(out), '--name=schema_drift_check'], {cwd:root,encoding:'utf8',input:'',timeout:90000,env:{PATH:process.env.PATH,CI:'true',NODE_ENV:'test'}});
   if (r.status !== 0) throw new Error('Drizzle generation failed: '+(r.stdout||'')+' '+(r.stderr||''));
   console.log(r.stdout);
   assert.deepEqual(JSON.parse(readFileSync(journalPath,'utf8')),before,'Schema drift: unexpected migration generated');
