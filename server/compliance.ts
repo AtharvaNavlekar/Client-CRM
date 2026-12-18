@@ -1,6 +1,7 @@
 import { normalizeImportedLead } from '../src/utils/leadImport';
 import { Lead, ContactFrequencyRules, SecurityContext } from '../src/types';
 import { compliancePolicyRepository, SYSTEM_DEFAULT_POLICY } from './repositories/compliancePolicyRepository';
+import { parseUtcDate } from './security/utcTimestamp';
 
 export interface ComplianceCheckResult {
   allowed: boolean;
@@ -42,7 +43,8 @@ export function getLocalTime(date: Date = new Date(), timezone: string = 'Asia/K
   const parts = formatter.formatToParts(date);
   const hourPart = parts.find(p => p.type === 'hour')?.value || '00';
   const minPart = parts.find(p => p.type === 'minute')?.value || '00';
-  const hours = parseInt(hourPart, 10);
+  const rawHours = parseInt(hourPart, 10);
+  const hours = Number.isFinite(rawHours) ? rawHours % 24 : 0;
   const minutes = parseInt(minPart, 10);
   const timeString = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
   return { hours, minutes, timeString };
@@ -52,6 +54,25 @@ export function getLocalTime(date: Date = new Date(), timezone: string = 'Asia/K
  * Checks whether the specified timestamp falls within configured quiet hours
  * using the tenant's timezone.
  */
+function parseQuietHourTime(
+  value: string | undefined,
+  fallback: string
+): { minutes: number; formatted: string } {
+  const match = typeof value === 'string' ? /^(\d{1,2}):(\d{2})$/.exec(value.trim()) : null;
+  if (match) {
+    const h = Number(match[1]);
+    const m = Number(match[2]);
+    if (Number.isInteger(h) && h >= 0 && h <= 23 && Number.isInteger(m) && m >= 0 && m <= 59) {
+      return {
+        minutes: h * 60 + m,
+        formatted: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+      };
+    }
+  }
+  const [fh, fm] = fallback.split(':').map(Number);
+  return { minutes: fh * 60 + fm, formatted: fallback };
+}
+
 export function isQuietHours(
   rules: ContactFrequencyRules,
   date: Date = new Date(),
@@ -65,10 +86,10 @@ export function isQuietHours(
   const { hours, minutes, timeString } = getLocalTime(date, tz);
   const currentMinutes = hours * 60 + minutes;
 
-  const [startH, startM] = (rules.quietHoursStart || '19:00').split(':').map(Number);
-  const [endH, endM] = (rules.quietHoursEnd || '09:00').split(':').map(Number);
-  const startMinutes = (startH || 19) * 60 + (startM || 0);
-  const endMinutes = (endH || 9) * 60 + (endM || 0);
+  const start = parseQuietHourTime(rules.quietHoursStart, '19:00');
+  const end = parseQuietHourTime(rules.quietHoursEnd, '09:00');
+  const startMinutes = start.minutes;
+  const endMinutes = end.minutes;
 
   let isQuiet = false;
   if (startMinutes > endMinutes) {
@@ -82,7 +103,7 @@ export function isQuietHours(
   return {
     isQuiet,
     currentLocalTime: timeString,
-    window: `${rules.quietHoursStart || '19:00'} - ${rules.quietHoursEnd || '09:00'} (${tz})`
+    window: `${start.formatted} - ${end.formatted} (${tz})`
   };
 }
 
@@ -163,8 +184,8 @@ export function evaluateCompliance(input: ComplianceEvaluationInput): Compliance
   if (lead.preferences?.isPaused30Days && (policy.pauseEnforcement !== false)) {
     let isStillPaused = true;
     if (lead.preferences.pausedUntil) {
-      const pausedUntilDate = new Date(lead.preferences.pausedUntil);
-      if (!isNaN(pausedUntilDate.getTime()) && targetDate.getTime() > pausedUntilDate.getTime()) {
+      const pausedUntilDate = parseUtcDate(lead.preferences.pausedUntil);
+      if (pausedUntilDate && targetDate.getTime() > pausedUntilDate.getTime()) {
         isStillPaused = false;
       }
     }
@@ -351,14 +372,39 @@ export async function checkCompliance(
   try {
     const msgWindowMs = (rules.whatsAppCapDays || 30) * 24 * 60 * 60 * 1000;
     const msgCutoff = new Date(targetDate.getTime() - msgWindowMs).toISOString();
+    const waConditions = [
+      eq(messages.leadId, lead.id),
+      eq(messages.direction, 'outbound'),
+      sql`lower(${messages.channel}) = 'whatsapp'`,
+      gte(messages.timestamp, msgCutoff)
+    ];
+    if (lead.tenantId) waConditions.push(eq(messages.tenantId, lead.tenantId));
     const msgRes = await db.select({ count: sql<number>`count(*)` }).from(messages)
-      .where(and(eq(messages.leadId, lead.id), eq(messages.direction, 'outbound'), gte(messages.timestamp, msgCutoff)));
+      .where(and(...waConditions));
     recentMessageCount = Number(msgRes[0]?.count || 0);
   } catch {
     recentMessageCount = 0;
   }
 
-  const recentSmsCount = lead.contactAttempts7d?.sms || 0;
+  let recentSmsDbCount = 0;
+  try {
+    const smsWindowMs = (rules.smsCapDays || 14) * 24 * 60 * 60 * 1000;
+    const smsCutoff = new Date(targetDate.getTime() - smsWindowMs).toISOString();
+    const smsConditions = [
+      eq(messages.leadId, lead.id),
+      eq(messages.direction, 'outbound'),
+      sql`lower(${messages.channel}) = 'sms'`,
+      gte(messages.timestamp, smsCutoff)
+    ];
+    if (lead.tenantId) smsConditions.push(eq(messages.tenantId, lead.tenantId));
+    const smsRes = await db.select({ count: sql<number>`count(*)` }).from(messages)
+      .where(and(...smsConditions));
+    recentSmsDbCount = Number(smsRes[0]?.count || 0);
+  } catch {
+    recentSmsDbCount = 0;
+  }
+
+  const recentSmsCount = Math.max(recentSmsDbCount, lead.contactAttempts7d?.sms || 0);
 
   return evaluateCompliance({
     lead,

@@ -1162,7 +1162,7 @@ export async function createRateLimiters(
   };
 
   // Idempotency / duplicate submission guard for messages and background jobs
-  const memoryIdempMap = new Map<string, number>();
+  const memoryIdempMap = new BoundedExpiryMap(MAX_MEMORY_IDEMP_ENTRIES);
   const duplicateSubmissionGuard = (
     scope: 'message' | 'export' | 'import' | 'bulk_update'
   ): RequestHandler => {
@@ -1222,14 +1222,7 @@ export async function createRateLimiters(
           );
         }
       } else {
-        const now = Date.now();
-        const existingExpiry = memoryIdempMap.get(lockKey);
-        if (existingExpiry && existingExpiry > now) {
-          acquired = false;
-        } else {
-          memoryIdempMap.set(lockKey, now + ttl * 1000);
-          acquired = true;
-        }
+        acquired = memoryIdempMap.acquire(lockKey, Date.now(), ttl * 1000);
       }
 
       if (!acquired) {
@@ -1264,4 +1257,59 @@ export async function createRateLimiters(
     enforceImportBatchLimit,
     duplicateSubmissionGuard
   };
+}
+
+export const MAX_MEMORY_IDEMP_ENTRIES = 10_000;
+const MEMORY_IDEMP_SWEEP_INTERVAL_MS = 60_000;
+
+export class BoundedExpiryMap {
+  private readonly entries = new Map<string, number>();
+  private nextSweepAt = 0;
+
+  constructor(private readonly maxEntries: number = MAX_MEMORY_IDEMP_ENTRIES) {
+    this.maxEntries = Math.max(1, maxEntries);
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  sweepExpired(now: number): number {
+    let removed = 0;
+    for (const [k, expiresAt] of this.entries) {
+      if (expiresAt <= now) {
+        this.entries.delete(k);
+        removed += 1;
+      }
+    }
+    this.nextSweepAt = now + MEMORY_IDEMP_SWEEP_INTERVAL_MS;
+    return removed;
+  }
+
+  acquire(key: string, now: number, ttlMs: number): boolean {
+    if (this.entries.size > 0 && now >= this.nextSweepAt) {
+      this.sweepExpired(now);
+    }
+
+    const existingExpiry = this.entries.get(key);
+    if (existingExpiry !== undefined && existingExpiry > now) {
+      return false;
+    }
+
+    if (existingExpiry !== undefined) {
+      this.entries.delete(key);
+    }
+
+    if (this.entries.size >= this.maxEntries) {
+      this.sweepExpired(now);
+    }
+    while (this.entries.size >= this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.entries.delete(oldestKey);
+    }
+
+    this.entries.set(key, now + Math.max(1, ttlMs));
+    return true;
+  }
 }

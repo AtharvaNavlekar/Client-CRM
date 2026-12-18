@@ -3,7 +3,7 @@ import { evaluateCompliance, ComplianceCheckResult, ComplianceEvaluationInput } 
 import { compliancePolicyRepository } from '../repositories/compliancePolicyRepository';
 import { db as pgDb } from '../db/client';
 import * as schema from '../db/schema';
-import { eq, and, gte } from 'drizzle-orm';
+import { eq, and, gte, sql } from 'drizzle-orm';
 
 /**
  * Compliance Service — the single entry point for all compliance checks.
@@ -43,25 +43,31 @@ async function countRecentCalls(leadId: string, tenantId: string, windowDays: nu
 }
 
 /**
- * Count recent outbound messages for a specific lead within the policy's rolling window.
+ * Count recent outbound messages for a specific lead and channel within the policy's rolling window.
  */
-async function countRecentMessages(leadId: string, tenantId: string, windowDays: number): Promise<number> {
+async function countRecentMessages(
+  leadId: string,
+  tenantId: string,
+  windowDays: number,
+  channel: 'whatsapp' | 'sms'
+): Promise<number> {
   const cutoffDate = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
   const cutoffIso = cutoffDate.toISOString();
 
   try {
     const rows = await pgDb
-      .select()
+      .select({ count: sql<number>`count(*)` })
       .from(schema.messages)
       .where(
         and(
           eq(schema.messages.tenantId, tenantId),
           eq(schema.messages.leadId, leadId),
           eq(schema.messages.direction, 'outbound'),
+          sql`lower(${schema.messages.channel}) = ${channel}`,
           gte(schema.messages.timestamp, cutoffIso)
         )
       );
-    return rows.length;
+    return Number(rows[0]?.count || 0);
   } catch {
     throw new Error('Compliance activity counts unavailable');
   }
@@ -93,14 +99,15 @@ export async function checkLeadCompliance(
   // 1. Fetch effective compliance policy (tenant-scoped, with safe defaults)
   const policy = await compliancePolicyRepository.getEffectivePolicy(effectiveTenantId);
 
-  // 2. Query recent activity counts
+  // 2. Query recent activity counts (channel-isolated so SMS cannot bypass SMS caps or pollute WhatsApp caps)
   const recentCallCount = await countRecentCalls(lead.id, effectiveTenantId, policy.callCapDays);
-  const recentMessageCount = await countRecentMessages(lead.id, effectiveTenantId, policy.whatsAppCapDays);
-  const recentSmsCount = lead.contactAttempts7d?.sms || 0;
+  const recentWhatsAppCount = await countRecentMessages(lead.id, effectiveTenantId, policy.whatsAppCapDays, 'whatsapp');
+  const recentSmsDbCount = await countRecentMessages(lead.id, effectiveTenantId, policy.smsCapDays, 'sms');
 
   // Use the higher of database count and lead-embedded count for safety
   const effectiveCallCount = Math.max(recentCallCount, lead.contactAttempts7d?.calls || 0);
-  const effectiveMsgCount = Math.max(recentMessageCount, lead.contactAttempts7d?.whatsapp || 0);
+  const effectiveMsgCount = Math.max(recentWhatsAppCount, lead.contactAttempts7d?.whatsapp || 0);
+  const effectiveSmsCount = Math.max(recentSmsDbCount, lead.contactAttempts7d?.sms || 0);
 
   // 3. Pure evaluation
   return evaluateCompliance({
@@ -109,7 +116,7 @@ export async function checkLeadCompliance(
     policy,
     recentCallCount: effectiveCallCount,
     recentMessageCount: effectiveMsgCount,
-    recentSmsCount,
+    recentSmsCount: effectiveSmsCount,
     timestamp: options?.timestamp,
   });
 }

@@ -36,7 +36,8 @@ import {
   validateSettingsRolesPayload,
   validateSettingsPipelinePayload,
   validateFeatureCheckQuery,
-  validateTenantSuspendPayload
+  validateTenantSuspendPayload,
+  validateClientSecurityEventPayload
 } from './server/security/requestValidation';
 import { validateEnvironmentIsolation } from './server/security/environmentIsolation';
 import {
@@ -725,6 +726,34 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   targetApp.use('/api/users', enforceImpersonationForRawData);
   targetApp.use('/api/transcribe', enforceImpersonationForRawData);
 
+  // Authenticated client deterrence telemetry (non-authoritative; never used for access decisions)
+  targetApp.post('/api/security/events', async (req, res) => {
+    assertNoQueryParams(req.query as Record<string, unknown>);
+    const payload = validateClientSecurityEventPayload(req.body);
+    req.log.warn('Client security deterrence event received', {
+      eventType: payload.eventType,
+      detectionCategory: payload.detectionCategory,
+      metadata: payload.metadata
+    });
+    if (req.securityContext) {
+      await auditService.logNormal({
+        eventType: AuditEvents.SECURITY_ALERT_CREATED,
+        outcome: AuditOutcomes.SUCCESS,
+        securityContext: req.securityContext,
+        resourceType: 'ClientSecurityEvent',
+        resourceId: payload.eventType,
+        action: payload.eventType,
+        reason: payload.detectionCategory || 'client_deterrence',
+        metadata: payload.metadata || undefined
+      });
+    }
+    return res.status(202).json({ received: true, event: payload.eventType });
+  });
+
+  const isLeadComplianceAdmin = async (req: express.Request): Promise<boolean> =>
+    normalizeRoleName(req.user!.role) === 'owner' ||
+    (await can(req.securityContext!, 'compliance:manage'));
+
   targetApp.get('/api/auth/mfa/status', async (req, res) => {
     assertNoQueryParams(req.query as Record<string, unknown>);
     res.json({ enabled: await isMfaEnabled(req.user!.id), available: Boolean(mfaKey()), setupOnly: Boolean(req.securityContext?.mfaSetupOnly) });
@@ -1238,7 +1267,11 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const { id } = req.params;
+    if (!validateBoundedText(id, 1, 200)) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid lead ID' });
+    }
     const leads = await db.select().from(schema.leads).where(and(eq(schema.leads.tenantId, tenantId), eq(schema.leads.id, id))).limit(1);
     const lead = leads[0];
     if (!lead) return denyLeadAccess(req, res, id, 'VIEW_LEAD');
@@ -1366,9 +1399,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       fatigueStatus !== undefined ||
       contactAttempts7d !== undefined ||
       blockedReason !== undefined;
-    const isComplianceAdmin =
-      ['owner', 'cto', 'it'].includes(normalizeRoleName(req.user!.role)) ||
-      (await can(req.securityContext!, 'compliance:manage'));
+    const isComplianceAdmin = await isLeadComplianceAdmin(req);
     if (hasComplianceFields && !isComplianceAdmin) {
       return res.status(403).json({
         error: 'Forbidden: Only compliance administrators may set compliance or suppression fields.',
@@ -1490,7 +1521,11 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
 
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const { id } = req.params;
+    if (!validateBoundedText(id, 1, 200)) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid lead ID' });
+    }
     const leads = await db.select().from(schema.leads).where(and(eq(schema.leads.tenantId, tenantId), eq(schema.leads.id, id))).limit(1);
     if (!leads.length) return denyLeadAccess(req, res, id, 'UPDATE_LEAD');
     const lead = leads[0];
@@ -1528,9 +1563,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       req.body.contactAttempts7d !== undefined ||
       req.body.blockedReason !== undefined;
     const actorNormRole = normalizeRoleName(req.user!.role);
-    const isComplianceAdmin =
-      actorNormRole === 'owner' ||
-      (await can(req.securityContext!, 'compliance:manage'));
+    const isComplianceAdmin = await isLeadComplianceAdmin(req);
     if (hasComplianceFields && !isComplianceAdmin) {
       return res.status(403).json({
         error: 'Forbidden: Only compliance administrators may modify compliance or suppression fields.',
@@ -1792,7 +1825,11 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(403).json({ error: 'Tenant context required', code: 'NO_TENANT_SCOPE' });
     }
 
+    assertNoQueryParams(req.query as Record<string, unknown>);
     const { id } = req.params;
+    if (!validateBoundedText(id, 1, 200)) {
+      return res.status(400).json({ code: 'VALIDATION_ERROR', error: 'Invalid lead ID' });
+    }
     if (!(await can(req.securityContext!, 'leads:delete'))) {
       return denyLeadAccess(req, res, id, 'DELETE_LEAD');
     }
@@ -2046,7 +2083,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       callTimestamp,
       complianceTimestamp,
       callbackReminder: nextCallbackReminder
-    } = validateCallCreatePayload(req.body, { isProduction: process.env.NODE_ENV === 'production' });
+    } = validateCallCreatePayload(req.body, { isProduction: isStrictProductionRuntime() });
 
     const leads = await db
       .select()

@@ -201,24 +201,45 @@ async function runTests() {
   });
 
   // 12. Security Event Telemetry Endpoint Live HTTP Test
-  test('POST /api/security/events accepts CLIENT_DEVTOOLS_RESTRICTION_TRIGGERED with HTTP 202', async () => {
-    try {
-      const response = await fetch('http://localhost:3000/api/security/events', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          eventType: 'CLIENT_DEVTOOLS_RESTRICTION_TRIGGERED',
-          detectionCategory: 'devtools_restriction',
-          metadata: { timestamp: new Date().toISOString() }
-        })
-      });
-      assert.strictEqual(response.status, 202, 'Expected HTTP 202 for client security event telemetry');
-      const body = await response.json();
-      assert.strictEqual(body.received, true);
-      assert.strictEqual(body.event, 'CLIENT_DEVTOOLS_RESTRICTION_TRIGGERED');
-    } catch (e: any) {
-      console.warn('Skipping live fetch test if server is booting:', e.message);
-    }
+  test('POST /api/security/events enforces auth (401) and accepts valid event when authenticated (202)', async () => {
+    const baseUrl = process.env.TEST_URL || 'http://localhost:3000';
+    const eventPayload = {
+      eventType: 'CLIENT_DEVTOOLS_RESTRICTION_TRIGGERED',
+      detectionCategory: 'devtools_restriction',
+      metadata: { timestamp: new Date().toISOString() }
+    };
+
+    const unauthRes = await fetch(`${baseUrl}/api/security/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(eventPayload)
+    });
+    assert.strictEqual(unauthRes.status, 401, 'Expected HTTP 401 for unauthenticated security event telemetry');
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'rahul@telecrm.in',
+        password: process.env.DIALPULSE_DEV_DEMO_PASSWORD || 'password123'
+      })
+    });
+    assert.strictEqual(loginRes.status, 200, 'Expected seeded owner login to succeed for live telemetry test');
+    const loginBody = await loginRes.json();
+    assert.strictEqual(typeof loginBody.token, 'string', 'Expected JWT token from login');
+
+    const authRes = await fetch(`${baseUrl}/api/security/events`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${loginBody.token}`
+      },
+      body: JSON.stringify(eventPayload)
+    });
+    assert.strictEqual(authRes.status, 202, 'Expected HTTP 202 for authenticated client security event telemetry');
+    const body = await authRes.json();
+    assert.strictEqual(body.received, true);
+    assert.strictEqual(body.event, 'CLIENT_DEVTOOLS_RESTRICTION_TRIGGERED');
   });
 
   await Promise.all(testQueue);

@@ -177,27 +177,15 @@ export function isDevToolsDimensionExceeded(threshold = DEVTOOLS_DIMENSION_THRES
 }
 
 /**
- * Checks for execution timing anomalies indicative of active debugger pauses.
- * Safe, lightweight, and non-blocking: executes a single non-loop probe.
- * Does NOT cause high CPU usage or freeze legitimate users.
+ * CSP-compliant debugger timing probe placeholder.
+ * Avoids `new Function`/`eval` so strict `script-src 'self'` policies never emit
+ * violation reports or console errors; dimension disparity remains active.
  */
 export function detectDebuggerTimingAnomaly(): boolean {
   if (typeof window === 'undefined' || typeof performance === 'undefined') {
     return false;
   }
-  try {
-    const start = performance.now();
-    // Non-disruptive single evaluation - no while loop, no infinite recursion
-    // When DevTools is not attached or debugger is inactive, execution takes < 0.1ms
-    // If DevTools breakpoint or active inspection pauses execution, delta will exceed 100ms
-    /* eslint-disable no-new-func */
-    const probe = new Function('debugger;');
-    probe();
-    const duration = performance.now() - start;
-    return duration > 100;
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 /**

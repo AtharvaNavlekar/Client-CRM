@@ -567,4 +567,68 @@ export function assertEmptyBody(body: unknown, label: string): void {
   assertAllowedKeys(body, EMPTY_KEYS, label);
 }
 
+const CLIENT_SECURITY_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'eventType',
+  'detectionCategory',
+  'metadata'
+]);
+const ALLOWED_CLIENT_SECURITY_EVENTS: ReadonlySet<string> = new Set([
+  'CLIENT_DEVTOOLS_RESTRICTION_TRIGGERED',
+  'CLIENT_DEVTOOLS_SHORTCUT_BLOCKED',
+  'CLIENT_AUTOMATION_DETECTED'
+]);
+const ALLOWED_CLIENT_DETECTION_CATEGORIES: ReadonlySet<string> = new Set([
+  'devtools_restriction',
+  'devtools_shortcut',
+  'automation_detection',
+  'client_deterrence'
+]);
 
+export function validateClientSecurityEventPayload(body: unknown): {
+  eventType: string;
+  detectionCategory: string | null;
+  metadata: Record<string, string | number | boolean> | null;
+} {
+  const record = assertAllowedKeys(body, CLIENT_SECURITY_EVENT_KEYS, 'security event request');
+  if (typeof record.eventType !== 'string' || !ALLOWED_CLIENT_SECURITY_EVENTS.has(record.eventType)) {
+    throw new AppError('VALIDATION_ERROR', 400, 'Unsupported client security eventType');
+  }
+  let detectionCategory: string | null = null;
+  if (record.detectionCategory !== undefined && record.detectionCategory !== null) {
+    if (
+      typeof record.detectionCategory !== 'string' ||
+      !ALLOWED_CLIENT_DETECTION_CATEGORIES.has(record.detectionCategory)
+    ) {
+      throw new AppError('VALIDATION_ERROR', 400, 'Unsupported client security detectionCategory');
+    }
+    detectionCategory = record.detectionCategory;
+  }
+  let metadata: Record<string, string | number | boolean> | null = null;
+  if (record.metadata !== undefined && record.metadata !== null) {
+    if (typeof record.metadata !== 'object' || Array.isArray(record.metadata)) {
+      throw new AppError('VALIDATION_ERROR', 400, 'Security event metadata must be a plain object');
+    }
+    const entries = Object.entries(record.metadata as Record<string, unknown>);
+    if (entries.length > 10) {
+      throw new AppError('VALIDATION_ERROR', 400, 'Security event metadata exceeds maximum field count');
+    }
+    const clean = new Map<string, string | number | boolean>();
+    for (const [k, v] of entries) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (!/^[a-zA-Z0-9_.-]{1,40}$/.test(k)) {
+        throw new AppError('VALIDATION_ERROR', 400, 'Invalid security event metadata key');
+      }
+      if (typeof v === 'string') {
+        clean.set(k, v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 200));
+      } else if (typeof v === 'number' && Number.isFinite(v)) {
+        clean.set(k, v);
+      } else if (typeof v === 'boolean') {
+        clean.set(k, v);
+      } else if (v !== null && v !== undefined) {
+        throw new AppError('VALIDATION_ERROR', 400, 'Security event metadata values must be primitives');
+      }
+    }
+    metadata = Object.fromEntries(clean);
+  }
+  return { eventType: record.eventType, detectionCategory, metadata };
+}

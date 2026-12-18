@@ -19,7 +19,11 @@ export function telemetryMiddleware(req: express.Request, res: express.Response,
   res.on('finish', () => {
     const duration = Date.now() - start;
     const status = res.statusCode;
-    const route = req.route?.path || (status === 404 ? '/_unmatched' : req.path);
+    const route = typeof req.route?.path === 'string' ? req.route.path : '/_unmatched';
+    const isExpectedAuthCheckPath =
+      req.path === '/api/auth/me' ||
+      req.path === '/api/auth/refresh' ||
+      req.path === '/api/auth/login';
 
     // Classify status (2xx, 4xx, 5xx)
     const statusClass = `${Math.floor(status / 100)}xx`;
@@ -37,7 +41,7 @@ export function telemetryMiddleware(req: express.Request, res: express.Response,
 
       if (status >= 500) {
         req.log.error('Request failed with server error', null, logContext);
-      } else if (status === 401 && (route.includes('auth/me') || route.includes('auth/refresh') || route.includes('auth/login'))) {
+      } else if (status === 401 && isExpectedAuthCheckPath) {
         req.log.info('Unauthenticated auth check completed', logContext);
       } else if (status >= 400) {
         req.log.warn('Request failed with client error', logContext);
