@@ -60,11 +60,22 @@ const databaseUrl = resolveDatabaseUrl();
 export const queryClient = postgres(databaseUrl, {
   prepare: false,
   connect_timeout: 3,
+  connection: {
+    TimeZone: 'UTC',
+  },
 });
 
 const primaryDb = drizzle(queryClient, { schema });
 const tenantDatabaseUrl = process.env.TENANT_DATABASE_URL?.trim();
-const tenantQueryClient = tenantDatabaseUrl ? postgres(tenantDatabaseUrl, { prepare: false, connect_timeout: 3 }) : null;
+const tenantQueryClient = tenantDatabaseUrl
+  ? postgres(tenantDatabaseUrl, {
+      prepare: false,
+      connect_timeout: 3,
+      connection: {
+        TimeZone: 'UTC',
+      },
+    })
+  : null;
 const tenantDb = tenantQueryClient ? drizzle(tenantQueryClient, { schema }) : null;
 type TenantTx = Parameters<Parameters<PostgresJsDatabase<typeof schema>['transaction']>[0]>[0];
 type TenantScope = { tx: TenantTx; tenantId: string; actorId: string; afterCommit: Array<() => Promise<void>>; active: boolean };
@@ -166,6 +177,7 @@ export async function activateEmbeddedPostgres(
 
   fs.mkdirSync(path.dirname(dataDir), { recursive: true });
   const pglite = await PGlite.create({ dataDir });
+  await pglite.exec("SET TIME ZONE 'UTC';");
   dbHolder.embeddedClient = pglite;
   dbHolder.current = drizzlePglite(pglite, { schema });
   dbHolder.usingEmbedded = true;

@@ -60,8 +60,9 @@ import {
 } from './server/security/rbacMatrix';
 import { consumeAuthenticationFactor, isMfaEnabled, startMfa, confirmMfa, stepUpMfa, requireFreshMfa, regenerateRecoveryCodes } from './server/services/mfaService';
 import { mfaKey } from './server/security/totp';
-import { db, closeDatabaseConnections } from './server/db/client';
-import { tenantRoute } from './server/middleware/tenantTransaction';
+import { formatUtcIsoString, parseUtcTimestampMs } from './server/security/utcTimestamp';
+import { db, closeDatabaseConnections, withTenantTransaction } from './server/db/client';
+import { tenantRoute, verifyTenantAccessInTx } from './server/middleware/tenantTransaction';
 import { auditService } from './server/services/auditService';
 import { AuditEvents, AuditOutcomes } from './server/constants/auditEvents';
 import { sessions, impersonationSessions } from './server/db/schema';
@@ -92,7 +93,7 @@ import {
 import jwt from 'jsonwebtoken';
 import { isBcryptPasswordInput, hashPasswordAsync, verifyLoginPassword } from './server/security/passwords';
 import { initializeDatabase } from './server/db/init';
-import { aiService } from './server/services/ai/aiService';
+import { aiService, AIService } from './server/services/ai/aiService';
 import { aiConfig } from './server/services/ai/aiConfig';
 import {
   calculateReports,
@@ -308,6 +309,22 @@ const sanitizeFormula = (val: any): string => {
   return trimmed;
 };
 
+const normalizeLeadForResponse = <T extends Record<string, any>>(lead: T): T => {
+  const normalized = normalizeImportedLead(lead as any) as Record<string, any>;
+  return {
+    ...normalized,
+    ...(normalized.createdDate !== undefined ? { createdDate: formatUtcIsoString(normalized.createdDate) ?? normalized.createdDate } : {}),
+    ...(normalized.lastContactDate !== undefined ? { lastContactDate: formatUtcIsoString(normalized.lastContactDate) } : {}),
+    ...(normalized.callbackReminder !== undefined ? { callbackReminder: formatUtcIsoString(normalized.callbackReminder) } : {}),
+    ...(normalized.updatedAt !== undefined ? { updatedAt: formatUtcIsoString(normalized.updatedAt) } : {}),
+  } as T;
+};
+
+const normalizeCallForResponse = <T extends Record<string, any>>(call: T): T => ({
+  ...call,
+  ...(call.timestamp !== undefined ? { timestamp: formatUtcIsoString(call.timestamp) ?? call.timestamp } : {}),
+});
+
 
 // Export app for testing
 export const app = express();
@@ -315,6 +332,7 @@ export const app = express();
 export interface ConfigureAppOptions {
   skipDatabaseInit?: boolean;
   rateLimiterOptions?: CreateRateLimitersOptions;
+  aiService?: AIService;
 }
 
 export async function configureApp(
@@ -667,7 +685,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return res.status(401).json({ error: 'Refresh session is invalid or no longer active', code: rotated.code });
     }
 
-    const remainingMs = new Date(rotated.expiresAt).getTime() - Date.now();
+    const remainingMs = parseUtcTimestampMs(rotated.expiresAt) - Date.now();
     // Rotation does not change persistence consent or extend the original deadline.
     if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
       res.clearCookie('refreshToken', refreshCookieOptions(req));
@@ -805,7 +823,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (!req.user) return res.status(401).json({ error: 'Unauthorized' });
     const userSessions = await db.select().from(sessions).where(eq(schema.sessions.userId, req.user.id));
     // Filter out active ones for display
-    const active = userSessions.filter(s => !s.revokedAt && new Date(s.expiresAt) > new Date());
+    const nowMs = Date.now();
+    const active = userSessions.filter(s => !s.revokedAt && parseUtcTimestampMs(s.expiresAt) > nowMs);
     res.json({ sessions: active.map(s => ({ id: s.id, createdAt: s.createdAt, lastUsedAt: s.lastUsedAt, expiresAt: s.expiresAt, lastUsedIp: s.lastUsedIp, current: s.id === req.securityContext?.sessionId })) });
   });
 
@@ -1112,7 +1131,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       .where(and(...conditions))
       .orderBy(desc(schema.leads.createdDate))
       .limit(200);
-    res.json(leads.map((l) => applyLeadFieldPermissions(normalizeImportedLead(l), accessProfile)));
+    res.json(leads.map((l) => applyLeadFieldPermissions(normalizeLeadForResponse(l), accessProfile)));
   }));
 
   // Data Export API (gated by EXPORT permission, approval workflow, rate limit, and duplicate job guard)
@@ -1208,7 +1227,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 
     res.json({
       leadId: id,
-      calls: leadCalls.map((c) => applyCallFieldPermissions(c, accessProfile)),
+      calls: leadCalls.map((c) => applyCallFieldPermissions(normalizeCallForResponse(c), accessProfile)),
       auditHistory: leadAuditHistory
     });
   }));
@@ -1232,7 +1251,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       tenantId
     );
     const accessProfile = resolveEffectiveAccessProfile(req.securityContext!, actorPerm || null);
-    res.json(applyLeadFieldPermissions(normalizeImportedLead(lead), accessProfile));
+    res.json(applyLeadFieldPermissions(normalizeLeadForResponse(lead), accessProfile));
   }));
 
   targetApp.get('/api/jobs/:id', tenantRoute(async (req, res) => {
@@ -1334,8 +1353,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     }
     let normalizedCallback: string | null = null;
     if (callbackReminder !== undefined && callbackReminder !== null && String(callbackReminder).trim() !== '') {
-      const parsedCb = Date.parse(String(callbackReminder));
-      if (Number.isNaN(parsedCb)) {
+      const parsedCb = parseUtcTimestampMs(String(callbackReminder));
+      if (!Number.isFinite(parsedCb)) {
         return res.status(400).json({ error: 'Invalid callbackReminder timestamp', code: 'VALIDATION_ERROR' });
       }
       normalizedCallback = new Date(parsedCb).toISOString();
@@ -1461,7 +1480,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return created;
     });
 
-    res.json(insertedLead);
+    res.json(normalizeLeadForResponse(insertedLead));
   }));
 
   // Optimistic Concurrency Update with Scope Authorization, Atomic DB Precondition & Transactional Audit
@@ -1603,8 +1622,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       if (req.body.callbackReminder === null || String(req.body.callbackReminder).trim() === '') {
         updates.callbackReminder = null;
       } else {
-        const parsedCb = Date.parse(String(req.body.callbackReminder));
-        if (Number.isNaN(parsedCb)) {
+        const parsedCb = parseUtcTimestampMs(String(req.body.callbackReminder));
+        if (!Number.isFinite(parsedCb)) {
           return res.status(400).json({ error: 'Invalid callbackReminder timestamp', code: 'VALIDATION_ERROR' });
         }
         updates.callbackReminder = new Date(parsedCb).toISOString();
@@ -1632,8 +1651,8 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       updates.assignedCampaign = req.body.assignedCampaign ? String(req.body.assignedCampaign).trim().slice(0, 100) : null;
     }
     if (req.body.lastContactDate !== undefined && req.body.lastContactDate !== null) {
-      const parsedLcd = Date.parse(String(req.body.lastContactDate));
-      if (Number.isNaN(parsedLcd)) {
+      const parsedLcd = parseUtcTimestampMs(String(req.body.lastContactDate));
+      if (!Number.isFinite(parsedLcd)) {
         return res.status(400).json({ error: 'Invalid lastContactDate timestamp', code: 'VALIDATION_ERROR' });
       }
       updates.lastContactDate = new Date(parsedLcd).toISOString();
@@ -1763,7 +1782,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return updated;
     });
 
-    res.json(normalizeImportedLead(updatedLead));
+    res.json(normalizeLeadForResponse(updatedLead));
   }));
 
   // Lead deletion gated by DELETE permission, tenant boundary, and transactional critical audit
@@ -2009,7 +2028,7 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     );
     const accessProfile = resolveEffectiveAccessProfile(req.securityContext!, actorPerm || null);
     const calls = await db.select().from(schema.calls).where(and(...conditions)).orderBy(desc(schema.calls.timestamp)).limit(200);
-    res.json(calls.map((c) => applyCallFieldPermissions(c, accessProfile)));
+    res.json(calls.map((c) => applyCallFieldPermissions(normalizeCallForResponse(c), accessProfile)));
   }));
 
   targetApp.post('/api/calls', tenantRoute(async (req, res) => {
@@ -2120,10 +2139,11 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
       return { insertedCall: callRow, updatedLead: leadRow };
     });
 
+    const normalizedCall = normalizeCallForResponse(insertedCall);
     res.json({
-      ...insertedCall,
-      call: insertedCall,
-      lead: normalizeImportedLead(updatedLead)
+      ...normalizedCall,
+      call: normalizedCall,
+      lead: normalizeLeadForResponse(updatedLead)
     });
   }));
 
@@ -3006,44 +3026,86 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   }));
 
   // 15. Audio Transcription API via aiService
+  // Decoupled into 3 phases so external Gemini I/O never holds a tenant row lock or DB transaction.
+  const activeAiService = options.aiService ?? aiService;
   targetApp.post(
     '/api/transcribe',
     rateLimiters.aiTranscription,
     rateLimiters.aiTranscriptionConcurrency,
-    tenantRoute(async (req, res) => {
-    if (!req.securityContext) {
-      return res.status(401).json({ error: 'Unauthorized' });
-    }
-    assertNoQueryParams(req.query as Record<string, unknown>);
-    const { base64: cleanBase64, mime: audioMime } = validateTranscribePayload(req.body);
-
-    try {
-      const transcribedText = await aiService.transcribeAudio(
-        req.securityContext,
-        cleanBase64,
-        audioMime
-      );
-
-      res.json({
-        text: transcribedText,
-        model: aiConfig.models.transcription
-      });
-    } catch (err: any) {
-      logger.error('Audio transcription endpoint error', undefined, { route: '/api/transcribe' }, req.securityContext);
-      // aiService will throw if unauthorized, quota exceeded, or provider error.
-      const msg = typeof err?.message === 'string' ? err.message : '';
-      if (msg.includes('Unauthorized')) {
-        return res.status(403).json({ error: 'AI access denied', code: 'FORBIDDEN' });
+    async (req, res, next) => {
+      const ctx = req.securityContext;
+      if (!ctx) {
+        return res.status(401).json({ error: 'Unauthorized' });
       }
-      if (msg.includes('quota exceeded')) {
-        return res.status(429).json({ error: 'Monthly AI transcription quota exceeded', code: 'AI_QUOTA_EXCEEDED' });
+      if (!ctx.tenantId || !ctx.actorUserId || !ctx.sessionId || ctx.isPlatformStaff || ctx.impersonating || ctx.mfaSetupOnly) {
+        return res.status(403).json({ code: 'NO_TENANT_SCOPE', error: 'Verified tenant session required' });
       }
-      res.status(503).json({
-        error: 'Transcription unavailable',
-        code: 'TRANSCRIPTION_FAILED'
-      });
+
+      try {
+        assertNoQueryParams(req.query as Record<string, unknown>);
+        const { base64: cleanBase64, mime: audioMime } = validateTranscribePayload(req.body);
+
+        // Step 1: Short transaction — validate tenant/actor/session/MFA, `ai:use`, and monthly quota,
+        // then commit and release all locks before any external AI network I/O.
+        const preflight = await withTenantTransaction(ctx.tenantId, ctx.actorUserId, async (tx) => {
+          await verifyTenantAccessInTx(tx, ctx, 'share');
+          return activeAiService.prepareTranscription(ctx, cleanBase64, audioMime);
+        });
+
+        if (!preflight.authorized) {
+          return res.status(403).json({ error: 'AI access denied', code: 'FORBIDDEN' });
+        }
+
+        // Step 2: Execute external AI provider I/O outside any DB transaction or row lock.
+        let executionResult: Awaited<ReturnType<typeof activeAiService.executeTranscriptionProvider>> | null = null;
+        let executionError: unknown = null;
+        try {
+          executionResult = await activeAiService.executeTranscriptionProvider(cleanBase64, audioMime);
+        } catch (err) {
+          executionError = err;
+        }
+
+        // Step 3: Short transaction — persist AI usage ledger + audit outcome.
+        if (executionResult) {
+          await withTenantTransaction(ctx.tenantId, ctx.actorUserId, async (tx) => {
+            await verifyTenantAccessInTx(tx, ctx, 'share');
+            await activeAiService.recordTranscriptionSuccess(ctx, executionResult!);
+          });
+          return res.json({
+            text: executionResult.text,
+            model: aiConfig.models.transcription
+          });
+        }
+
+        await withTenantTransaction(ctx.tenantId, ctx.actorUserId, async (tx) => {
+          await verifyTenantAccessInTx(tx, ctx, 'share');
+          await activeAiService.recordTranscriptionFailure(ctx, executionError);
+        });
+        logger.error('Audio transcription endpoint error', undefined, { route: '/api/transcribe' }, ctx);
+        return res.status(503).json({
+          error: 'Transcription unavailable',
+          code: 'TRANSCRIPTION_FAILED'
+        });
+      } catch (err: any) {
+        if (err instanceof AppError) {
+          return next(err);
+        }
+        logger.error('Audio transcription endpoint error', undefined, { route: '/api/transcribe' }, ctx);
+        // aiService will throw if unauthorized, quota exceeded, or provider error.
+        const msg = typeof err?.message === 'string' ? err.message : '';
+        if (msg.includes('Unauthorized')) {
+          return res.status(403).json({ error: 'AI access denied', code: 'FORBIDDEN' });
+        }
+        if (msg.includes('quota exceeded')) {
+          return res.status(429).json({ error: 'Monthly AI transcription quota exceeded', code: 'AI_QUOTA_EXCEEDED' });
+        }
+        return res.status(503).json({
+          error: 'Transcription unavailable',
+          code: 'TRANSCRIPTION_FAILED'
+        });
+      }
     }
-  }));
+  );
 
   // ==========================================
   // PLATFORM OPERATIONS (Steps 1-5)
@@ -3286,6 +3348,16 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
 }
 
 async function startServer() {
+  if (isAiStudioPreview(process.env) && !process.env.REDIS_URL?.trim()) {
+    // Managed AI Studio preview sandboxes do not run a Redis instance; override
+    // preview-injected Redis requirement flags so dev server boots cleanly with MemoryStore.
+    if (process.env.RATE_LIMIT_REQUIRE_REDIS === 'true') {
+      process.env.RATE_LIMIT_REQUIRE_REDIS = 'false';
+    }
+    if (process.env.RATE_LIMIT_STORE === 'redis') {
+      process.env.RATE_LIMIT_STORE = 'memory';
+    }
+  }
   await configureApp(app);
 
   const httpServer = createHttpServer(app);

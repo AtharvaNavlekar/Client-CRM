@@ -7,6 +7,7 @@ import { base32, encryptFactor, decryptWithRotation, previousMfaKey, matchTotp, 
 import { verifyLoginPassword } from '../security/passwords';
 import { createRecoveryCodes, consumeRecoveryCode } from '../security/recoveryCodes';
 import { classifyIdentity, requiresPrivilegedMfa, allowSyntheticIdentityShortcuts } from '../security/identity';
+import { parseUtcTimestampMs } from '../security/utcTimestamp';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Result = { ok: true; verifiedAt: string | null } | { ok: false; code: string };
@@ -35,7 +36,7 @@ async function lockedActor(tx: Tx, userId: string, sessionId: string, password: 
   const [user] = await tx.select().from(users).where(eq(users.id, userId)).for('update');
   if (!user || !(await verifyLoginPassword(password, user.passwordHash))) return null;
   const [session] = await tx.select().from(sessions).where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId), isNull(sessions.revokedAt)));
-  if (!session || session.tenantId !== user.tenantId || new Date(session.expiresAt).getTime() <= Date.now()) return null;
+  if (!session || session.tenantId !== user.tenantId || !(parseUtcTimestampMs(session.expiresAt) > Date.now())) return null;
   if (classifyIdentity(user) === 'invalid') return null;
   return { user, session };
 }
@@ -84,7 +85,7 @@ export async function confirmMfa(userId: string, sessionId: string, password: un
     const [factor] = await tx.select().from(mfaFactors).where(eq(mfaFactors.userId, userId));
     const now = Date.now();
     if (!factor || !factor.pendingEncryptedSecret || factor.pendingSessionId !== sessionId ||
-        (factor.enabledAt && !actor.session.mfaSetupOnly) || new Date(factor.pendingExpiresAt).getTime() <= now) return { ok: false, code: 'MFA_SETUP_INVALID' };
+        (factor.enabledAt && !actor.session.mfaSetupOnly) || !(parseUtcTimestampMs(factor.pendingExpiresAt) > now)) return { ok: false, code: 'MFA_SETUP_INVALID' };
     const decoded = decryptWithRotation(factor.pendingEncryptedSecret, userId, key, previousMfaKey());
     const counter = matchTotp(decoded.secret, code, -1, now);
     if (counter === null) return { ok: false, code: 'MFA_REQUIRED' };
@@ -132,7 +133,7 @@ export async function requireFreshMfa(req: Request, res: Response): Promise<bool
   if (!enabled && allowSyntheticIdentityShortcuts() && process.env.REQUIRE_PRIVILEGED_MFA !== 'true') return true;
   if (!enabled) { res.status(403).json({ code: 'MFA_ENROLLMENT_REQUIRED', error: 'Set up authenticator MFA in Account security first' }); return false; }
   const [session] = await db.select().from(sessions).where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId), isNull(sessions.revokedAt)));
-  if (!session || new Date(session.expiresAt).getTime() <= Date.now() || !freshMfa(session.mfaVerifiedAt)) {
+  if (!session || !(parseUtcTimestampMs(session.expiresAt) > Date.now()) || !freshMfa(session.mfaVerifiedAt)) {
     res.status(403).json({ code: 'STEP_UP_REQUIRED', error: 'Verify your password and a new authenticator code in Account security, then retry' });
     return false;
   }

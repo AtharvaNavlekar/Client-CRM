@@ -3,6 +3,7 @@ import { auditRepository } from './repositories';
 import { db } from './db/client';
 import { leads, calls, messages, users} from './db/schema';
 import { eq, and, inArray } from 'drizzle-orm';
+import { parseUtcTimestampMs } from './security/utcTimestamp';
 
 export const DEFAULT_FREQUENCY_RULES: ContactFrequencyRules = {
   callCapMaxAttempts: 3,
@@ -94,7 +95,7 @@ export async function calculateReports(tenantId: string | undefined, scope: View
 
   // Calls made today (last 24h)
   const oneDayAgo = Date.now() - 24 * 3600 * 1000;
-  const callsMadeToday = callsObj.filter((c: any) => new Date(c.timestamp).getTime() >= oneDayAgo).length;
+  const callsMadeToday = callsObj.filter((c: any) => parseUtcTimestampMs(c.timestamp) >= oneDayAgo).length;
 
   // Source breakdown
   const sourceMap = new Map<string, number>();
@@ -137,7 +138,7 @@ export async function calculateReports(tenantId: string | undefined, scope: View
     const dayEnd = dayStart + 24 * 3600 * 1000;
 
     const dayLeads = leadsObj.filter((l: Lead) => {
-      const t = new Date(l.createdDate).getTime();
+      const t = parseUtcTimestampMs(l.createdDate);
       return t >= dayStart && t < dayEnd;
     });
 
@@ -168,7 +169,7 @@ export async function calculateReports(tenantId: string | undefined, scope: View
   }
 
   callsObj.forEach((c: any) => {
-    const d = new Date(c.timestamp);
+    const d = new Date(parseUtcTimestampMs(c.timestamp));
     const hour = d.getHours();
     if (hourlyMap[hour]) {
       hourlyMap[hour].calls += 1;
@@ -181,7 +182,7 @@ export async function calculateReports(tenantId: string | undefined, scope: View
   const now = Date.now();
   leadsObj.forEach((l: Lead) => {
     if (l.callbackReminder) {
-      const cbTime = new Date(l.callbackReminder).getTime();
+      const cbTime = parseUtcTimestampMs(l.callbackReminder);
       if (cbTime < now && l.stage !== 'Won' && l.stage !== 'Lost') {
         const hour = new Date(cbTime).getHours();
         if (hourlyMap[hour]) {

@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { parseUtcTimestampMs } from './utcTimestamp';
 
 export function mfaKey(): Buffer | null {
   const raw = process.env.MFA_ENCRYPTION_KEY?.trim();
@@ -58,7 +59,7 @@ export function matchTotp(secret: Buffer, code: unknown, lastCounter: number, no
 
 export function freshMfa(value: string | null | undefined, now = Date.now()): boolean {
   if (!value) return false;
-  const age = now - new Date(value).getTime();
+  const age = now - parseUtcTimestampMs(value);
   return Number.isFinite(age) && age >= 0 && age <= 5 * 60 * 1000;
 }
 

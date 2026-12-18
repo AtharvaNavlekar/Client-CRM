@@ -12,6 +12,16 @@ import { validateAudioPayload } from '../../security/requestValidation';
 import { isAiStudioPreview, isStrictProductionRuntime } from '../../security/runtimeEnvironment';
 import { aiRequestCount, aiErrorCount, aiLatency } from '../../infrastructure/metrics';
 
+export interface TranscriptionPreflightResult {
+  authorized: boolean;
+}
+
+export interface TranscriptionExecutionResult {
+  text: string;
+  tokens: number;
+  cost: number;
+}
+
 /**
  * H02 — Treat all AI model outputs as untrusted plain text.
  * Strips control characters (preserving tabs/newlines) and enforces a strict size cap.
@@ -37,18 +47,22 @@ export class AIService {
   }
 
   /**
-   * Transcribe audio with full security and quota checks.
+   * Phase 1 (DB-scoped): Validates caller identity, preview/production gating,
+   * audio payload, RBAC capability (`ai:use`), and tenant monthly quota.
    */
-  async transcribeAudio(
-    context: SecurityContext, 
-    audioBase64: string, 
+  async prepareTranscription(
+    context: SecurityContext,
+    audioBase64: string,
     mimeType: string
-  ): Promise<string> {
-    
-    if (context.isPlatformStaff || context.impersonating || context.mfaSetupOnly || !context.tenantId) throw new Error('Unauthorized to use AI services');
+  ): Promise<TranscriptionPreflightResult> {
+    if (context.isPlatformStaff || context.impersonating || context.mfaSetupOnly || !context.tenantId) {
+      throw new Error('Unauthorized to use AI services');
+    }
     // A managed preview can have an injected provider key even when startup
     // configuration disables external AI. Never send preview audio.
-    if (isAiStudioPreview()) throw new Error('AI service unavailable in preview');
+    if (isAiStudioPreview()) {
+      throw new Error('AI service unavailable in preview');
+    }
     validateAudioPayload(audioBase64, mimeType);
     // 1. Authorization (strictly enforced outside the AI model)
     if (!(await can(context, 'ai:use'))) {
@@ -59,7 +73,7 @@ export class AIService {
         reason: 'Missing ai:use capability',
         metadata: { action: 'transcribe' }
       });
-      throw new Error('Unauthorized to use AI services');
+      return { authorized: false };
     }
 
     if (!context.tenantId) {
@@ -67,83 +81,145 @@ export class AIService {
     }
 
     // Production is opt-in after data-processing review and provider budget setup.
-    if ((isStrictProductionRuntime() || process.env.NODE_ENV === 'production') && (this.isSimulated || process.env.ENABLE_EXTERNAL_AI !== 'true')) throw new Error('AI service unavailable');
+    if ((isStrictProductionRuntime() || process.env.NODE_ENV === 'production') && (this.isSimulated || process.env.ENABLE_EXTERNAL_AI !== 'true')) {
+      throw new Error('AI service unavailable');
+    }
+
     // 2. Quota Check
     await this.checkQuota(context.tenantId);
 
-    // 3. Execution
-    let resultText = '';
-    let tokens = 0;
-    let cost = 0;
+    return { authorized: true };
+  }
+
+  /**
+   * Phase 2 (No DB transaction or lock held): Executes external Gemini I/O or
+   * simulated development transcription and sanitizes untrusted model text.
+   */
+  async executeTranscriptionProvider(
+    audioBase64: string,
+    mimeType: string
+  ): Promise<TranscriptionExecutionResult> {
+    if (this.isSimulated) {
+      // Fallback for development without API key
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      return {
+        text: 'This is a simulated transcription because no GEMINI_API_KEY is configured.',
+        tokens: 15,
+        cost: 0
+      };
+    }
+
+    const startTime = Date.now();
+    const result = await this.provider.transcribeAudio(audioBase64, mimeType, {
+      model: aiConfig.models.transcription,
+      timeoutMs: aiConfig.limits.timeoutMs,
+      maxTokens: aiConfig.limits.maxOutputTokens
+    });
+    const duration = Date.now() - startTime;
+    aiRequestCount.inc({ model: aiConfig.models.transcription, operation: 'transcribe' });
+    aiLatency.observe({ model: aiConfig.models.transcription, operation: 'transcribe' }, duration);
+
+    if (
+      typeof result.text !== 'string' ||
+      result.text.length > 32000 ||
+      !Number.isSafeInteger(result.estimatedTokens) ||
+      result.estimatedTokens < 0 ||
+      result.estimatedTokens > 1000000 ||
+      !Number.isFinite(result.estimatedCost) ||
+      result.estimatedCost < 0
+    ) {
+      throw new Error('Invalid transcription result');
+    }
+
+    return {
+      text: sanitizeUntrustedAiText(result.text, 32000),
+      tokens: result.estimatedTokens,
+      cost: result.estimatedCost
+    };
+  }
+
+  /**
+   * Phase 3a (DB-scoped): Records usage ledger row and success audit entry.
+   */
+  async recordTranscriptionSuccess(
+    context: SecurityContext,
+    result: TranscriptionExecutionResult
+  ): Promise<void> {
+    if (!context.tenantId) {
+      throw new Error('Tenant context is required for AI usage');
+    }
+    await db.insert(aiUsage).values({
+      id: randomUUID(),
+      tenantId: context.tenantId,
+      userId: context.actorUserId,
+      model: aiConfig.models.transcription,
+      action: 'transcribe',
+      tokens: result.tokens,
+      cost: result.cost,
+      occurredAt: new Date().toISOString()
+    });
+
+    // Audit Success (do not log PII or raw audio)
+    await auditService.logNormal({
+      eventType: 'AI_COMPLETED' as any,
+      outcome: 'SUCCESS',
+      securityContext: context,
+      metadata: { action: 'transcribe', tokens: result.tokens, cost: result.cost }
+    });
+  }
+
+  /**
+   * Phase 3b (DB-scoped): Increments error metric and writes failure audit entry.
+   */
+  async recordTranscriptionFailure(
+    context: SecurityContext,
+    _err?: unknown
+  ): Promise<void> {
+    aiErrorCount.inc({ model: aiConfig.models.transcription, operation: 'transcribe' });
+    logger.error('AI transcription failed', undefined, { tenantId: context.tenantId }, context);
+
+    await auditService.logNormal({
+      eventType: 'AI_FAILED' as any,
+      outcome: 'FAILURE',
+      securityContext: context,
+      reason: 'Provider execution failed',
+      metadata: { action: 'transcribe' }
+    });
+  }
+
+  /**
+   * Transcribe audio with full security and quota checks.
+   * Callers inside HTTP routes should run `prepareTranscription`,
+   * `executeTranscriptionProvider`, and `recordTranscriptionSuccess/Failure`
+   * in separate short transactions so no DB lock is held during provider I/O.
+   */
+  async transcribeAudio(
+    context: SecurityContext,
+    audioBase64: string,
+    mimeType: string
+  ): Promise<string> {
+    const preflight = await this.prepareTranscription(context, audioBase64, mimeType);
+    if (!preflight.authorized) {
+      throw new Error('Unauthorized to use AI services');
+    }
 
     try {
-      if (this.isSimulated) {
-        // Fallback for development without API key
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        resultText = "This is a simulated transcription because no GEMINI_API_KEY is configured.";
-        tokens = 15;
-      } else {
-        const startTime = Date.now();
-        const result = await this.provider.transcribeAudio(audioBase64, mimeType, {
-          model: aiConfig.models.transcription,
-          timeoutMs: aiConfig.limits.timeoutMs,
-          maxTokens: aiConfig.limits.maxOutputTokens
-        });
-        const duration = Date.now() - startTime;
-        aiRequestCount.inc({ model: aiConfig.models.transcription, operation: 'transcribe' });
-        aiLatency.observe({ model: aiConfig.models.transcription, operation: 'transcribe' }, duration);
-
-        if (typeof result.text !== 'string' || result.text.length > 32000 || !Number.isSafeInteger(result.estimatedTokens) || result.estimatedTokens < 0 || result.estimatedTokens > 1000000 || !Number.isFinite(result.estimatedCost) || result.estimatedCost < 0) throw new Error('Invalid transcription result');
-        resultText = sanitizeUntrustedAiText(result.text, 32000);
-        tokens = result.estimatedTokens;
-        cost = result.estimatedCost;
-      }
-
-      // 4. Record Usage
-      await db.insert(aiUsage).values({
-        id: randomUUID(),
-        tenantId: context.tenantId,
-        userId: context.actorUserId,
-        model: aiConfig.models.transcription,
-        action: 'transcribe',
-        tokens,
-        cost,
-        occurredAt: new Date().toISOString()
-      });
-
-      // 5. Audit Success (do not log PII or raw audio)
-      await auditService.logNormal({
-        eventType: 'AI_COMPLETED' as any,
-        outcome: 'SUCCESS',
-        securityContext: context,
-        metadata: { action: 'transcribe', tokens, cost }
-      });
-
-      return resultText;
-
+      const result = await this.executeTranscriptionProvider(audioBase64, mimeType);
+      await this.recordTranscriptionSuccess(context, result);
+      return result.text;
     } catch (err: any) {
-      aiErrorCount.inc({ model: aiConfig.models.transcription, operation: 'transcribe' });
-      logger.error('AI transcription failed', undefined, { tenantId: context.tenantId }, context);
-
-      // 6. Audit Failure
-      await auditService.logNormal({
-        eventType: 'AI_FAILED' as any,
-        outcome: 'FAILURE',
-        securityContext: context,
-        reason: 'Provider execution failed',
-        metadata: { action: 'transcribe' }
-      });
+      await this.recordTranscriptionFailure(context, err);
       throw new Error('AI transcription failed');
     }
   }
 
   /**
-   * Ensures the tenant has not exceeded their monthly cost limits.
+   * Ensures the tenant has not exceeded their monthly cost limits (UTC month boundary).
    */
   private async checkQuota(tenantId: string) {
     const currentMonthStart = new Date();
-    currentMonthStart.setDate(1);
-    currentMonthStart.setHours(0, 0, 0, 0);
+    currentMonthStart.setUTCDate(1);
+    currentMonthStart.setUTCHours(0, 0, 0, 0);
 
     const res = await db
       .select({ totalCost: sql<number>`COALESCE(SUM(${aiUsage.cost}), 0)` })

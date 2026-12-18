@@ -11,6 +11,7 @@ import { users, sessions, mfaFactors } from './db/schema';
 import { eq } from 'drizzle-orm';
 import { AppError } from './middleware/errorHandler';
 import { tenantConfigService, normalizeRoleName } from './services/tenantConfigService';
+import { parseUtcTimestampMs } from './security/utcTimestamp';
 
 // Managed AI Studio preview retains its existing ephemeral-secret exception.
 export const JWT_SECRET = resolveSigningSecret(process.env.JWT_SECRET, isStrictProductionRuntime());
@@ -183,7 +184,7 @@ export const authenticateToken: express.RequestHandler = async (req, res, next) 
       });
     }
 
-    const sessionExpiry = Date.parse(session.expiresAt);
+    const sessionExpiry = parseUtcTimestampMs(session.expiresAt);
     if (!Number.isFinite(sessionExpiry) || sessionExpiry <= Date.now()) {
       return res.status(401).json({
         error: 'Session has expired. Please log in again.',
@@ -272,7 +273,7 @@ async function verifyMetricsPlatformAccess(bearer: string): Promise<boolean> {
     }) as { id?: string; sessionId?: string; type?: string; exp?: number };
     if (decoded.type !== 'access' || typeof decoded.id !== 'string' || typeof decoded.sessionId !== 'string' || !Number.isFinite(decoded.exp)) return false;
     const [sess] = await db.select().from(sessions).where(eq(sessions.id, decoded.sessionId)).limit(1);
-    const sessionExpiry = sess ? Date.parse(sess.expiresAt) : NaN;
+    const sessionExpiry = sess ? parseUtcTimestampMs(sess.expiresAt) : NaN;
     if (!sess || sess.revokedAt || !Number.isFinite(sessionExpiry) || sessionExpiry <= Date.now() || sess.userId !== decoded.id || sess.mfaSetupOnly) return false;
     const [user] = await db.select().from(users).where(eq(users.id, sess.userId)).limit(1);
     if (!user || classifyIdentity(user) !== 'platform' || sess.tenantId !== user.tenantId) return false;

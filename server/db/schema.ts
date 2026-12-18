@@ -7,13 +7,13 @@ export const sessions = pgTable('sessions', {
   tenantId: text('tenant_id'), // Optional for platform staff
   tokenFamilyId: text('token_family_id').notNull(),
   refreshTokenHash: text('refresh_token_hash').notNull(),
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
-  expiresAt: timestamp('expires_at', { mode: 'string' }).notNull(),
-  lastUsedAt: timestamp('last_used_at', { mode: 'string' }).notNull(),
-  mfaVerifiedAt: timestamp('mfa_verified_at', { mode: 'string' }),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+  lastUsedAt: timestamp('last_used_at', { withTimezone: true, mode: 'string' }).notNull(),
+  mfaVerifiedAt: timestamp('mfa_verified_at', { withTimezone: true, mode: 'string' }),
   mfaSetupOnly: boolean('mfa_setup_only').notNull().default(false),
   rememberSession: boolean('remember_session').notNull().default(false),
-  revokedAt: timestamp('revoked_at', { mode: 'string' }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
   revokeReason: text('revoke_reason'),
   createdIp: text('created_ip'),
   lastUsedIp: text('last_used_ip'),
@@ -34,9 +34,9 @@ export const tenants = pgTable('tenants', {
   name: text('name').notNull(),
   slug: text('slug').notNull(),
   status: text('status').notNull(), // 'active' | 'suspended' | 'trial' | 'provisioning'
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'string' }),
-  suspendedAt: timestamp('suspended_at', { mode: 'string' }),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }),
+  suspendedAt: timestamp('suspended_at', { withTimezone: true, mode: 'string' }),
   suspensionReason: text('suspension_reason'),
   tier: text('tier'), // 'starter' | 'growth' | 'enterprise'
   primaryContactName: text('primary_contact_name'),
@@ -74,8 +74,8 @@ export const users = pgTable('users', {
 export const mfaFactors = pgTable('mfa_factors', {
   userId: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
   encryptedSecret: text('encrypted_secret').notNull(),
-  enabledAt: timestamp('enabled_at', { mode: 'string' }),
-  pendingExpiresAt: timestamp('pending_expires_at', { mode: 'string' }).notNull(),
+  enabledAt: timestamp('enabled_at', { withTimezone: true, mode: 'string' }),
+  pendingExpiresAt: timestamp('pending_expires_at', { withTimezone: true, mode: 'string' }).notNull(),
   pendingEncryptedSecret: text('pending_encrypted_secret'),
   pendingSessionId: text('pending_session_id'),
   recoveryHashes: jsonb('recovery_hashes').$type<string[]>().notNull().default([]),
@@ -116,12 +116,12 @@ export const leads = pgTable('leads', {
   assignedRepId: text('assigned_rep_id').notNull(),
   assignedRepName: text('assigned_rep_name'),
   teamId: text('team_id'),
-  createdDate: timestamp('created_date', { mode: 'string' }).notNull(),
-  lastContactDate: timestamp('last_contact_date', { mode: 'string' }),
+  createdDate: timestamp('created_date', { withTimezone: true, mode: 'string' }).notNull(),
+  lastContactDate: timestamp('last_contact_date', { withTimezone: true, mode: 'string' }),
   notes: text('notes'),
   industry: text('industry'),
   value: real('value'),
-  callbackReminder: timestamp('callback_reminder', { mode: 'string' }),
+  callbackReminder: timestamp('callback_reminder', { withTimezone: true, mode: 'string' }),
   email: text('email'),
   fatigueStatus: text('fatigue_status'), // 'normal' | 'near_cap' | 'capped'
   contactAttempts7d: jsonb('contact_attempts_7d'),
@@ -130,7 +130,7 @@ export const leads = pgTable('leads', {
   declaredCallReason: text('declared_call_reason'),
   assignedCampaign: text('assigned_campaign'),
   version: integer('version').default(1),
-  updatedAt: timestamp('updated_at', { mode: 'string' }),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }),
   customFields: jsonb('custom_fields'),
 }, (table) => {
   return {
@@ -156,7 +156,7 @@ export const calls = pgTable('calls', {
   leadPhone: text('lead_phone'),
   repId: text('rep_id').notNull(),
   repName: text('rep_name'),
-  timestamp: timestamp('timestamp', { mode: 'string' }).notNull(),
+  timestamp: timestamp('timestamp', { withTimezone: true, mode: 'string' }).notNull(),
   duration: integer('duration').notNull(),
   outcome: text('outcome').notNull(),
   teamId: text('team_id'),
@@ -186,7 +186,7 @@ export const messages = pgTable('messages', {
   teamId: text('team_id'),
   channel: text('channel'),
   text: text('text').notNull(),
-  timestamp: timestamp('timestamp', { mode: 'string' }).notNull(),
+  timestamp: timestamp('timestamp', { withTimezone: true, mode: 'string' }).notNull(),
   deliveryStatus: text('delivery_status'),
   status: text('status'),
   retryCount: integer('retry_count'),
@@ -208,8 +208,8 @@ export const tickets = pgTable('tickets', {
   tenantId: text('tenant_id'),
   subject: text('subject').notNull(),
   status: text('status').notNull(),
-  createdDate: timestamp('created_date', { mode: 'string' }).notNull(),
-  slaDueTime: timestamp('sla_due_time', { mode: 'string' }).notNull(),
+  createdDate: timestamp('created_date', { withTimezone: true, mode: 'string' }).notNull(),
+  slaDueTime: timestamp('sla_due_time', { withTimezone: true, mode: 'string' }).notNull(),
   priority: text('priority').notNull(),
   leadId: text('lead_id'),
   leadName: text('lead_name'),
@@ -233,7 +233,7 @@ export const ticketReplies = pgTable('ticket_replies', {
   sender: text('sender').notNull(),
   senderRole: text('sender_role').notNull(),
   text: text('text').notNull(),
-  timestamp: timestamp('timestamp', { mode: 'string' }).notNull(),
+  timestamp: timestamp('timestamp', { withTimezone: true, mode: 'string' }).notNull(),
 }, (table) => ({
   tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("EXISTS (SELECT 1 FROM public.tickets t WHERE t.id = ticket_id AND t.tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''))"), withCheck: sql.raw("EXISTS (SELECT 1 FROM public.tickets t WHERE t.id = ticket_id AND t.tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), ''))") }),
     ticketRepliesTicketFk: foreignKey({ name: 'ticket_replies_ticket_fk', columns: [table.ticketId], foreignColumns: [tickets.id] })
@@ -241,7 +241,7 @@ export const ticketReplies = pgTable('ticket_replies', {
 
 export const auditLogs = pgTable('audit_logs', {
   id: text('id').primaryKey(),
-  occurredAt: timestamp('occurred_at', { mode: 'string' }).notNull(),
+  occurredAt: timestamp('occurred_at', { withTimezone: true, mode: 'string' }).notNull(),
   requestId: text('request_id').notNull(),
   eventType: text('event_type').notNull(),
   outcome: text('outcome').notNull(), // 'SUCCESS' | 'DENIED' | 'FAILURE' | 'EXPIRED' | 'REVOKED'
@@ -281,16 +281,16 @@ export const impersonationSessions = pgTable('impersonation_sessions', {
   targetUserName: text('target_user_name').notNull(),
   targetUserRole: text('target_user_role').notNull(),
   reason: text('reason').notNull(),
-  startedAt: timestamp('started_at', { mode: 'string' }).notNull(),
-  expiresAt: timestamp('expires_at', { mode: 'string' }).notNull(),
-  endedAt: timestamp('ended_at', { mode: 'string' }),
+  startedAt: timestamp('started_at', { withTimezone: true, mode: 'string' }).notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+  endedAt: timestamp('ended_at', { withTimezone: true, mode: 'string' }),
   active: boolean('active').notNull(),
   ip: text('ip').notNull(),
 });
 
 export const securityAlerts = pgTable('security_alerts', {
   id: text('id').primaryKey(),
-  timestamp: timestamp('timestamp', { mode: 'string' }).notNull(),
+  timestamp: timestamp('timestamp', { withTimezone: true, mode: 'string' }).notNull(),
   type: text('type'),
   title: text('title'),
   description: text('description'),
@@ -313,8 +313,8 @@ export const billingRecords = pgTable('billing_records', {
   amount: real('amount').notNull(),
   currency: text('currency').notNull(),
   status: text('status').notNull(),
-  dueDate: timestamp('due_date', { mode: 'string' }).notNull(),
-  paidAt: timestamp('paid_at', { mode: 'string' }),
+  dueDate: timestamp('due_date', { withTimezone: true, mode: 'string' }).notNull(),
+  paidAt: timestamp('paid_at', { withTimezone: true, mode: 'string' }),
 });
 
 export const featureFlags = pgTable('feature_flags', {
@@ -371,7 +371,7 @@ export const complianceRules = pgTable('compliance_rules', {
   optOutEnforcement: boolean('opt_out_enforcement').notNull().default(true),
   pauseEnforcement: boolean('pause_enforcement').notNull().default(true),
   preferredChannelEnforcement: boolean('preferred_channel_enforcement').notNull().default(true),
-  updatedAt: timestamp('updated_at', { mode: 'string' }),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }),
   updatedBy: text('updated_by'),
   version: integer('version').notNull().default(1),
 }, (table) => ({
@@ -391,10 +391,10 @@ export const jobs = pgTable('jobs', {
   progress: integer('progress').default(0),
   resultMetadata: jsonb('result_metadata'),
   errorDetails: jsonb('error_details'),
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
-  startedAt: timestamp('started_at', { mode: 'string' }),
-  completedAt: timestamp('completed_at', { mode: 'string' }),
-  failedAt: timestamp('failed_at', { mode: 'string' })
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
+  startedAt: timestamp('started_at', { withTimezone: true, mode: 'string' }),
+  completedAt: timestamp('completed_at', { withTimezone: true, mode: 'string' }),
+  failedAt: timestamp('failed_at', { withTimezone: true, mode: 'string' })
 }, (table) => {
   return {
   tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
@@ -415,7 +415,7 @@ export const aiUsage = pgTable('ai_usage', {
   action: text('action').notNull(),
   cost: real('cost').notNull().default(0), // Approximation
   tokens: integer('tokens').notNull().default(0),
-  occurredAt: timestamp('occurred_at', { mode: 'string' }).notNull(),
+  occurredAt: timestamp('occurred_at', { withTimezone: true, mode: 'string' }).notNull(),
 }, (table) => {
   return {
   tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
@@ -442,7 +442,7 @@ export const requestReceipts = pgTable('request_receipts', {
   requestHash: text('request_hash').notNull(),
   response: jsonb('response').notNull(),
   statusCode: integer('status_code').notNull(),
-  expiresAt: timestamp('expires_at', { mode: 'string' }).notNull()
+  expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull()
 }, (table) => ({
   tenantScopePolicy: pgPolicy("dialpulse_receipt_actor_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '') AND actor_id = NULLIF(current_setting('dialpulse.actor_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '') AND actor_id = NULLIF(current_setting('dialpulse.actor_id', true), '')") }),
   tenantActorFk: foreignKey({ name: 'request_receipts_tenant_actor_fk', columns: [table.tenantId, table.actorId], foreignColumns: [users.tenantId, users.id] }),
@@ -473,8 +473,8 @@ export const loanProducts = pgTable('loan_products', {
   currentRevisionNumber: integer('current_revision_number').notNull().default(1),
   currentRevisionId: text('current_revision_id'),
   version: integer('version').notNull().default(1),
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull(),
   createdBy: text('created_by').notNull(),
   updatedBy: text('updated_by').notNull(),
 }, (table) => ({
@@ -508,7 +508,7 @@ export const loanProductPolicyRevisions = pgTable('loan_product_policy_revisions
   maxTenureMonths: integer('max_tenure_months').notNull(),
   interestRateType: text('interest_rate_type').notNull().default('unconfigured'),
   applicableCustomerCategories: jsonb('applicable_customer_categories').$type<string[]>().notNull().default([]),
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
   createdBy: text('created_by').notNull(),
 }, (table) => ({
   tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
@@ -540,8 +540,8 @@ export const loanProductEligibilityRules = pgTable('loan_product_eligibility_rul
   enabled: boolean('enabled').notNull().default(false),
   sortOrder: integer('sort_order').notNull().default(0),
   notes: text('notes'),
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull(),
 }, (table) => ({
   tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   revisionRuleUnique: unique('lp_eligibility_rev_rule_unique').on(table.tenantId, table.revisionId, table.ruleKey),
@@ -567,8 +567,8 @@ export const loanProductDocumentRequirements = pgTable('loan_product_document_re
   description: text('description'),
   enabled: boolean('enabled').notNull().default(true),
   sortOrder: integer('sort_order').notNull().default(0),
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull(),
 }, (table) => ({
   tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   revisionCodeUnique: unique('lp_documents_rev_code_unique').on(table.tenantId, table.revisionId, table.documentCode),
@@ -593,8 +593,8 @@ export const loanProductWorkflowStages = pgTable('loan_product_workflow_stages',
   requiresApproval: boolean('requires_approval').notNull().default(false),
   enabled: boolean('enabled').notNull().default(true),
   description: text('description'),
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull(),
 }, (table) => ({
   tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   revisionStageUnique: unique('lp_workflow_rev_stage_unique').on(table.tenantId, table.revisionId, table.stageKey),
@@ -638,8 +638,8 @@ export const customerFinancialProfiles = pgTable('customer_financial_profiles', 
   currentRevisionNumber: integer('current_revision_number').notNull().default(1),
   currentRevisionId: text('current_revision_id'),
   version: integer('version').notNull().default(1),
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull(),
   createdBy: text('created_by').notNull(),
   updatedBy: text('updated_by').notNull(),
 }, (table) => ({
@@ -681,8 +681,8 @@ export const customerLoanEnquiries = pgTable('customer_loan_enquiries', {
   downPaymentMinor: bigint('down_payment_minor', { mode: 'number' }),
   purposeNotes: text('purpose_notes').notNull().default(''),
   version: integer('version').notNull().default(1),
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull(),
   createdBy: text('created_by').notNull(),
   updatedBy: text('updated_by').notNull(),
 }, (table) => ({
@@ -727,8 +727,8 @@ export const customerIncomeEmployment = pgTable('customer_income_employment', {
   isPrimary: boolean('is_primary').notNull().default(false),
   active: boolean('active').notNull().default(true),
   version: integer('version').notNull().default(1),
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull(),
 }, (table) => ({
   tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   tenantIdentityUnique: unique('cie_tenant_id_id_unique').on(table.tenantId, table.id),
@@ -792,8 +792,8 @@ export const customerFinancialObligations = pgTable('customer_financial_obligati
   active: boolean('active').notNull().default(true),
   version: integer('version').notNull().default(1),
   notes: text('notes'),
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull(),
   createdBy: text('created_by'),
   updatedBy: text('updated_by'),
 }, (table) => ({
@@ -842,8 +842,8 @@ export const customerVehicleRelationships = pgTable('customer_vehicle_relationsh
   existingHypothecation: boolean('existing_hypothecation').notNull().default(false),
   existingLenderName: text('existing_lender_name'),
   active: boolean('active').notNull().default(true),
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
-  updatedAt: timestamp('updated_at', { mode: 'string' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull(),
 }, (table) => ({
   tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),
   tenantIdentityUnique: unique('cvr_tenant_id_id_unique').on(table.tenantId, table.id),
@@ -872,7 +872,7 @@ export const customerFinancialProfileRevisions = pgTable('customer_financial_pro
   monthlyNetIncomeMinor: bigint('monthly_net_income_minor', { mode: 'number' }).notNull(),
   monthlyExistingObligationsMinor: bigint('monthly_existing_obligations_minor', { mode: 'number' }).notNull(),
   snapshot: jsonb('snapshot').notNull(),
-  createdAt: timestamp('created_at', { mode: 'string' }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
   createdBy: text('created_by').notNull(),
 }, (table) => ({
   tenantScopePolicy: pgPolicy("dialpulse_tenant_scope", { as: 'permissive', for: 'all', to: "dialpulse_tenant_runtime", using: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')"), withCheck: sql.raw("tenant_id = NULLIF(current_setting('dialpulse.tenant_id', true), '')") }),

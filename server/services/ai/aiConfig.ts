@@ -12,8 +12,7 @@ export interface AIConfig {
 
 export const aiConfig: AIConfig = {
   models: {
-    // Current placeholder/simulated model names often used in demos, or standard names
-    transcription: 'gemini-3.5-transcribe', // Map to actual provider model in real prod if needed
+    transcription: process.env.GEMINI_TRANSCRIPTION_MODEL?.trim() || 'gemini-2.5-flash',
     textGeneration: 'gemini-1.5-pro'
   },
   limits: {

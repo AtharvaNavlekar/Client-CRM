@@ -1,5 +1,6 @@
 import type { RequestHandler } from 'express';
 import { AppError } from '../middleware/errorHandler';
+import { parseUtcDate, parseUtcTimestampMs } from './utcTimestamp';
 
 const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
 export function validateJsonEnvelope(value: unknown): void {
@@ -78,7 +79,7 @@ export function validateLeadComplianceFields(body: Record<string, unknown>): voi
       else if (key === 'preferredTimeWindow') valid = boundedText(item, 100);
       else if (key === 'allowedTopics') valid = Array.isArray(item) && item.length <= 50 && item.every(v => boundedText(v, 100));
       else if (['optOutReason','blockedReason'].includes(key)) valid = item == null || boundedText(item, 2000);
-      else if (['pausedUntil','updatedAt'].includes(key)) valid = item == null || (typeof item === 'string' && item.length <= 40 && Number.isFinite(Date.parse(item)));
+      else if (['pausedUntil','updatedAt'].includes(key)) valid = item == null || (typeof item === 'string' && item.length <= 40 && Number.isFinite(parseUtcTimestampMs(item)));
       if (!valid) throw new AppError('VALIDATION_ERROR', 400, 'Invalid preference field');
     }
   }
@@ -104,7 +105,7 @@ export function validateAudioPayload(audio: unknown, mime: unknown): { base64: s
 
 export function isLeadRevisionTimestamp(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 40) return false;
-  const match = /^(\d{4}-\d{2}-\d{2})[T ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)?$/.exec(value);
+  const match = /^(\d{4}-\d{2}-\d{2})[T ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:0\d|1[0-4])(?::[0-5]\d)?)?$/.exec(value);
   if (!match || match[1].startsWith('0000')) return false;
   const date = new Date(match[1] + 'T00:00:00Z');
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === match[1];
@@ -233,8 +234,8 @@ export function validateCallCreatePayload(
     if (!isLeadRevisionTimestamp(timestamp)) {
       throw new AppError('VALIDATION_ERROR', 400, 'Invalid call timestamp.');
     }
-    const parsedTs = new Date(timestamp);
-    if (!Number.isFinite(parsedTs.getTime())) {
+    const parsedTs = parseUtcDate(timestamp);
+    if (!parsedTs) {
       throw new AppError('VALIDATION_ERROR', 400, 'Invalid call timestamp.');
     }
     callTimestamp = parsedTs.toISOString();
@@ -249,8 +250,8 @@ export function validateCallCreatePayload(
       if (!isLeadRevisionTimestamp(callbackReminder)) {
         throw new AppError('VALIDATION_ERROR', 400, 'Invalid callbackReminder timestamp.');
       }
-      const parsedCb = new Date(callbackReminder);
-      if (!Number.isFinite(parsedCb.getTime())) {
+      const parsedCb = parseUtcDate(callbackReminder);
+      if (!parsedCb) {
         throw new AppError('VALIDATION_ERROR', 400, 'Invalid callbackReminder timestamp.');
       }
       nextCallbackReminder = parsedCb.toISOString();

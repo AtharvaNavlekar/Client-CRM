@@ -5,6 +5,7 @@ import { sessions, users, tenants, mfaFactors } from '../db/schema';
 import { generateOpaqueRefreshToken, hashToken, signAccessToken } from '../auth';
 import type { UserRole } from '../../src/types';
 import { classifyIdentity, requiresPrivilegedMfa } from '../security/identity';
+import { parseUtcTimestampMs } from '../security/utcTimestamp';
 
 type SessionMetadata = { ip: string; userAgent?: string };
 type RotationResult =
@@ -39,7 +40,8 @@ export async function rotateRefreshSession(rawToken: string, metadata: SessionMe
         .where(and(eq(sessions.userId, user.id), eq(sessions.tokenFamilyId, session.tokenFamilyId), isNull(sessions.revokedAt)));
       return { ok: false, code: 'TOKEN_REUSE_DETECTED', userId: user.id };
     }
-    if (new Date(session.expiresAt).getTime() <= now.getTime()) {
+    const expiresAtMs = parseUtcTimestampMs(session.expiresAt);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now.getTime()) {
       return { ok: false, code: 'TOKEN_EXPIRED' };
     }
     const [factor] = await tx.select({ enabledAt: mfaFactors.enabledAt }).from(mfaFactors).where(eq(mfaFactors.userId, user.id));
@@ -56,7 +58,7 @@ export async function rotateRefreshSession(rawToken: string, metadata: SessionMe
     const refreshToken = generateOpaqueRefreshToken();
     const id = randomUUID();
     // Preserve the existing absolute deadline across every rotation.
-    const expiresAt = new Date(session.expiresAt);
+    const expiresAt = new Date(expiresAtMs);
     // Both writes and signing are inside one transaction. An insertion/signing
     // error rolls back the old-session revocation; no partially rotated session.
     await tx.update(sessions).set({ revokedAt: now.toISOString(), revokeReason: 'rotated' })
